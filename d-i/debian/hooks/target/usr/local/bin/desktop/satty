@@ -1,0 +1,102 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/luajit -E
+-- Fixed private-GLIBC launcher. The pinned release and its loader remain
+-- installer-owned. No shell, find subprocess, user modules or trace JIT.
+package.path, package.cpath = "", ""
+local ffi = require("ffi")
+local bit = require("bit")
+jit.off()
+
+ffi.cdef[[
+typedef struct {
+  int64_t sec; uint32_t nsec; int32_t reserved;
+} satty_time;
+typedef struct {
+  uint32_t mask, blksize; uint64_t attributes;
+  uint32_t nlink, uid, gid; uint16_t mode, spare0;
+  uint64_t ino, size, blocks, attributes_mask;
+  satty_time atime, btime, ctime, mtime;
+  uint32_t rdev_major, rdev_minor, dev_major, dev_minor;
+  uint64_t spare[14];
+} satty_statx;
+int statx(int dirfd, const char *path, int flags, unsigned int mask, satty_statx *buf);
+int access(const char *path, int mode);
+int setenv(const char *name, const char *value, int overwrite);
+int unsetenv(const char *name);
+int close_range(unsigned int first, unsigned int last, int flags);
+int execv(const char *path, const char *const argv[]);
+]]
+local C, band = ffi.C, bit.band
+local AT_FDCWD, AT_SYMLINK_NOFOLLOW = -100, 0x100
+local STATX_BASIC_STATS, X_OK = 0x7ff, 1
+local trusted_uid = 0
+local runtime = "__INSTALLER_PATH_DIR_OPT__/glibc/2.44-1/satty"
+local binary = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/satty/satty"
+
+local function fail(message)
+  io.stderr:write("fatal: ", message, "\n")
+  os.exit(1)
+end
+
+-- The installer already pins the amd64 release and loader; do not silently
+-- select another system ABI. Linux statx has the stable 256-byte UAPI.
+if ffi.os ~= "Linux" or ffi.arch ~= "x64" or ffi.sizeof("satty_statx") ~= 256 then
+  fail("unsupported managed Satty architecture")
+end
+local info = ffi.new("satty_statx[1]")
+local function metadata(path, flags, kind)
+  if C.statx(AT_FDCWD, path, flags, STATX_BASIC_STATS, info) ~= 0
+      or band(info[0].mask, STATX_BASIC_STATS) ~= STATX_BASIC_STATS
+      or band(info[0].mode, 0xf000) ~= kind then
+    return false
+  end
+  return true
+end
+local function trusted()
+  return info[0].uid == trusted_uid and band(info[0].mode, 0x12) == 0
+end
+
+if not metadata(binary, AT_SYMLINK_NOFOLLOW, 0x8000)
+    or not trusted() or info[0].nlink ~= 1 or C.access(binary, X_OK) ~= 0 then
+  fail("managed Satty binary is missing or unsafe: " .. binary)
+end
+if not metadata(runtime, AT_SYMLINK_NOFOLLOW, 0x4000) then
+  fail("managed Satty GLIBC runtime is missing: " .. runtime)
+end
+if not trusted() then
+  fail("managed Satty GLIBC runtime is not trusted")
+end
+
+-- Debian's extracted package may use a loader symlink; retain the exact
+-- existing candidate order and validate the resolved executable metadata.
+local loader
+for _, leaf in ipairs({
+    "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+    "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+    "/lib64/ld-linux-x86-64.so.2",
+}) do
+  local candidate = runtime .. leaf
+  if metadata(candidate, 0, 0x8000) and trusted() and C.access(candidate, X_OK) == 0 then
+    loader = candidate
+    break
+  end
+end
+if not loader then
+  fail("managed Satty GLIBC loader is missing or unsafe")
+end
+
+-- Preserve the existing PATH, locale, explicit loader search path and
+-- GTK theme behavior. A pipe/image on stdin remains part of Satty's API.
+if C.setenv("PATH", "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/bin:/bin", 1) ~= 0
+    or C.setenv("LC_ALL", "C.UTF-8", 1) ~= 0
+    or C.unsetenv("GTK_THEME") ~= 0
+    or C.close_range(3, 0xffffffff, 0) ~= 0 then
+  fail("cannot prepare the managed Satty launch")
+end
+local library_path = runtime .. "__INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu:"
+    .. runtime .. "/lib/x86_64-linux-gnu:__INSTALLER_PATH_DIR_USR_LOCAL_LIB__/x86_64-linux-gnu:__INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu"
+local command = {loader, "--library-path", library_path, binary}
+for i = 1, #arg do command[#command + 1] = arg[i] end
+local argv = ffi.new("const char *[?]", #command + 1)
+for i = 1, #command do argv[i - 1] = command[i] end
+C.execv(loader, argv)
+fail("cannot execute the managed Satty loader")

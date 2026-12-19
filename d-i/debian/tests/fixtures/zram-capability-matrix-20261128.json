@@ -1,0 +1,53 @@
+{
+  "format": 2,
+  "capability_contract": [
+    "present",
+    "readable",
+    "writable",
+    "semantically_verified",
+    "source",
+    "reason",
+    "fallback"
+  ],
+  "cases": [
+    {
+      "name": "full-linux-7.3",
+      "expected_fallback": "native",
+      "features": {
+        "recompression": "native",
+        "targeted_writeback": true,
+        "writeback": "native",
+        "compaction": "gated",
+        "pressure_sampling": "native"
+      },
+      "attributes": ["comp_algorithm", "recomp_algorithm", "compressed_writeback", "writeback_batch_size", "writeback_limit"],
+      "telemetry": ["psi_memory", "psi_cpu", "psi_io", "block_state", "zsmalloc_classes", "vmstat"]
+    },
+    {
+      "name": "partial-primary-only",
+      "expected_fallback": "primary-only",
+      "features": {
+        "recompression": "primary-only",
+        "targeted_writeback": false,
+        "writeback": "zram-only",
+        "compaction": "disabled",
+        "pressure_sampling": "safe-sampler"
+      },
+      "attributes": ["comp_algorithm", "compressed_writeback"],
+      "missing": ["recomp_algorithm", "block_state", "zsmalloc_classes", "writeback_limit"]
+    },
+    {
+      "name": "unavailable-degraded",
+      "expected_fallback": "degraded",
+      "features": {
+        "recompression": "primary-only",
+        "targeted_writeback": false,
+        "writeback": "zram-only",
+        "compaction": "disabled",
+        "pressure_sampling": "safe-sampler"
+      },
+      "missing": ["comp_algorithm", "psi_memory", "psi_cpu", "psi_io"],
+      "proactive_work": "fail-closed"
+    }
+  ]
+}

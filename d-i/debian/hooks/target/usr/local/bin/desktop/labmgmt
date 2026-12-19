@@ -1,0 +1,256 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""Interactive management menu with fixed argv dispatch and no shell evaluation."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+BIN = Path("__INSTALLER_PATH_DIR_USR_LOCAL_BIN__")
+LIBEXEC = Path("__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__")
+USR = Path("__INSTALLER_PATH_DIR_USR__/bin")
+FZF = USR / "fzf"
+GITOPS = BIN / "gitops"
+PROG = "labmgmt"
+GIT_ACTIONS = {
+    "Branch initialize/self-heal": "mcr-branch-init",
+    "Create branch": "mcr-branch-create",
+    "Promote branches": "mcr-branch-push",
+    "Fork initialize": "mcr-fork-init",
+    "Fork sync": "mcr-fork-sync",
+    "Fork CI/CD promotion": "mcr-fork-cicd",
+    "Fork update": "mcr-fork-update",
+    "Fork push": "mcr-fork-push",
+    "Fork check patches": "mcr-fork-check",
+    "Fork verify protected sync": "mcr-fork-verify-protected-sync",
+    "Salsa initialize": "mcr-salsa-init",
+    "Salsa sync": "mcr-salsa-sync",
+    "Salsa CI/CD promotion": "mcr-salsa-cicd",
+    "Salsa update": "mcr-salsa-update",
+    "Salsa push": "mcr-salsa-push",
+    "Salsa check patches": "mcr-salsa-check",
+    "Salsa verify protected sync": "mcr-salsa-verify-protected-sync",
+    "Git status": "mcr-repo-status",
+    "Show tags": "mcr-tag-show",
+    "Show protected-path configuration": "config",
+}
+COMMANDS = {
+    "Key Manager": (BIN / "key-manager",),
+    "GitBuild": (BIN / "gitbuild",),
+    "Debug System": (BIN / "debugsys",),
+    "APT Repository": (USR / "sudo", "--", BIN / "apt-repo-init", "--menu"),
+    "AI & Copilots": (BIN / "labwc-ai-copilots",),
+    "Archive Manager": (BIN / "archive-manager",),
+    "Download Manager": (BIN / "download-manager",),
+    "YouTube Downloader": (BIN / "youtube-dl", "--menu"),
+    "Telegram Fetch": (USR / "python3", "-IB", LIBEXEC / "labwc-telegram-fetch.py"),
+    "XSSH Retrieve": (BIN / "xssh-retrieve", "--menu"),
+    "XSSH Send": (BIN / "xssh-send", "--menu"),
+}
+TOP_LEVEL = (
+    "Key Manager", "GitBuild", "Debug System", "APT Repository", "GitOps",
+    "AI & Copilots", "Archive Manager", "Download Manager", "YouTube Downloader", "Telegram Fetch",
+    "XSSH Retrieve", "XSSH Send", "Exit",
+)
+
+
+class MenuError(Exception):
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.status = status
+
+
+def executable(path):
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise MenuError(f"missing executable: {path}", 69)
+
+
+def status_code(code):
+    return code if code >= 0 else 128 - code
+
+
+def run_tool(*argv, env=None):
+    executable(Path(argv[0]))
+    try:
+        # Interactive applications own the terminal and their own lifetime.
+        return status_code(subprocess.run(argv, env=env, check=False).returncode)
+    except FileNotFoundError as error:
+        raise MenuError(f"command unavailable: {argv[0]}", 69) from error
+    except OSError as error:
+        raise MenuError(f"cannot launch {argv[0]}: {error.strerror}", 126) from error
+    except KeyboardInterrupt:
+        return 130
+
+
+def prompt(message):
+    try:
+        return input(message)
+    except (EOFError, KeyboardInterrupt):
+        return None
+
+
+def pause():
+    prompt("\nPress Enter to return...")
+
+
+def choose(title, options):
+    executable(FZF)
+    env = {
+        "PATH": "__INSTALLER_PATH_DIR_USR__/bin:/bin",
+        "HOME": os.environ["HOME"],
+        "TERM": os.environ.get("TERM") or "xterm-256color",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+    try:
+        result = subprocess.run(
+            [FZF, "--no-multi", "--no-sort", "--exact", "--layout=reverse",
+             "--border", "--height=80%", "--bind=esc:abort,ctrl-c:abort",
+             f"--prompt={title} > ", "--header=Enter: select  Esc: back"],
+            input=("\n".join(options) + "\n").encode("utf-8"),
+            stdout=subprocess.PIPE, env=env, check=False,
+        )
+    except KeyboardInterrupt:
+        return None
+    status = status_code(result.returncode)
+    if status in (1, 130):
+        return None
+    if status:
+        raise MenuError(f"{title} selector failed", status)
+    # Accept only one exact offered value. No executable text from the picker.
+    selected = result.stdout.decode("utf-8", errors="strict").removesuffix("\n")
+    if selected not in options:
+        raise MenuError("selector returned an invalid choice", 64)
+    return selected
+
+
+def repository_selected():
+    try:
+        result = subprocess.run(
+            [USR / "git", "-c", "core.hooksPath=__INSTALLER_PATH_DIR_DEV__/null",
+             "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=5, check=False,
+        )
+        return result.returncode == 0
+    except subprocess.TimeoutExpired as error:
+        raise MenuError("repository probe timed out", 75) from error
+
+
+def run_gitops_action(action):
+    if action not in GIT_ACTIONS:
+        raise MenuError("unknown GitOps action", 64)
+    if action == "Create branch":
+        name = prompt("Branch name (mcr/...): ")
+        if not name:
+            return 0
+        return run_tool(GITOPS, GIT_ACTIONS[action], "--", name)
+    return run_tool(GITOPS, GIT_ACTIONS[action])
+
+
+def run_menu(title, actions, handler):
+    while True:
+        action = choose(title, (*actions, "Back"))
+        if action in (None, "Back"):
+            return 0
+        try:
+            status = handler(action)
+        except MenuError as error:
+            print(f"{PROG}: {error}", file=sys.stderr)
+            status = error.status
+        if status:
+            print(f"{PROG}: {action} exited with status {status}", file=sys.stderr)
+        pause()
+
+
+def run_gitops_menu():
+    for path in (GITOPS, USR / "git", FZF):
+        executable(path)
+    while not repository_selected():
+        repository = prompt("Absolute Git repository directory (empty to return): ")
+        if not repository:
+            return 0
+        if not Path(repository).is_absolute():
+            print(f"{PROG}: use an absolute repository directory", file=sys.stderr)
+            continue
+        try:
+            os.chdir(repository)
+        except OSError as error:
+            print(f"{PROG}: cannot enter repository: {error.strerror}", file=sys.stderr)
+            return 1
+    print(f"GitOps working directory: {os.getcwd()}")
+    return run_menu("GitOps", GIT_ACTIONS, run_gitops_action)
+
+
+def run_selected(action):
+    if action == "GitOps":
+        return run_gitops_menu()
+    if action not in COMMANDS:
+        raise MenuError("unknown management action", 64)
+    if action == "APT Repository":
+        executable(BIN / "apt-repo-init")
+    if action == "Telegram Fetch" and not (LIBEXEC / "labwc-telegram-fetch.py").is_file():
+        raise MenuError("Telegram helper unavailable", 69)
+    return run_tool(*COMMANDS[action])
+
+
+def require_terminal():
+    if os.getuid() == 0 or os.geteuid() == 0:
+        raise MenuError("run as the desktop account, not root/sudo", 64)
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise MenuError("an interactive terminal is required", 64)
+
+
+def main(argv):
+    for key in ("FZF_DEFAULT_OPTS", "FZF_DEFAULT_OPTS_FILE", "FZF_DEFAULT_COMMAND"):
+        os.environ.pop(key, None)
+    if argv in (["--help"], ["-h"]):
+        print("Usage: labmgmt\n       labmgmt --gitops (repository menu)", file=sys.stderr)
+        return 0
+    if argv and argv != ["--gitops"] and not (len(argv) == 2 and argv[0] == "--action"):
+        raise MenuError("unsupported management option", 64)
+    require_terminal()
+    if not os.environ.get("HOME"):
+        raise MenuError("HOME is required", 64)
+    if argv == ["--gitops"]:
+        return run_gitops_menu()
+    if argv:
+        try:
+            status = run_selected(argv[1])
+        except MenuError as error:
+            print(f"{PROG}: {error}", file=sys.stderr)
+            status = error.status
+        print(f"\n{PROG}: action finished with status {status}")
+        pause()
+        return status
+    while True:
+        action = choose("Lab Management", TOP_LEVEL)
+        if action in (None, "Exit"):
+            return 0
+        env = dict(os.environ, LABWC_MENU_ACTION_WAIT="0")
+        try:
+            # These are foreground terminal workflows. They inherit the
+            # existing PTY, not a second graphical managed-session admission.
+            if action in {"Archive Manager", "Download Manager", "YouTube Downloader", "Telegram Fetch"}:
+                status = run_selected(action)
+            else:
+                status = run_tool(BIN / "labwc-terminal", "-e", BIN / "labmgmt",
+                                  "--action", action, env=env)
+        except MenuError as error:
+            print(f"{PROG}: {error}", file=sys.stderr)
+            status = error.status
+        if status:
+            print(f"{PROG}: {action} exited with status {status}", file=sys.stderr)
+            pause()
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except MenuError as error:
+        print(f"{PROG}: {error}", file=sys.stderr)
+        raise SystemExit(error.status)
+    except (OSError, UnicodeError) as error:
+        print(f"{PROG}: {error}", file=sys.stderr)
+        raise SystemExit(1)
+    except KeyboardInterrupt:
+        raise SystemExit(130)

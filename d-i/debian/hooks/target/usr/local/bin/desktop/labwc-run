@@ -1,0 +1,215 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/luajit -E
+-- One-shot application launcher. The installer writes one quoted command
+-- value, not shell source. Fuzzel owns desktop-file and action expansion.
+package.path, package.cpath = "", ""
+local ffi = require("ffi")
+local bit = require("bit")
+jit.off()
+
+ffi.cdef[[
+typedef struct {
+  int64_t sec; uint32_t nsec; int32_t reserved;
+} launch_time;
+typedef struct {
+  uint32_t mask, blksize; uint64_t attributes;
+  uint32_t nlink, uid, gid; uint16_t mode, spare0;
+  uint64_t ino, size, blocks, attributes_mask;
+  launch_time atime, btime, ctime, mtime;
+  uint32_t rdev_major, rdev_minor, dev_major, dev_minor;
+  uint64_t spare[14];
+} launch_statx;
+int statx(int dirfd, const char *path, int flags, unsigned int mask, launch_statx *buf);
+int openat(int dirfd, const char *path, int flags, ...);
+int close(int fd);
+long read(int fd, void *buf, unsigned long count);
+unsigned int getuid(void);
+unsigned int geteuid(void);
+int close_range(unsigned int first, unsigned int last, int flags);
+int execv(const char *path, const char *const argv[]);
+]]
+local C, band = ffi.C, bit.band
+local CONFIG = "__INSTALLER_PATH_DIR_ETC__/labwc/desktop.conf"
+local RUNTIME_ROOT = "__INSTALLER_PATH_DIR_RUN_USER__"
+local FUZZEL = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-fuzzel"
+local MAIN_MENU = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-main-menu"
+local NATIVE_FUZZEL = "__INSTALLER_PATH_DIR_USR__/bin/fuzzel"
+local DEFAULT = "labwc-fuzzel launcher --show-actions --filter-desktop"
+local trusted_uid = 0
+local AT_FDCWD, AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW = -100, 0x1000, 0x100
+local O_CLOEXEC, O_NONBLOCK = 0x80000, 0x800
+local BASIC_STATS = 0x7ff
+local MAX_CONFIG, MAX_COMMAND, MAX_ARGS = 65536, 4096, 128
+
+local function fail(message)
+  io.stderr:write("labwc-run: ", message, "\n")
+  os.exit(1)
+end
+
+local directory_flag, nofollow_flag
+if ffi.arch == "x64" then
+  directory_flag, nofollow_flag = 0x10000, 0x20000
+else
+  fail("unsupported architecture")
+end
+local uid = C.getuid()
+if ffi.os ~= "Linux" or ffi.sizeof("launch_statx") ~= 256
+    or #arg ~= 0 or uid == 0 or C.geteuid() ~= uid then
+  fail("invalid desktop invocation")
+end
+if C.close_range(3, 0xffffffff, 0) ~= 0 then
+  fail("cannot close inherited descriptors")
+end
+
+local function metadata(fd, name, flags)
+  local info = ffi.new("launch_statx[1]")
+  if C.statx(fd, name, flags, BASIC_STATS, info) ~= 0
+      or band(info[0].mask, BASIC_STATS) ~= BASIC_STATS then
+    return nil
+  end
+  return info
+end
+
+local function private_directory(parent, name)
+  local fd = C.openat(parent, name, O_CLOEXEC + O_NONBLOCK + directory_flag + nofollow_flag)
+  if fd < 0 then return nil end
+  local info = metadata(fd, "", AT_EMPTY_PATH)
+  if not info or info[0].mode ~= 0x41c0 or info[0].uid ~= uid then
+    C.close(fd)
+    return nil
+  end
+  return fd
+end
+
+local function break_active()
+  local runtime = RUNTIME_ROOT .. "/" .. tostring(uid)
+  if os.getenv("XDG_RUNTIME_DIR") ~= runtime then return false end
+  local parent = private_directory(AT_FDCWD, runtime)
+  if not parent then return false end
+  local state = private_directory(parent, "labwc-tomat")
+  C.close(parent)
+  if not state then return false end
+  local fd = C.openat(state, "break-overlay.active", O_CLOEXEC + O_NONBLOCK + nofollow_flag)
+  C.close(state)
+  if fd < 0 then return false end
+  -- Inspect the opened inode, not a separately resolved pathname. The
+  -- native overlay atomically publishes one 32-hex generation plus newline.
+  local marker = metadata(fd, "", AT_EMPTY_PATH)
+  if not marker or marker[0].mode ~= 0x8180 or marker[0].uid ~= uid
+      or marker[0].nlink ~= 1 or marker[0].size ~= 33 then
+    C.close(fd)
+    return false
+  end
+  local buffer = ffi.new("char[34]")
+  local total = 0
+  for _ = 1, 64 do
+    local n = tonumber(C.read(fd, buffer + total, 34 - total))
+    if n < 0 then
+      if ffi.errno() ~= 4 then C.close(fd); return false end
+    elseif n == 0 then
+      local after = metadata(fd, "", AT_EMPTY_PATH)
+      C.close(fd)
+      if total ~= 33 or not after or after[0].mode ~= marker[0].mode
+          or after[0].uid ~= uid or after[0].nlink ~= 1 or after[0].size ~= 33
+          or after[0].mtime.sec ~= marker[0].mtime.sec
+          or after[0].mtime.nsec ~= marker[0].mtime.nsec
+          or after[0].ctime.sec ~= marker[0].ctime.sec
+          or after[0].ctime.nsec ~= marker[0].ctime.nsec then return false end
+      local value = ffi.string(buffer, total)
+      return value:sub(-1) == "\n" and value:sub(1, 32):match("^[0-9a-f]+$") ~= nil
+    else
+      total = total + n
+      if total >= 34 then break end
+    end
+  end
+  C.close(fd)
+  return false
+end
+
+local function read_config()
+  local fd = C.openat(AT_FDCWD, CONFIG, O_CLOEXEC + O_NONBLOCK + nofollow_flag)
+  if fd < 0 then
+    if ffi.errno() == 2 then return "" end
+    fail("cannot open desktop settings")
+  end
+  local info = metadata(fd, "", AT_EMPTY_PATH)
+  if not info or band(info[0].mode, 0xf000) ~= 0x8000
+      or info[0].uid ~= trusted_uid or info[0].nlink ~= 1
+      or band(info[0].mode, 0x12) ~= 0 or info[0].size > MAX_CONFIG then
+    C.close(fd)
+    fail("unsafe or oversized desktop settings")
+  end
+  local buffer = ffi.new("char[?]", MAX_CONFIG + 1)
+  local total, attempts = 0, 0
+  while total <= MAX_CONFIG do
+    attempts = attempts + 1
+    if attempts > 128 then C.close(fd); fail("desktop settings read limit") end
+    local n = tonumber(C.read(fd, buffer + total, MAX_CONFIG + 1 - total))
+    if n < 0 then
+      if ffi.errno() ~= 4 then C.close(fd); fail("cannot read desktop settings") end
+    elseif n == 0 then
+      break
+    else
+      total = total + n
+    end
+  end
+  local after = metadata(fd, "", AT_EMPTY_PATH)
+  C.close(fd)
+  -- Accept a coherent opened snapshot, not an in-place concurrent edit.
+  if not after or total > MAX_CONFIG or total ~= tonumber(info[0].size)
+      or info[0].size ~= after[0].size or info[0].mode ~= after[0].mode
+      or info[0].uid ~= after[0].uid
+      or info[0].mtime.sec ~= after[0].mtime.sec
+      or info[0].mtime.nsec ~= after[0].mtime.nsec then
+    fail("desktop settings changed during read")
+  end
+  return ffi.string(buffer, total)
+end
+
+local function command_words(value)
+  value = value:match("^[ \t]*(.-)[ \t]*$")
+  -- The renderer single-quotes the whole value. Decode only this outer
+  -- delimiter; internal quoting, substitution and metacharacters are not
+  -- part of the installer's command-string grammar.
+  local quote = value:sub(1, 1)
+  if (quote == "'" or quote == '"') and value:sub(-1) == quote then
+    value = value:sub(2, -2)
+  end
+  if #value == 0 or #value > MAX_COMMAND
+      or value:find("[^A-Za-z0-9._+@%%=:,/%- ]") then
+    fail("invalid launcher command")
+  end
+  local words = {}
+  for word in value:gmatch("[^ ]+") do
+    if #words == MAX_ARGS then fail("too many launcher arguments") end
+    words[#words + 1] = word
+  end
+  if #words == 0 then fail("empty launcher command") end
+  return words
+end
+
+if break_active() then os.exit(0) end
+local raw = read_config()
+if raw:find("\0", 1, true) then fail("invalid desktop settings") end
+local configured
+for line in (raw .. "\n"):gmatch("([^\n]*)\n") do
+  local value = line:match("^[ \t]*LABWC_LAUNCHER_COMMAND[ \t]*=(.*)$")
+  if value then
+    if configured ~= nil then fail("duplicate launcher command") end
+    configured = value
+  end
+end
+local env = os.getenv("LABWC_LAUNCHER_COMMAND")
+local words = command_words(configured or (env and env ~= "" and env) or DEFAULT)
+local routes = {
+  ["labwc-fuzzel"] = FUZZEL, [FUZZEL] = FUZZEL,
+  ["labwc-main-menu"] = MAIN_MENU, [MAIN_MENU] = MAIN_MENU,
+  ["fuzzel"] = NATIVE_FUZZEL, [NATIVE_FUZZEL] = NATIVE_FUZZEL,
+  ["/bin/fuzzel"] = NATIVE_FUZZEL,
+}
+local backend = routes[words[1]]
+if not backend then fail("unsupported launcher backend") end
+words[1] = backend
+local argv = ffi.new("const char *[?]", #words + 1)
+for i = 1, #words do argv[i - 1] = words[i] end
+C.execv(backend, argv)
+fail("configured launcher unavailable")

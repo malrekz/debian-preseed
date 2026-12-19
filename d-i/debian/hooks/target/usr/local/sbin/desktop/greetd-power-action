@@ -1,0 +1,15 @@
+#!/bin/sh
+# The unprivileged greeter never invokes logind power methods directly.
+set -eu
+[ "$#" -eq 1 ] || { printf 'usage: greetd-power-action {poweroff|reboot}\n' >&2; exit 64; }
+action=$1
+case "$action" in
+  poweroff|reboot) ;;
+  *) printf 'usage: greetd-power-action {poweroff|reboot}\n' >&2; exit 64 ;;
+esac
+# pkexec validates an inherited SHELL against __INSTALLER_PATH_DIR_ETC__/shells. The greeter keeps
+# its nologin account shell; this fixed-function request needs no shell value.
+unset SHELL
+# Only the active, local, configured greeter is authorized for this exact
+# fixed-function helper. No interactive/root-password fallback in the greeter.
+exec __INSTALLER_PATH_DIR_USR__/bin/pkexec --disable-internal-agent __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/greetd-power-action-root "$action"

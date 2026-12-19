@@ -1,0 +1,3 @@
+interface:
+  display_name: "Preseed Desktop"
+  short_description: "Coordinate desktop rendering and session integration"

@@ -1,0 +1,10 @@
+# CUDA 13.5 compiler, runtime, development and command-line components.
+# The corresponding NVIDIA class owns the repository and open kernel driver.
+
+Package: *
+Pin: release o=NVIDIA,l=NVIDIA CUDA
+Pin-Priority: 100
+
+Package: cuda-*-13-5 cccl-13-5 libcu*-13-5 libnv*-13-5 libnpp*-13-5 libnccl2 libnccl-dev
+Pin: release o=NVIDIA,l=NVIDIA CUDA
+Pin-Priority: 900

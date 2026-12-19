@@ -1,0 +1,58 @@
+-- Authoritative runtime DNS configuration. Administrator edits take effect through the managed-network reload.
+-- Installer substitutes the initial environment-derived values once; installed Lua contains concrete editable values.
+-- One global upstream resolver selector. Cache and host roles use the same selected upstream, not competing resolvers.
+-- No app/profile resolver selection. Derive private cache views only from firewall local-domain authorization.
+-- Renderer must validate exact addresses, TLS authentication names, ports, CA, records and local-only suffixes.
+
+return {
+    schema = 2,
+    resolver = "stubby",
+    transport = "dot",
+    application = {
+        -- One native IPv6 service /128 in the persistent managed ULA lane.
+        -- The graph must own the address and local route before admitting clients.
+        ipv6_address = "persistent_ula",
+        address = "__INSTALLER_APP_VETH_DNS_ADDRESS__",
+    },
+    upstream = {
+        -- auto selects only route- and firewall-qualified native TLS endpoints.
+        -- ipv4/ipv6 constrain Stubby independently of application address families.
+        address_family = "auto",
+        listen = {
+            address = "__INSTALLER_APP_VETH_TLS_HOST_ADDRESS__",
+            port = __INSTALLER_APP_VETH_TLS_HOST_PORT__,
+        },
+        tls = {
+            authentication = "required",
+            ca_file = "__INSTALLER_SYSTEM_DNS_UPSTREAM_TLS_CA_FILE__",
+            minimum_version = "1.2",
+            maximum_version = "1.3",
+            padding_bytes = 128,
+        },
+        dnssec = true,
+        idle_timeout_ms = 9000,
+        round_robin = false,
+        servers = {
+            __INSTALLER_SYSTEM_NAMESERVERS_UPSTREAMS__
+        },
+    },
+    cache = {
+        driver = "dnsmasq",
+        listen = {
+            address = "__INSTALLER_APP_VETH_DNS_HOST_ADDRESS__",
+            port = __INSTALLER_APP_VETH_DNS_HOST_PORT__,
+        },
+        privacy_port = 1054,
+        entries = __INSTALLER_SYSTEM_DNS_CACHE_SIZE__,
+        minimum_ttl_seconds = __INSTALLER_SYSTEM_DNS_CACHE_MIN_TTL__,
+    },
+    local_domains = {
+        ["home.arpa"] = {
+            action = "local_only",
+            records = {},
+        },
+    },
+    host = {
+        driver = "systemd-resolved",
+    },
+}

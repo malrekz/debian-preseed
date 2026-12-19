@@ -1,0 +1,3 @@
+interface:
+  display_name: "Preseed Storage"
+  short_description: "Manage storage, recovery, swap and ZRAM"

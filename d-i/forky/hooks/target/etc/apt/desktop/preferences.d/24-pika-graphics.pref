@@ -1,0 +1,28 @@
+# Keep the selected Mesa EGL/GBM runtime and development binaries together
+# on authenticated Debian Forky. Mesa 26.3.1 built without GLES1 breaks
+# GTK's Wayland EGL config selection (Debian #1156106, Satty #831).
+# Forky 26.2.8-2 re-enabled GLES1 on 2026-12-02 and migrated on 2026-12-07.
+# Priority 1001 also permits a coherent downgrade from an installed Pika
+# build. Reject the known broken Debian upload and every foreign candidate.
+# This is a package-specific closure, not a Mesa-source-wide allow: Vulkan
+# ICDs, OpenCL and unrelated packages retain their existing restrictions.
+Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
+Pin: version 26.2.8-1
+Pin-Priority: -1
+
+Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
+Pin: version 26.2.8-1+b*
+Pin-Priority: -1
+
+Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
+Pin: release o=Debian,n=forky
+Pin-Priority: 1001
+
+Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
+Pin: version *
+Pin-Priority: -1
+
+# Preserve the existing native DRM and Mesa utility preference.
+Package: libdrm-common libdrm2 libdrm-amdgpu1 libdrm-intel1 libdrm-nouveau2 libdrm-radeon1 mesa-utils mesa-utils-bin mesa-utils-extra
+Pin: release o=Debian,n=forky
+Pin-Priority: 990

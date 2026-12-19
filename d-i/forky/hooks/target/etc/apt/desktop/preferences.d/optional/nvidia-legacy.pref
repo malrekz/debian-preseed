@@ -1,0 +1,66 @@
+# Exact NVIDIA 580 Wayland package policy.
+# Every selected Pika package below is a concrete package with an exact
+# reviewed version. No NVIDIA driver meta package is selected. The Pika
+# alternative package is a hard dependency of every 580 concrete library and
+# supplies only the vendor registration links required by those libraries.
+
+# The Pika kernel package's hard dependency closure. The closed-kernel aliases
+# are provided by the concrete source/support/common packages below.
+Package: nvidia-alternative-580:any nvidia-support-580:any firmware-nvidia-gsp-580:any nvidia-kernel-dkms-580:any nvidia-kernel-source-580:any nvidia-kernel-support-580:any nvidia-kernel-common-580:any nvidia-modprobe-580:any nvidia-smi-580:any nvidia-suspend-common-580:any nvidia-egl-common-580:any nvidia-egl-icd-580:any libegl-nvidia0-580:any libgles-nvidia1-580:any libgles-nvidia2-580:any libnvidia-allocator1-580:any libnvidia-eglcore-580:any libnvidia-glvkspirv-580:any libnvidia-gpucomp-580:any libnvidia-ml1-580:any libnvcuvid1-580:any libcuda1-580:any libnvidia-ptxjitcompiler1-580:any libnvidia-pkcs11-openssl3-580:any
+Pin: version *580.196.07-101pika2
+Pin-Priority: 1001
+
+# These Wayland EGL bridges are versioned independently from the 580 driver.
+Package: libnvidia-egl-wayland1:any
+Pin: version 1:1.1.24-101pika1
+Pin-Priority: 1001
+
+Package: libnvidia-egl-gbm1:any
+Pin: version 1.1.4-101pika1
+Pin-Priority: 1001
+
+# The 580 EGL runtime requires libgbm1 >= 26.2.5. The desktop's
+# 24-pika-graphics.pref selects the complete corrected Debian Forky Mesa
+# closure (26.2.8-2 or later), which satisfies that lower bound. Keep the
+# independently versioned proprietary driver and its EGL bridges above.
+# Never add a Pika Mesa exception here: it reintroduces the GTK EGL failure.
+
+# The Mesa build depends on newer glibc, DRM, Wayland and LLVM packages than
+# an older target may provide. Keep those dependency families on authenticated
+# Debian Forky metadata, matching the desktop Mesa package family.
+Package: src:glibc:any src:libdrm:any src:wayland:any libllvm21
+Pin: release o=Debian,n=forky
+Pin-Priority: 990
+
+# The VA-API bridge is Debian-owned and exact-pinned to the selected suite.
+Package: nvidia-vaapi-driver:any
+Pin: version 0.0.18-1
+Pin-Priority: 990
+
+# APT dependencies of the selected kernel source and Pika alternative.
+# These are Debian support packages, kept on the authenticated suite.
+Package: dkms:any debhelper-compat:any module-assistant:any glx-alternative-nvidia:any glx-alternative-mesa:any glx-diversions:any update-glx:any
+Pin: release o=Debian,n=forky
+Pin-Priority: 990
+
+# Explicitly reject the X.Org, GLX-driver, Vulkan, CUDA-optional, and daemon
+# branches. Rejection is version-independent and also blocks future records.
+Package: nvidia-driver-580:any nvidia-driver-bin-580:any nvidia-driver-libs-580:any nvidia-xconfig-580:any nvidia-settings-580:any xserver-xorg-video-nvidia-580:any nvidia-vulkan-icd-580:any nvidia-vulkan-common-580:any firmware-nvidia-gsp-580-server:any nvidia-persistenced-580:any nvidia-powerd-580:any nvidia-cuda-mps-580:any nvidia-opencl-common-580:any nvidia-opencl-icd-580:any nvidia-libopencl1-580:any libgl1-nvidia-glvnd-glx-580:any libglx-nvidia0-580:any libnvidia-glcore-580:any
+Pin: version *
+Pin-Priority: -1
+
+# Fail closed on every unlisted NVIDIA/CUDA/firmware branch. Exact package
+# stanzas above are the only eligible Pika records.
+Package: nvidia*:any libnvidia*:any libcuda*:any libcudadebugger*:any libegl-nvidia*:any libgles-nvidia*:any libglx-nvidia*:any libnvcuvid*:any libnvoptix*:any firmware-nvidia*:any
+Pin: version *
+Pin-Priority: -1
+
+# Keep the disabled Ubuntu-based fallback excluded.
+Package: *
+Pin: origin apt.pop-os.org
+Pin-Priority: -1
+
+# Cockatiel is enabled only for the exact package records above.
+Package: *
+Pin: release n=pika,c=cockatiel
+Pin-Priority: -1

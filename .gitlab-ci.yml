@@ -1,0 +1,57 @@
+# Manual, parse-only source check. No agent-initiated pipeline or deployment.
+# Only an explicitly user-created pipeline is eligible. No push/MR/merge,
+# scheduled, API, trigger or downstream pipeline may execute this job.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH'
+    - when: never
+
+stages: [check]
+
+source-syntax:
+  stage: check
+  # Debian Trixie 2026-11-23, amd64 manifest (docker.debian.net; Docker Hub).
+  image: docker.io/library/debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9
+  timeout: 10m
+  interruptible: true
+  variables:
+    GIT_STRATEGY: clone
+    GIT_DEPTH: "1"
+    GIT_SUBMODULE_STRATEGY: none
+    LC_ALL: C.UTF-8
+    DEBIAN_FRONTEND: noninteractive
+  # Even creating a pipeline does not start a runner. Click Play explicitly.
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH'
+      when: manual
+      allow_failure: true
+    - when: never
+  before_script:
+    - |
+      set -eu
+      # Refuse shell/SSH executors before any package operation.
+      test "${CI_DISPOSABLE_ENVIRONMENT:-}" = true
+      test "$(dpkg --print-architecture)" = amd64
+      test "$(id -u)" = 0
+      umask 077
+      scratch="$CI_PROJECT_DIR/.build/validation/tmp"
+      install -d -m 700 "$CI_PROJECT_DIR/.build/validation/bin" "$scratch"
+      export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
+      # Pinned signed snapshots; expiry exception applies only to these historical sources.
+      # HTTP transport is intentional for the bootstrap image; APT verifies signed metadata and package hashes.
+      printf '%s\n' \
+        'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://snapshot.debian.org/archive/debian/20261124T000000Z/ trixie main' \
+        'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://snapshot.debian.org/archive/debian/20261124T000000Z/ trixie-updates main' \
+        'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://snapshot.debian.org/archive/debian-security/20261124T000000Z/ trixie-security main' \
+        > "$scratch/apt.list"
+      ci_apt() {
+        apt-get -o "Dir::Etc::sourcelist=$scratch/apt.list" \
+          -o Dir::Etc::sourceparts=- -o Acquire::Languages=none \
+          -o Acquire::Retries=2 -o Acquire::http::Timeout=30 \
+          -o APT::Update::Error-Mode=any "$@"
+      }
+      ci_apt -qq update
+      ci_apt -qq -y --no-install-recommends install git python3 python3-yaml busybox shellcheck luajit
+  script:
+    - /usr/bin/python3 -I -B .agents/skills/preseed-tools/scripts/source_check.py --all
+    - /usr/bin/python3 -I -B .agents/skills/preseed-tools/scripts/skill_check.py --all

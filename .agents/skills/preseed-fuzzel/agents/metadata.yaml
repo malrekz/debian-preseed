@@ -1,0 +1,3 @@
+interface:
+  display_name: "Fuzzel"
+  short_description: "Manage Fuzzel menus, geometry and pickers"

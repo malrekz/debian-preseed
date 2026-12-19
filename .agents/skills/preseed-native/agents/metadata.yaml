@@ -1,0 +1,3 @@
+interface:
+  display_name: "Preseed Native"
+  short_description: "Maintain native ABI, IPC and process lifecycle"

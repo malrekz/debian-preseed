@@ -1,0 +1,19 @@
+[Desktop Entry]
+X-Labwc-ProjectFallback=true
+Type=Application
+Name=Tor Browser
+Comment=Browse websites and onion services through Tor
+Exec=__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app %k -- %u
+TryExec=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/tor-browser-run
+Icon=__THEME_TOR_BROWSER_LAUNCHER_ICON_PATH__
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;
+StartupNotify=false
+DBusActivatable=false
+StartupWMClass=Tor Browser
+Actions=ANOM;
+
+[Desktop Action ANOM]
+Name=ANOM (temporary state, Safest security)
+Exec=__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app %k --action=ANOM --

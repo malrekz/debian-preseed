@@ -1,0 +1,56 @@
+[Unit]
+Description=Remove completed installer bootstrap artifacts
+Documentation=man:systemd.service(5)
+After=local-fs.target firstboot.service crowdsec-firstboot.service tailscale-bootstrap.service fruux-firstboot.service
+ConditionPathExists=__INSTALLER_PATH_FILE_SECONDBOOT_HELPER__
+
+[Service]
+Type=exec
+ExecStart=__INSTALLER_PATH_FILE_SECONDBOOT_HELPER__
+# A natural bootstrap exit can still be running ExecStopPost after its start
+# job finished. Busy is an expected deferral, not a failed cleanup. Type=exec
+# permits that successful status to restart; oneshot suppresses such restarts.
+SuccessExitStatus=75
+Restart=no
+RestartForceExitStatus=75
+RestartMode=direct
+RestartSec=5s
+TimeoutStartSec=5min
+RuntimeMaxSec=5min
+TimeoutStopSec=30s
+KillMode=control-group
+# This maintenance job can rebuild initramfs while the desktop is already
+# serving input. Bound its contention rather than change the host scheduler
+# or give the compositor unbounded realtime privileges.
+Nice=10
+CPUWeight=25
+IOWeight=25
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+User=root
+Group=root
+UMask=0077
+PrivateTmp=true
+# The cleanup profile performs explicit AppArmor transitions for systemctl and
+# update-initramfs. no_new_privs would reject those transitions and force the
+# entire initramfs toolchain to inherit secondboot-cleanup.
+NoNewPrivileges=false
+ProtectClock=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelTunables=true
+RestrictSUIDSGID=true
+LockPersonality=true
+# Compiler-rt development packages may install compatibility loaders even
+# when dpkg's only architecture is amd64. glibc's ldd probes the alternate
+# executable loaders if the native loader cannot verify a file (e.g. a script).
+# Hide only the non-native library trees in this service's mount namespace:
+# ldd skips their now-unavailable interpreter targets, without weakening
+# seccomp or modifying any package-owned file or development toolchain.
+# Both supported suites use merged /usr; /lib{,32,x32} aliases resolve here.
+InaccessiblePaths=-__INSTALLER_PATH_DIR_USR__/lib32 -__INSTALLER_PATH_DIR_USR__/libx32
+InaccessiblePaths=-__INSTALLER_PATH_DIR_USR_LIB__/i386-linux-gnu -__INSTALLER_PATH_DIR_USR_LIB__/x86_64-linux-gnux32
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

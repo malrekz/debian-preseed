@@ -1,0 +1,21 @@
+# Managed per-user Llama/Whisper admission and recovery state.
+__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/llama-whisper-coordinate rix,
+__INSTALLER_PATH_DIR_USR__/bin/{systemctl,nvidia-smi} rix,
+# Coordination invokes the existing user-manager service controls.
+unix (bind) type=stream addr="@*/bus/systemctl/",
+# Debian/Pika alternatives resolve the fixed command to this package binary.
+__INSTALLER_PATH_DIR_USR_LIB__/nvidia/current/nvidia-smi rix,
+@{PROC}/meminfo r,
+# Validate the start time of same-user workload identities before pidfd waits.
+owner @{PROC}/[0-9]*/stat r,
+@{PROC}/devices r,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/ rw,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/llama-whisper/ rw,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/llama-whisper/** rwk,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/systemd/private rw,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/bus rw,
+network unix stream,
+include if exists <abstractions/dbus-session-strict>
+dbus (send, receive)
+  bus=session
+  peer=(name=org.freedesktop.systemd1),

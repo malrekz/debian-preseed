@@ -1,0 +1,13 @@
+.build/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+todo
+downloads
+
+# Operator-specific cloud setup script (distributed separately).
+/scripts/cloud-env-install.sh
+
+# Retired output roots only; all flat suite products remain visible to Git.
+/d-i/debian/releases/
+/d-i/debian/publications/

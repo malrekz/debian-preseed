@@ -1,0 +1,60 @@
+# Managed by unattended-installer.
+#
+# Enforced Debian Chromium attachment. Common desktop IPC and bounded
+# Intel/NVIDIA graphics come from the shared abstractions; this file owns only
+# Chromium's package tree, policy, state, media devices, and network contract.
+
+#include <abstractions/electron-application>
+#include <abstractions/pipewire-audio>
+# File chooser imports/uploads and atomic downloads in document roots.
+#include <abstractions/user-documents>
+include if exists <abstractions/user-tmp>
+include if exists <abstractions/xdg-open>
+
+network inet stream,
+network inet6 stream,
+network inet dgram,
+network inet6 dgram,
+network netlink raw,
+
+__INSTALLER_PATH_DIR_DEV__/video* rw,
+
+__INSTALLER_PATH_DIR_USR__/lib/{chromium,ungoogled-chromium}/ r,
+__INSTALLER_PATH_DIR_USR__/lib/{chromium,ungoogled-chromium}/** mrix,
+deny __INSTALLER_PATH_DIR_USR__/lib/chromium/extensions/ w,
+__INSTALLER_PATH_DIR_USR_SHARE__/chromium/ r,
+__INSTALLER_PATH_DIR_USR_SHARE__/chromium/** r,
+
+__INSTALLER_PATH_DIR_ETC__/chromium/ r,
+__INSTALLER_PATH_DIR_ETC__/chromium/** r,
+__INSTALLER_PATH_DIR_ETC__/chromium.d/ r,
+__INSTALLER_PATH_DIR_ETC__/chromium.d/** r,
+
+owner @{HOME}/.cache/chromium/ rw,
+owner @{HOME}/.cache/chromium/** rwk,
+owner @{HOME}/.config/chromium/ rw,
+owner @{HOME}/.config/chromium/** rwkl,
+owner @{HOME}/.config/chromium/NativeMessagingHosts/.bitwarden_desktop_proxy rix,
+owner @{HOME}/.config/{chromium,microsoft-edge}/NativeMessagingHosts/ r,
+owner @{HOME}/.config/{chromium,microsoft-edge}/NativeMessagingHosts/.app.bw.socket rw,
+owner @{HOME}/.config/{chromium,microsoft-edge}/NativeMessagingHosts/.app.bw.bitwarden.log rwkl,
+owner @{HOME}/.pki/nssdb/ rw,
+owner @{HOME}/.pki/nssdb/** rwk,
+# Chromium M146+ uses the XDG NSS shared database when no legacy DB exists.
+owner @{HOME}/.local/share/pki/ rw,
+owner @{HOME}/.local/share/pki/nssdb/ rw,
+owner @{HOME}/.local/share/pki/nssdb/** rwkl,
+owner @{HOME}/@{XDG_DOWNLOAD_DIR}/ rw,
+owner @{HOME}/@{XDG_DOWNLOAD_DIR}/** rwkl,
+
+
+# Opt-in developer profile used by __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/browser-devtools.
+owner @{HOME}/.local/ r,
+owner @{HOME}/.local/state/ r,
+owner @{HOME}/.local/state/browser-devtools/ r,
+owner @{HOME}/.local/state/browser-devtools/chromium/ rw,
+owner @{HOME}/.local/state/browser-devtools/chromium/** rwkl,
+
+# Crashpad reads same-user process memory when collecting a Chromium crash.
+# Peer ptrace mediation remains governed by electron-application.
+owner @{PROC}/[0-9]*/mem r,

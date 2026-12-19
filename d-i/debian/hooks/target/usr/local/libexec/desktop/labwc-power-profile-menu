@@ -1,0 +1,85 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""Interactive CPU power-profile selection; never owns power actions."""
+import os
+import re
+import subprocess
+import sys
+
+import labwc_desktop_runtime as desktop_runtime
+
+PICKER = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-fuzzel"
+POWERPROFILESCTL = "__INSTALLER_PATH_DIR_USR__/bin/powerprofilesctl"
+PROFILES = ("performance", "balanced", "power-saver")
+
+
+class PowerProfileError(RuntimeError):
+    pass
+
+
+def profile_snapshot(listing):
+    available = set()
+    current = ""
+    for match in re.finditer(r"(?m)^[ \t]*(\*)?[ \t]*(performance|balanced|power-saver):[ \t]*$", listing):
+        marker, profile = match.groups()
+        if profile in available or (marker and current):
+            raise PowerProfileError("ambiguous power profile inventory")
+        available.add(profile)
+        if marker:
+            current = profile
+    return current, available
+
+
+def profile_choices(current, available):
+    return {f"{profile} (current)" if profile == current else profile: profile
+            for profile in PROFILES if profile in available}
+
+
+def selected_profile(selection, choices):
+    if selection not in choices:
+        raise PowerProfileError("unsupported power profile selection")
+    return choices[selection]
+
+
+def query(*args):
+    result = desktop_runtime.run([POWERPROFILESCTL, *args], capture=True,
+                                 timeout=5, output_limit=65536)
+    return result.stdout if result.returncode == 0 else ""
+
+
+def profile_menu():
+    for path in (PICKER, POWERPROFILESCTL):
+        if not os.access(path, os.X_OK):
+            raise PowerProfileError(f"required desktop command is unavailable: {path}")
+    # The daemon's list includes the active marker; use one coherent
+    # observation rather than querying active and available separately.
+    current, available = profile_snapshot(query("list"))
+    if available and not current:
+        # A provider without an active marker retains the bounded get path.
+        observed = query("get").strip()
+        current = observed if observed in available else ""
+    choices = profile_choices(current, available)
+    if not choices:
+        raise PowerProfileError("no power profiles are available")
+    row = desktop_runtime.choose_menu(f"CPU power profile ({current or 'unknown'})", list(choices))
+    if row is None:
+        return 0
+    selection = selected_profile(row, choices)
+    if selection != current:
+        # This is the existing power-profiles-daemon operation, not a scheduler
+        # selection. Keep the final process foreground and preserve its status.
+        os.execv(POWERPROFILESCTL, [POWERPROFILESCTL, "set", selection])
+    return 0
+
+
+def main(argv):
+    if argv:
+        return 64
+    return profile_menu()
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except (PowerProfileError, OSError, subprocess.SubprocessError) as error:
+        print(f"fatal: {error}", file=sys.stderr)
+        raise SystemExit(1)

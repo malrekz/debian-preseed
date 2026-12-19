@@ -1,0 +1,17 @@
+# Waybar source contracts
+
+## Modules and dispatch
+
+Source roots: `d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/{config.tmpl,modules/,gtk/,style/,style-common.css.tmpl}`; `d-i/debian/scripts/desktop/{waybar-menus.py,waybar-geometry.tsv,waybar_geometry.py,components/core-renderers.sh.tmpl}`; `d-i/debian/scripts/native/{labwc-waybar-run,labwc-waybar-exec,labwc-waybar-state-read,labwc-waybar-battery,labwc-waybar-events,labwc-waybar-menu}.nim`, `waybar-status-contract.json`, `build-waybar-run.py`. `target-publication.sh` stages the Python reference/contract as build input and compiles the installed native dispatcher. Preserve required native failure behavior.
+
+For every menu ID change pair module menu/menu-file/menu-actions, GtkBuilder leaf IDs, fixed argv allowlist, renderer/staging, firstboot, AppArmor `waybar-menus`/desktop transitions, and appearance registry/source line. Inspect the packaged target Waybar version for GTK menu callback and CSS-class capabilities rather than assuming fixed behavior. Preserve actual packaged clock/audio/backlight/battery types, status/scroll, and only the events declared by the live module files. Validator distinguishes native menu and explicitly authorized fixed custom-popup routes; old popup fixtures alone do not authorize conversion. Clock right-release uses `labwc-waybar-exec --direct` and separate calendar popup control; where enabled by `core-renderers.sh.tmpl` (`installer_webapp_target_enabled`), Web Apps Manager right-release toggles route through `labwc-waybar-exec --direct` with exact clicked connector handoff.
+
+## Authorized custom status and transient menu
+
+`labwc-waybar-menu.nim` uses GTK3 `libgtk-layer-shell`; do not convert it to GTK4 by analogy. If a custom-popup route is explicitly required, keep one fixed release action, rendered XML and canonical action map; no duplicate native event. Marker only while mapped; clean on close/deactivate/selection-done/hide/destroy, outside/Escape, cancel/failure and exit. Active style needs a real class source. `custom/launcher` has its own JSON reader, signal, main-menu marker, and active class; do not confuse native menu state with drawer state. Preserve Apps PRELIGHT/expanded selectors, Waybar 0.16.0 `box:hover > #custom-*` + `widget:hover > #custom-*` single-line hover selectors (zero line-count delta for `labwc-appearance/fields.json.tmpl`), and explicit `"cursor": true` on `modules/battery.tmpl` and interactive modules.
+
+CPU/memory/storage terminal changes also touch fixed argv, terminal wrapper, `native/session/dispatch.nim`, `entrypoints/generic_prepare.nim`, state helper and confinement; marker belongs to owning terminal, not the dispatcher. Preserve height-safe CPU `btop`, external/clock weight overrides, native backlight cursor behavior, laptop vs generic backlight specs (no guessed DDC/I2C), and Wayscriber icon/secondary-action rules from the live `.tmpl` files.
+
+## Event and regression source
+
+Battery netlink + signalfd: bounded reads, deduplicated output, stdout backpressure and cancellation. GIO event owner subscribes, invalidates on connection change, coalesces replaceable reads, keeps one request in flight, rejects stale generations, and retains its configured loss-reconciliation timer. Locate matching fixtures under `d-i/debian/tests/` (`waybar_fixture.py`, `*waybar*`, `*battery*`, `*native_menu*`, `*drawer*`). Do not run them.

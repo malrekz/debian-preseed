@@ -1,0 +1,287 @@
+#!/usr/bin/python3 -I
+"""Explicit fingerprint-pinned local HTTPS trust enrollment.
+
+Run fingerprint/pin/system commands as administrator; run browser commands
+as the actual desktop account. No CA key is ever copied or printed.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import hmac
+import os
+from pathlib import Path
+import pwd
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+CONFIG = Path("__INSTALLER_PATH_DIR_ETC__/home-arpa-proxy")
+STATE = Path("__INSTALLER_PATH_DIR_VAR_LIB__/caddy-home-arpa")
+ROOT = STATE / "pki/authorities/local/root.crt"
+PIN = CONFIG / "ca.crt"
+SYSTEM_CERT = Path("__INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/ca-certificates/home-arpa-proxy.crt")
+OPENSSL = "__INSTALLER_PATH_DIR_USR_BIN__/openssl"
+CERTUTIL = "__INSTALLER_PATH_DIR_USR_BIN__/certutil"
+UPDATE = "__INSTALLER_PATH_DIR_USR_SBIN__/update-ca-certificates"
+NICKNAME = "Managed home.arpa local CA"
+MAX = 65536
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+PEM = re.compile(rb"-----BEGIN CERTIFICATE-----\r?\n([A-Za-z0-9+/=\r\n]+)-----END CERTIFICATE-----\r?\n?")
+
+
+def read_owned(path, owner, limit=MAX):
+    # Walk with directory descriptors: the caddy-owned state may be replaced
+    # concurrently. Root must never follow a symlink into an unrelated file.
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("Invalid protected path")
+    directory = os.open("/", DIR_FLAGS)
+    try:
+        for component in path.parts[1:-1]:
+            child = os.open(component, DIR_FLAGS, dir_fd=directory)
+            os.close(directory)
+            directory = child
+            info = os.fstat(directory)
+            if info.st_uid not in (0, owner) or info.st_mode & 0o022:
+                raise ValueError("Unsafe protected directory")
+        fd = os.open(path.name, FILE_FLAGS, dir_fd=directory)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner
+                    or info.st_nlink != 1 or info.st_mode & 0o022):
+                raise ValueError("Unsafe protected file")
+            raw = stream.read(limit + 1)
+    finally:
+        os.close(directory)
+    if not raw or len(raw) > limit:
+        raise ValueError("Invalid protected file size")
+    return raw
+
+
+def fingerprint(raw):
+    match = PEM.fullmatch(raw)
+    if match is None:
+        raise ValueError("Expected exactly one public PEM certificate")
+    der = base64.b64decode(b"".join(match[1].split()), validate=True)
+    if not der:
+        raise ValueError("Empty certificate")
+    return hashlib.sha256(der).hexdigest()
+
+
+def require_fingerprint(raw, expected):
+    expected = expected.lower().replace(":", "")
+    if re.fullmatch(r"[a-f0-9]{64}", expected) is None:
+        raise ValueError("Supply the full SHA-256 certificate fingerprint")
+    if not hmac.compare_digest(fingerprint(raw), expected):
+        raise ValueError("Certificate fingerprint does not match")
+
+
+def command(args, *, data=None, check=True, timeout=30):
+    # No inherited shell, proxies, OpenSSL provider config, or NSS override.
+    env = {"PATH": "__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_USR_SBIN__", "LC_ALL": "C",
+           "HOME": pwd.getpwuid(os.getuid()).pw_dir}
+    return subprocess.run(args, input=data, stdin=subprocess.DEVNULL if data is None else None,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=check,
+                          timeout=timeout, env=env)
+
+
+def root_only():
+    if os.getuid() != 0 or os.geteuid() != 0:
+        raise ValueError("This operation requires the local administrator")
+
+
+def ca_from_service():
+    root_only()
+    return read_owned(ROOT, pwd.getpwnam("caddy").pw_uid)
+
+
+def protected_parent(path):
+    if path.resolve(strict=True) != path:
+        raise ValueError("Protected destination must not traverse symlinks")
+    for parent in (path, *path.parents):
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError("Unsafe root-owned destination directory")
+
+
+def validate_root(raw):
+    # Only an unexpired, self-signed CA with certificate-signing authority
+    # may become a trust anchor. OpenSSL is the suite-native parser.
+    fingerprint(raw)
+    text = command([OPENSSL, "x509", "-noout", "-ext", "basicConstraints,keyUsage"], data=raw).stdout
+    if b"CA:TRUE" not in text or b"Certificate Sign" not in text:
+        raise ValueError("Certificate is not a signing CA")
+    command([OPENSSL, "x509", "-noout", "-checkend", "0"], data=raw)
+    protected_parent(CONFIG)
+    with tempfile.NamedTemporaryFile(prefix=".ca-verify-", dir=CONFIG) as candidate:
+        candidate.write(raw)
+        candidate.flush()
+        command([OPENSSL, "verify", "-check_ss_sig", "-trusted", candidate.name, candidate.name])
+
+
+def publish_once(path, raw):
+    protected_parent(path.parent)
+    try:
+        existing = read_owned(path, 0)
+    except FileNotFoundError:
+        existing = None
+    if existing is not None:
+        if fingerprint(existing) != fingerprint(raw):
+            raise ValueError("Existing CA differs; automatic rotation refused")
+        return
+    fd, name = tempfile.mkstemp(prefix=".ca-", dir=path.parent)
+    candidate = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            os.fchmod(stream.fileno(), 0o644)
+            stream.flush()
+            os.fsync(stream.fileno())
+        # No overwrite, including concurrent administrator enrollment.
+        os.link(candidate, path, follow_symlinks=False)
+        candidate.unlink()
+        directory = os.open(path.parent, DIR_FLAGS)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        candidate.unlink(missing_ok=True)
+
+
+def enroll(expected, system=False):
+    raw = ca_from_service()
+    require_fingerprint(raw, expected)
+    validate_root(raw)
+    publish_once(PIN, raw)
+    if system:
+        # Global system trust is opt-in. The browser-only path does not
+        # modify the system trust store or Java/other applications.
+        publish_once(SYSTEM_CERT, raw)
+        command([UPDATE], timeout=120)
+    print("Pinned local CA SHA-256: " + fingerprint(raw))
+
+
+def user_directory(path, home):
+    if not path.is_relative_to(home):
+        raise ValueError("NSS directory escapes the desktop account")
+    current = home
+    for part in ("", *path.relative_to(home).parts):
+        if part:
+            current /= part
+            try:
+                current.mkdir(mode=0o700)
+            except FileExistsError:
+                pass
+        info = current.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o022):
+            raise ValueError("Unsafe user NSS directory")
+
+
+def database_paths(home, initialize):
+    legacy = home / ".pki/nssdb"
+    modern = home / ".local/share/pki/nssdb"
+    # The managed Chromium/Vivaldi launchers retain both exact directory
+    # leaves. Prefer already-existing stores; do not shadow a modern store
+    # by creating a legacy one merely to import a certificate.
+    paths = [path for path in (legacy, modern) if os.path.lexists(path)]
+    if not paths and initialize:
+        paths = [legacy]
+    return paths
+
+
+def browser_trust(remove=False):
+    if os.getuid() == 0 or os.getuid() != os.geteuid():
+        raise ValueError("Run as the desktop account, not through sudo")
+    raw = read_owned(PIN, 0)
+    expected = fingerprint(raw)
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    if not home.is_absolute() or home.resolve(strict=True) != home:
+        raise ValueError("Unsafe desktop account home")
+    for path in database_paths(home, not remove):
+        user_directory(path, home)
+        db = ["-d", "sql:" + str(path)]
+        # Never initialize over a partially populated or old DBM store.
+        if not (path / "cert9.db").is_file():
+            if remove:
+                continue
+            if any(path.iterdir()):
+                raise ValueError("NSS database is incomplete; manual recovery required")
+            command([CERTUTIL, *db, "-N", "--empty-password"])
+        for leaf in ("cert9.db", "key4.db", "pkcs11.txt"):
+            file = path / leaf
+            if os.path.lexists(file):
+                info = file.lstat()
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                        or info.st_mode & 0o022 or info.st_nlink != 1):
+                    raise ValueError("Unsafe NSS database member")
+        command([CERTUTIL, *db, "-L"])
+        existing = command([CERTUTIL, *db, "-L", "-n", NICKNAME, "-a"], check=False)
+        if existing.returncode == 0:
+            if fingerprint(existing.stdout) != expected:
+                raise ValueError("NSS nickname identifies a different CA")
+            if remove:
+                command([CERTUTIL, *db, "-D", "-n", NICKNAME])
+            else:
+                command([CERTUTIL, *db, "-M", "-n", NICKNAME, "-t", "C,,"])
+        elif not remove:
+            command([CERTUTIL, *db, "-A", "-n", NICKNAME, "-t", "C,,", "-a"], data=raw)
+        if not remove:
+            installed = command([CERTUTIL, *db, "-L", "-n", NICKNAME, "-a"]).stdout
+            if fingerprint(installed) != expected:
+                raise ValueError("NSS enrollment did not verify")
+    print("Browser trust removed" if remove else "Browser CA enrolled; reopen the browsers")
+
+
+def revoke_system():
+    root_only()
+    pinned = read_owned(PIN, 0)
+    try:
+        existing = read_owned(SYSTEM_CERT, 0)
+    except FileNotFoundError:
+        existing = None
+    if existing is not None:
+        if fingerprint(existing) != fingerprint(pinned):
+            raise ValueError("System trust file is not the enrolled CA")
+        protected_parent(SYSTEM_CERT.parent)
+        SYSTEM_CERT.unlink()
+    # Do not remove the identity pin. Lost state must still fail closed.
+    command([UPDATE], timeout=120)
+    print("System CA trust removed; browser stores are separate")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("fingerprint")
+    pin = commands.add_parser("pin")
+    pin.add_argument("sha256")
+    pin.add_argument("--system", action="store_true", help="also trust in the system-wide store")
+    commands.add_parser("browser")
+    commands.add_parser("remove-browser")
+    commands.add_parser("remove-system")
+    args = parser.parse_args()
+    if args.action == "fingerprint":
+        print(fingerprint(ca_from_service()))
+    elif args.action == "pin":
+        enroll(args.sha256, args.system)
+    elif args.action in {"browser", "remove-browser"}:
+        browser_trust(remove=args.action == "remove-browser")
+    else:
+        revoke_system()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        # A subprocess failure may contain sensitive local environment data.
+        # Report only the error class; rerun the documented local command
+        # for operator diagnostics. Never dump a CA or key.
+        print("Local CA operation failed: " + type(exc).__name__, file=sys.stderr)
+        raise SystemExit(1)

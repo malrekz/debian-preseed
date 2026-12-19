@@ -1,0 +1,80 @@
+# Keep the entire curl/OpenSSL ABI on the native Debian suite. Native
+# security and updates remain eligible; no foreign archive may introduce
+# a different TLS ABI through an indirect dependency. Specific records
+# must precede the final version-wide rejection.
+Package: curl:any libcurl4t64:any libcurl3t64-gnutls:any libcurl4-gnutls:any libcurl4-doc:any libcurl4-openssl-dev:any libcurl4-gnutls-dev:any openssl:any openssl-provider-legacy:any openssl-provider-fips:any libssl3t64:any libssl4:any libssl-dev:any libssl-doc:any src:curl:any src:openssl:any
+Pin: release o=Debian,n=trixie
+Pin-Priority: 1001
+
+Package: curl:any libcurl4t64:any libcurl3t64-gnutls:any libcurl4-gnutls:any libcurl4-doc:any libcurl4-openssl-dev:any libcurl4-gnutls-dev:any openssl:any openssl-provider-legacy:any openssl-provider-fips:any libssl3t64:any libssl4:any libssl-dev:any libssl-doc:any src:curl:any src:openssl:any
+Pin: release o=Debian,n=trixie-security
+Pin-Priority: 1001
+
+Package: curl:any libcurl4t64:any libcurl3t64-gnutls:any libcurl4-gnutls:any libcurl4-doc:any libcurl4-openssl-dev:any libcurl4-gnutls-dev:any openssl:any openssl-provider-legacy:any openssl-provider-fips:any libssl3t64:any libssl4:any libssl-dev:any libssl-doc:any src:curl:any src:openssl:any
+Pin: release o=Debian,n=trixie-updates
+Pin-Priority: 1001
+
+Package: curl:any libcurl4t64:any libcurl3t64-gnutls:any libcurl4-gnutls:any libcurl4-doc:any libcurl4-openssl-dev:any libcurl4-gnutls-dev:any openssl:any openssl-provider-legacy:any openssl-provider-fips:any libssl3t64:any libssl4:any libssl-dev:any libssl-doc:any src:curl:any src:openssl:any
+Pin: version *
+Pin-Priority: -1
+
+Package: *
+Pin: release o=Debian,n=trixie
+Pin-Priority: 900
+
+# Nim is the only requested compiler from this explicit archive.
+Package: nim:any
+Pin: release o=Debian Backports,n=trixie-backports
+Pin-Priority: 1001
+
+Package: nim:any
+Pin: version *
+Pin-Priority: -1
+
+# LLVM 22 follows Forky and LLVM 24 follows one Debian Experimental build.
+Package: clang-22 clang-format-22 clang-tidy-22 clang-tools-22 clangd-22 libclang-22-dev libclang-rt-22-dev libclang-common-22-dev libclang1-22 libclang-cpp22 llvm-22 llvm-22-dev llvm-22-linker-tools llvm-22-runtime llvm-22-tools libllvm22 lld-22
+Pin: release o=Debian,n=forky
+Pin-Priority: 1001
+
+# Use package-scoped pins, never pkgsel package/experimental selectors:
+# APT can propagate a requested release into dependencies of that package.
+Package: clang-24 clang-format-24 clang-tidy-24 clang-tools-24 clangd-24 libclang-24-dev libclang-rt-24-dev libclang-common-24-dev libclang1-24 libclang-cpp24 llvm-24 llvm-24-dev llvm-24-linker-tools llvm-24-runtime llvm-24-tools libllvm24 lld-24 lldb-24 liblldb-24 python3-lldb-24
+Pin: release o=Debian,a=experimental
+Pin-Priority: 1001
+
+Package: clang-24 clang-format-24 clang-tidy-24 clang-tools-24 clangd-24 libclang-24-dev libclang-rt-24-dev libclang-common-24-dev libclang1-24 libclang-cpp24 llvm-24 llvm-24-dev llvm-24-linker-tools llvm-24-runtime llvm-24-tools libllvm24 lld-24 lldb-24 liblldb-24 python3-lldb-24
+Pin: version *
+Pin-Priority: -1
+
+Package: clang-22 clang-format-22 clang-tidy-22 clang-tools-22 clangd-22 libclang-22-* libclang-rt-22-dev libclang-common-22-dev libclang1-22 libclang-cpp22 llvm-22 llvm-22-* libllvm22 libllvm-22-* lld-22 lldb-22 liblldb-22* python3-lldb-22 libpolly-22-* clang-24 clang-format-24 clang-tidy-24 clang-tools-24 clangd-24 libclang-24-* libclang-rt-24-dev libclang-common-24-dev libclang1-24 libclang-cpp24 llvm-24 llvm-24-* libllvm24 libllvm-24-* lld-24 lldb-24 liblldb-24* python3-lldb-24 libpolly-24-*
+Pin: origin apt.llvm.org
+Pin-Priority: -1
+
+Package: *
+Pin: release o=Debian,n=trixie-security
+Pin-Priority: 900
+
+Package: *
+Pin: release o=Debian,n=trixie-updates
+Pin-Priority: 900
+
+Package: *
+Pin: release o=Debian,n=forky
+Pin-Priority: -1
+
+Package: *
+Pin: release o=Debian,n=sid
+Pin-Priority: 100
+
+Package: *
+Pin: release o=Debian,n=rc-buggy
+Pin-Priority: -1
+
+# Explicit binary exceptions above are the only automatic Experimental candidates.
+Package: *
+Pin: release o=Debian,a=experimental
+Pin-Priority: -1
+
+Package: *
+Pin: release o=Debian Backports,n=trixie-backports
+Pin-Priority: -1

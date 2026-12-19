@@ -1,0 +1,3 @@
+interface:
+  display_name: "Web Apps Runtime"
+  short_description: "Maintain WPE runtime, supervision and confinement"

@@ -1,0 +1,14 @@
+{
+  "custom/window-switcher": {
+    "exec": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-exec __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-state status taskview",
+    "return-type": "json",
+    "signal": 8,
+    "exec-on-event": false,
+    "format": "__THEME_WAYBAR_BUTTON_TASKVIEW_NORMAL_ICON_GLYPH__",
+    "align": 0.5,
+    "tooltip": true,
+    "tooltip-format": "Taskview",
+    "on-click-release": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-run -- __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-window-switcher",
+    "cursor": true
+  }
+}

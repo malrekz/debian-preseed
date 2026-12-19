@@ -1,0 +1,4 @@
+# Installed only with a gated tuning backend. Strict attachment; no fallback.
+__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-hardware-tuning rPx,
+signal (receive) set=(chld) peer=hardware-tuning-client,
+signal (send) set=(term kill) peer=hardware-tuning-client,

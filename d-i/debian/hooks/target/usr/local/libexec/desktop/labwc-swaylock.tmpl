@@ -1,0 +1,86 @@
+#!/bin/sh
+set -eu
+umask 077
+
+if [ -r __INSTALLER_PATH_DIR_ETC__/labwc/desktop.conf ]; then
+  # shellcheck disable=SC1091
+  . __INSTALLER_PATH_DIR_ETC__/labwc/desktop.conf
+fi
+
+# PAM's setgid helper needs the host user namespace and new privileges at exec.
+# Refuse to lock if a local unit override would make successful unlock impossible.
+__INSTALLER_PATH_DIR_USR__/bin/awk '$1 == "NoNewPrivs:" { ok = ($2 == 0) } END { exit !ok }' __INSTALLER_PATH_DIR_PROC__/self/status &&
+  __INSTALLER_PATH_DIR_USR__/bin/awk 'NR == 1 { ok = ($1 == 0 && $2 == 0 && $3 == 4294967295) }
+               END { exit !(ok && NR == 1) }' __INSTALLER_PATH_DIR_PROC__/self/gid_map || {
+    printf 'fatal: swaylock requires the host user namespace and NoNewPrivileges=no for PAM\n' >&2
+    exit 1
+  }
+[ "$#" -eq 0 ] || exit 64
+[ -x __INSTALLER_PATH_DIR_USR__/bin/swaylock ] || exit 1
+[ -x __INSTALLER_PATH_DIR_USR__/bin/flock ] || {
+  printf 'fatal: __INSTALLER_PATH_DIR_USR__/bin/flock is required to serialize swaylock\n' >&2
+  exit 1
+}
+
+config_path=${XDG_CONFIG_HOME:-${HOME}/.config}/swaylock/config
+lock_background_path=${LABWC_LOCK_BACKGROUND_PATH:-__THEME_TARGET_PATH_LABWC_WALLPAPER_LOCKSCREEN_SWAYLOCK__}
+if selected_background=$(__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-wallpaper-save --quiet --current --component swaylock); then
+  lock_background_path=$selected_background
+fi
+
+run_swaylock() {
+  if [ -r "$config_path" ] && [ -r "$lock_background_path" ]; then
+    __INSTALLER_PATH_DIR_USR__/bin/swaylock -f --config "$config_path" --image "$lock_background_path" --scaling fill "$@" 8>&-
+    return
+  fi
+
+  if [ -r "$config_path" ]; then
+    __INSTALLER_PATH_DIR_USR__/bin/swaylock -f --config "$config_path" "$@" 8>&-
+    return
+  fi
+
+  if [ -r "$lock_background_path" ]; then
+    __INSTALLER_PATH_DIR_USR__/bin/swaylock -f --image "$lock_background_path" --scaling fill "$@" 8>&-
+    return
+  fi
+
+  __INSTALLER_PATH_DIR_USR__/bin/swaylock -f "$@" 8>&-
+}
+
+runtime_dir=${XDG_RUNTIME_DIR:-}
+uid=$(__INSTALLER_PATH_DIR_USR__/bin/id -u)
+[ "$uid" -ne 0 ] && [ "$runtime_dir" = "__INSTALLER_PATH_DIR_RUN_USER__/$uid" ] &&
+  [ -d "$runtime_dir" ] && [ ! -L "$runtime_dir" ] &&
+  [ "$(find -P "$runtime_dir" -maxdepth 0 -printf '%U:%m')" = "$uid:700" ] || {
+    printf 'fatal: a private, owned XDG_RUNTIME_DIR is required to lock the session\n' >&2
+    exit 1
+  }
+# The launch lock serializes the readiness handshake. The lifetime lock is
+# inherited by swaylock's daemon, and is released by the kernel on unlock/crash.
+# A concurrent before-sleep request cannot return before the first -f handshake.
+for name in labwc-swaylock.lock labwc-swaylock.launch.lock; do
+  file=$runtime_dir/$name
+  [ ! -L "$file" ] && { [ ! -e "$file" ] || { [ -f "$file" ] &&
+    [ "$(find -P "$file" -maxdepth 0 -printf '%U')" = "$uid" ]; }; } || {
+      printf 'fatal: unsafe swaylock lock file: %s\n' "$file" >&2
+      exit 1
+    }
+done
+exec 8>>"$runtime_dir/labwc-swaylock.launch.lock"
+[ "$(find -H __INSTALLER_PATH_DIR_PROC__/self/fd/8 -maxdepth 0 -printf '%U:%n:%m')" = "$uid:1:600" ] || {
+  printf 'fatal: unsafe swaylock launch lock metadata\n' >&2
+  exit 1
+}
+__INSTALLER_PATH_DIR_USR__/bin/flock -w 10 8 || { printf 'fatal: swaylock readiness timed out\n' >&2; exit 1; }
+exec 9>>"$runtime_dir/labwc-swaylock.lock"
+[ "$(find -H __INSTALLER_PATH_DIR_PROC__/self/fd/9 -maxdepth 0 -printf '%U:%n:%m')" = "$uid:1:600" ] || {
+  printf 'fatal: unsafe swaylock lifetime lock metadata\n' >&2
+  exit 1
+}
+if __INSTALLER_PATH_DIR_USR__/bin/flock --nonblock --conflict-exit-code 75 9; then
+  run_swaylock "$@"
+else
+  status=$?
+  [ "$status" -eq 75 ] && exit 0
+  exit "$status"
+fi

@@ -1,0 +1,212 @@
+{
+  "description": "Normalized December 11 desktop menu, icon resource and file-manager execution denials (no host or account identifiers).",
+  "record_counts": {
+    "DENIED": 43
+  },
+  "file_requests": [
+    {
+      "profile": "labwc-app//app-bwrap",
+      "operation": "exec",
+      "name": "/bin/xdg-desktop-menu",
+      "requested_mask": "x",
+      "owner": false,
+      "count": 3
+    },
+    {
+      "profile": "labwc-app//app-bwrap",
+      "operation": "exec",
+      "name": "/bin/xdg-icon-resource",
+      "requested_mask": "x",
+      "owner": false,
+      "count": 18
+    },
+    {
+      "profile": "labwc-app//app-bwrap",
+      "operation": "exec",
+      "name": "/usr/bin/thunar",
+      "requested_mask": "x",
+      "owner": false,
+      "count": 1
+    },
+    {
+      "profile": "labwc-app//app-bwrap",
+      "operation": "exec",
+      "name": "/usr/bin/xdg-desktop-menu",
+      "requested_mask": "x",
+      "owner": false,
+      "count": 3
+    },
+    {
+      "profile": "labwc-app//app-bwrap",
+      "operation": "exec",
+      "name": "/usr/bin/xdg-icon-resource",
+      "requested_mask": "x",
+      "owner": false,
+      "count": 18
+    }
+  ],
+  "additional_requests": [
+    {
+      "name": "/bin/xdg-desktop-menu",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/bin/xdg-icon-resource",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/bin/thunar",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/bin/Thunar",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/bin/chmod",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/bin/cp",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/bin/mktemp",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/bin/rm",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/bin/whoami",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/bin/gtk-update-icon-cache",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/bin/update-desktop-database",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/usr/bin/xdg-desktop-menu",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/usr/bin/xdg-icon-resource",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/usr/bin/thunar",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/usr/bin/Thunar",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/usr/bin/chmod",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/usr/bin/cp",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/usr/bin/mktemp",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/usr/bin/rm",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/usr/bin/whoami",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/usr/bin/gtk-update-icon-cache",
+      "requested_mask": "rx"
+    },
+    {
+      "name": "/usr/bin/update-desktop-database",
+      "requested_mask": "rx"
+    }
+  ],
+  "excluded_requests": [
+    {
+      "name": "/bin/xdg-desktop-menu",
+      "requested_mask": "w"
+    },
+    {
+      "name": "/bin/xdg-icon-resource",
+      "requested_mask": "w"
+    },
+    {
+      "name": "/bin/thunar",
+      "requested_mask": "w"
+    },
+    {
+      "name": "/bin/Thunar",
+      "requested_mask": "w"
+    },
+    {
+      "name": "/bin/gtk-update-icon-cache",
+      "requested_mask": "w"
+    },
+    {
+      "name": "/bin/update-desktop-database",
+      "requested_mask": "w"
+    },
+    {
+      "name": "/usr/bin/xdg-desktop-menu",
+      "requested_mask": "w"
+    },
+    {
+      "name": "/usr/bin/xdg-icon-resource",
+      "requested_mask": "w"
+    },
+    {
+      "name": "/usr/bin/thunar",
+      "requested_mask": "w"
+    },
+    {
+      "name": "/usr/bin/Thunar",
+      "requested_mask": "w"
+    },
+    {
+      "name": "/usr/bin/gtk-update-icon-cache",
+      "requested_mask": "w"
+    },
+    {
+      "name": "/usr/bin/update-desktop-database",
+      "requested_mask": "w"
+    },
+    {
+      "name": "/usr/bin/sudo",
+      "requested_mask": "x"
+    },
+    {
+      "name": "/usr/bin/pkexec",
+      "requested_mask": "x"
+    },
+    {
+      "name": "/usr/bin/xdg-desktop-menu-untrusted",
+      "requested_mask": "x"
+    },
+    {
+      "name": "/usr/bin/thunar-untrusted",
+      "requested_mask": "x"
+    },
+    {
+      "name": "/usr/share/applications/fixture.desktop",
+      "requested_mask": "wx"
+    },
+    {
+      "name": "/usr/share/icons/hicolor/fixture.png",
+      "requested_mask": "wx"
+    }
+  ]
+}

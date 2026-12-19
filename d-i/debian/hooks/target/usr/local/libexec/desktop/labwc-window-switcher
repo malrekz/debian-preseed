@@ -1,0 +1,105 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/luajit -E
+-- One fixed thumbnail-switcher key pair in the verified desktop session.
+-- This short-lived wrapper uses the same Linux statx ABI as the launcher
+-- status reader: no Python startup, shell, user modules or trace compilation.
+package.path, package.cpath = "", ""
+local ffi = require("ffi")
+local bit = require("bit")
+jit.off()
+
+ffi.cdef[[
+typedef struct {
+  int64_t sec; uint32_t nsec; int32_t reserved;
+} switcher_time;
+typedef struct {
+  uint32_t mask, blksize; uint64_t attributes;
+  uint32_t nlink, uid, gid; uint16_t mode, spare0;
+  uint64_t ino, size, blocks, attributes_mask;
+  switcher_time atime, btime, ctime, mtime;
+  uint32_t rdev_major, rdev_minor, dev_major, dev_minor;
+  uint64_t spare[14];
+} switcher_statx;
+int statx(int dirfd, const char *path, int flags, unsigned int mask, switcher_statx *buf);
+int openat(int dirfd, const char *path, int flags, ...);
+int close(int fd);
+int close_range(unsigned int first, unsigned int last, int flags);
+unsigned int getuid(void);
+unsigned int geteuid(void);
+typedef void (*switcher_sighandler)(int);
+switcher_sighandler signal(int signum, switcher_sighandler handler);
+int execv(const char *path, const char *const argv[]);
+]]
+local C, band = ffi.C, bit.band
+local AT_FDCWD, AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW = -100, 0x1000, 0x100
+local STATX_BASIC_STATS = 0x7ff
+local O_CLOEXEC, O_NONBLOCK = 0x80000, 0x800
+local RUNTIME_ROOT = "__INSTALLER_PATH_DIR_RUN_USER__"
+local TIMEOUT = "__INSTALLER_PATH_DIR_USR__/bin/timeout"
+local WTYPE = "__INSTALLER_PATH_DIR_USR__/bin/wtype"
+local directory_flag, nofollow_flag
+
+local function fail(message)
+  io.stderr:write("labwc-window-switcher: ", message, "\n")
+  os.exit(1)
+end
+
+if #arg ~= 0 then
+  io.stderr:write("usage: labwc-window-switcher\n")
+  os.exit(2)
+end
+if ffi.arch == "x64" then
+  directory_flag, nofollow_flag = 0x10000, 0x20000
+else
+  fail("unsupported architecture")
+end
+local uid = C.getuid()
+if uid == 0 or C.geteuid() ~= uid or ffi.sizeof("switcher_statx") ~= 256 then
+  fail("requires the ordinary desktop account")
+end
+if os.getenv("LABWC_SESSION_OWNER") ~= "desktop" or os.getenv("XDG_SESSION_TYPE") ~= "wayland" then
+  fail("requires the managed Wayland desktop session")
+end
+local runtime = RUNTIME_ROOT .. "/" .. tostring(uid)
+if os.getenv("XDG_RUNTIME_DIR") ~= runtime then
+  fail("requires the current desktop runtime directory")
+end
+local display = os.getenv("WAYLAND_DISPLAY")
+if not display or #display < 1 or #display > 255
+    or not display:match("^[A-Za-z0-9._%-]+$")
+    or display == "." or display:find("..", 1, true) then
+  fail("display name is unsafe")
+end
+
+if C.close_range(3, 0xffffffff, 0) ~= 0 then
+  fail("cannot close inherited descriptors")
+end
+local dirfd = C.openat(AT_FDCWD, runtime, O_CLOEXEC + O_NONBLOCK + directory_flag + nofollow_flag)
+if dirfd < 0 then fail("runtime directory is unsafe") end
+local info = ffi.new("switcher_statx[1]")
+local function metadata(name, flags)
+  return C.statx(dirfd, name, flags, STATX_BASIC_STATS, info) == 0
+    and band(info[0].mask, STATX_BASIC_STATS) == STATX_BASIC_STATS
+end
+-- Directory link counts vary; only the private owner/mode/type matter.
+if not metadata("", AT_EMPTY_PATH) or info[0].mode ~= 0x41c0 or info[0].uid ~= uid then
+  C.close(dirfd)
+  fail("runtime directory is unsafe")
+end
+-- Any socket mode is valid inside the verified 0700 parent. Do not follow
+-- endpoint symlinks, accept regular files or dispatch to multiply linked sockets.
+local valid = metadata(display, AT_SYMLINK_NOFOLLOW)
+  and band(info[0].mode, 0xf000) == 0xc000 and info[0].uid == uid and info[0].nlink == 1
+C.close(dirfd)
+if not valid then fail("Wayland socket is unsafe") end
+
+-- One virtual keyboard owns both edges of F13, after the pointer grab ends.
+-- Replace the dispatcher with the existing bounded timeout owner; no extra
+-- interpreter supervisor, argv expansion or inherited ignored SIGPIPE.
+if ffi.cast("intptr_t", C.signal(13, nil)) == -1 then
+  fail("cannot restore SIGPIPE")
+end
+local args = {TIMEOUT, "--signal=TERM", "--kill-after=1s", "2s", WTYPE, "-P", "F13", "-p", "F13"}
+local argv = ffi.new("const char *[?]", #args + 1)
+for i = 1, #args do argv[i - 1] = args[i] end
+C.execv(TIMEOUT, argv)
+fail("cannot execute the fixed window switcher")

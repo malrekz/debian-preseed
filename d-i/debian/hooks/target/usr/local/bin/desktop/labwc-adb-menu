@@ -1,0 +1,625 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""Interactive ADB navigation for the retained Perl action backend."""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+
+from labwc_fuzzel_logging import log_event
+
+
+PICKER = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-fuzzel"
+ACTION = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-adb-action"
+PATH = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/bin:/bin"
+NULL = "__INSTALLER_PATH_DIR_DEV__/null"
+MAX_PICKER_OUTPUT = 65_536
+MAX_DEVICE_OUTPUT = 65_536
+MAX_DEVICE_ROWS = 256
+MAX_DEVICE_LINE = 512
+SERIAL = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
+
+
+class MenuError(RuntimeError):
+    """A bounded menu or backend invocation failed."""
+
+    def __init__(self, message: str, status: int = 1) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class MenuDismissed(Exception):
+    """The user dismissed the root menu."""
+
+
+def _environment(**updates: str) -> dict[str, str]:
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "PATH": PATH,
+            "LABWC_MENU_ACTION_WAIT": "1",
+            "LABWC_FUZZEL_MANAGED_ICONS": "1",
+            "LABWC_FUZZEL_LOG_SCOPE": "android-debug-bridge",
+            **updates,
+        }
+    )
+    return environment
+
+
+def _run(
+    argv: list[str],
+    *,
+    input_text: str | None = None,
+    capture: bool = False,
+    stderr: int | None = None,
+    timeout: float = 120,
+    environment: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    output = subprocess.PIPE if capture else None
+    error_output = stderr if stderr is not None else (subprocess.PIPE if capture else None)
+    try:
+        return subprocess.run(
+            argv,
+            input=input_text,
+            text=True,
+            stdout=output,
+            stderr=error_output,
+            env=environment or _environment(),
+            check=False,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise MenuError(f"unable to run {argv[0]}") from exc
+
+
+def _log(event: str, **fields: object) -> None:
+    log_event("action", event, "android-debug-bridge",
+              *(f"{key}={value}" for key, value in fields.items()))
+
+
+def _clean_display(value: str, limit: int) -> str:
+    return "".join(char if char.isprintable() else " " for char in value).strip()[:limit]
+
+
+def _picker(
+    prompt: str,
+    rows: list[str] | None = None,
+    *,
+    text_input: bool = False,
+    suggested: str = "",
+) -> str | None:
+    values = rows or []
+    input_text = (suggested + "\n") if text_input else "".join(f"{row}\n" for row in values)
+    environment = _environment()
+    result = _run(
+        [PICKER, "menu", "--dmenu", "--prompt", prompt],
+        input_text=input_text,
+        capture=True,
+        environment=environment,
+    )
+    if result.returncode == 2 and any(
+        environment.get(name)
+        for name in (
+            "LABWC_FUZZEL_MENU_WIDTH_OVERRIDE",
+            "LABWC_FUZZEL_MENU_LINES_OVERRIDE",
+            "LABWC_FUZZEL_MENU_FONT_SIZE_OVERRIDE",
+        )
+    ):
+        _log("launcher-failed", menu=prompt, status=result.returncode)
+        print(
+            f"warning: retrying the {prompt} menu without category sizing overrides",
+            file=sys.stderr,
+        )
+        retry_environment = environment.copy()
+        for name in (
+            "LABWC_FUZZEL_MENU_WIDTH_OVERRIDE",
+            "LABWC_FUZZEL_MENU_LINES_OVERRIDE",
+            "LABWC_FUZZEL_MENU_FONT_SIZE_OVERRIDE",
+        ):
+            retry_environment.pop(name, None)
+        # Reuse the bounded input buffer.  The first picker may have consumed
+        # its pipe before reporting a sizing-only failure.
+        result = _run(
+            [PICKER, "menu", "--dmenu", "--prompt", prompt],
+            input_text=input_text,
+            capture=True,
+            environment=retry_environment,
+        )
+    if result.returncode == 0:
+        selected = result.stdout.rstrip("\n")
+        if len(selected) > MAX_PICKER_OUTPUT or "\x00" in selected:
+            raise MenuError("menu picker returned an unsafe selection")
+        if text_input:
+            return selected
+        return selected if selected in values else None
+    if result.returncode == 1:
+        return None
+    if result.returncode == 3:
+        raise MenuDismissed
+    raise MenuError(f"unable to open the {prompt} menu (status {result.returncode})", result.returncode)
+
+
+def _text(prompt: str, suggested: str = "") -> str:
+    return _picker(prompt, text_input=True, suggested=suggested) or ""
+
+
+def _confirm(prompt: str) -> bool:
+    return _picker(
+        prompt,
+        ["Cancel", "Continue with authorized ADB action"],
+    ) == "Continue with authorized ADB action"
+
+
+def _confirm_phrase(prompt: str, phrase: str) -> bool:
+    return _text(f"{prompt}: type {phrase}") == phrase
+
+
+def _run_action(*arguments: str, input_text: str | None = None) -> int:
+    result = _run(
+        [ACTION, *arguments],
+        input_text=input_text,
+        environment=_environment(),
+        timeout=86_400,
+    )
+    status = result.returncode
+    action = arguments[0] if arguments else "unset"
+    _log("completed", action=action, status=status)
+    if status != 0:
+        print(
+            f"warning: Android Debug Bridge action returned status {status}: {action}",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def _capture_action(*arguments: str) -> tuple[int, str]:
+    result = _run(
+        [ACTION, *arguments],
+        capture=True,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+    )
+    if len(result.stdout) > MAX_DEVICE_OUTPUT:
+        raise MenuError("Android device list exceeded its output limit")
+    return result.returncode, result.stdout
+
+
+def _device_rows(raw: str, *, fastboot: bool = False) -> list[str]:
+    rows: list[str] = []
+    for line in raw.splitlines():
+        if not line.strip() or line.startswith("List of devices attached"):
+            continue
+        cleaned = _clean_display(line, MAX_DEVICE_LINE)
+        fields = cleaned.split()
+        if not fields or not SERIAL.fullmatch(fields[0]):
+            raise MenuError("Android device list contains an unsafe serial")
+        if fastboot and "[fastboot]" not in cleaned:
+            cleaned = f"{cleaned} [fastboot]"
+        rows.append(cleaned)
+        if len(rows) >= MAX_DEVICE_ROWS:
+            break
+    return rows
+
+
+def _choose_device() -> str | None:
+    status, raw = _capture_action("--menu-devices")
+    if status != 0:
+        _run_action("server-status")
+        return None
+    rows = _device_rows(raw)
+    if not rows:
+        _run_action("wait-any-device")
+        status, raw = _capture_action("--menu-devices")
+        if status != 0:
+            _run_action("server-status")
+            return None
+        rows = _device_rows(raw)
+        if not rows:
+            _run_action("diagnose-devices")
+            return None
+    selected = _picker("Android device", rows)
+    if not selected:
+        return None
+    return selected.split(None, 1)[0]
+
+
+def _choose_fastboot_device() -> str | None:
+    status, raw = _capture_action("--menu-fastboot-devices")
+    if status != 0:
+        _run_action("fastboot-list")
+        return None
+    rows = _device_rows(raw, fastboot=True)
+    if not rows:
+        _run_action("fastboot-list")
+        return None
+    selected = _picker("Fastboot device", rows)
+    if not selected:
+        return None
+    return selected.split(None, 1)[0]
+
+
+def _choose_package() -> str:
+    return _text("Android package name", "com.example.app")
+
+
+def _choose_local_file(prompt: str) -> str:
+    home = os.environ.get("HOME", "").rstrip("/")
+    return _text(prompt, f"{home}/Downloads/")
+
+
+def _menu_server() -> bool:
+    options = [
+        "Show Server Status",
+        "Start ADB Server",
+        "Repair / Restart ADB Server",
+        "Stop ADB Server",
+        "Reconnect USB Devices",
+        "Reconnect Offline Devices",
+        "Wait for Any Device (60s)",
+        "List Devices with Details",
+        "Diagnose Device Connections",
+        "Show ADB Version",
+        "Show Host Features",
+        "← Back",
+    ]
+    actions = {
+        "Show Server Status": ("server-status",),
+        "Start ADB Server": ("start-server",),
+        "Repair / Restart ADB Server": ("repair-server",),
+        "Stop ADB Server": ("stop-server",),
+        "Reconnect USB Devices": ("reconnect-usb",),
+        "Reconnect Offline Devices": ("reconnect-offline",),
+        "Wait for Any Device (60s)": ("wait-any-device",),
+        "List Devices with Details": ("list-devices",),
+        "Diagnose Device Connections": ("diagnose-devices",),
+        "Show ADB Version": ("adb-version",),
+        "Show Host Features": ("host-features",),
+    }
+    while True:
+        selected = _picker("ADB Server", options)
+        if not selected or selected == "← Back":
+            return True
+        _run_action(*actions[selected])
+
+
+def _menu_devices() -> bool:
+    serial = _choose_device()
+    if not serial:
+        return False
+    options = [
+        "Show Device Summary",
+        "Open Interactive Shell",
+        "List User Applications",
+        "Show Current Activity",
+        "Show Battery Status",
+        "Show Storage Status",
+        "Show CPU and Memory",
+        "List Android Users",
+        "Mirror and Control Screen (scrcpy / Wayland)",
+        "← Back",
+    ]
+    actions = {
+        "Show Device Summary": ("device-summary", serial),
+        "Open Interactive Shell": ("interactive-shell", serial),
+        "List User Applications": ("list-packages", serial),
+        "Show Current Activity": ("current-activity", serial),
+        "Show Battery Status": ("battery-status", serial),
+        "Show Storage Status": ("storage-status", serial),
+        "Show CPU and Memory": ("cpu-memory", serial),
+        "List Android Users": ("list-android-users", serial),
+        "Mirror and Control Screen (scrcpy / Wayland)": ("mirror-screen", serial),
+    }
+    while True:
+        selected = _picker(f"ADB Device: {serial}", options)
+        if not selected or selected == "← Back":
+            return True
+        _run_action(*actions[selected])
+
+
+def _menu_files() -> bool:
+    serial = _choose_device()
+    if not serial:
+        return False
+    options = [
+        "Install APK",
+        "Install / Replace APK",
+        "Uninstall Application",
+        "Clear Application Data",
+        "Grant Runtime Permission",
+        "Push File to Download",
+        "Pull Device File or Folder",
+        "← Back",
+    ]
+    while True:
+        selected = _picker(f"ADB Files & Apps: {serial}", options)
+        if not selected or selected == "← Back":
+            return True
+        if selected == "Install APK":
+            path = _choose_local_file("APK file")
+            if path:
+                _run_action("install-apk", serial, path)
+        elif selected == "Install / Replace APK":
+            path = _choose_local_file("Replacement APK file")
+            if path:
+                _run_action("install-apk-replace", serial, path)
+        elif selected == "Uninstall Application":
+            package = _choose_package()
+            if package and _confirm(f"Uninstall {package}"):
+                _run_action("uninstall-package", serial, package, "confirmed-adb-action")
+        elif selected == "Clear Application Data":
+            package = _choose_package()
+            if package and _confirm(f"Clear all data for {package}"):
+                _run_action("clear-app-data", serial, package, "confirmed-adb-action")
+        elif selected == "Grant Runtime Permission":
+            package = _choose_package()
+            permission = _text("Android permission", "android.permission.POST_NOTIFICATIONS")
+            if package and permission and _confirm(f"Grant {permission} to {package}"):
+                _run_action(
+                    "grant-permission", serial, package, permission, "confirmed-adb-action"
+                )
+        elif selected == "Push File to Download":
+            path = _choose_local_file("Local file to push")
+            if path:
+                _run_action("push-download", serial, path)
+        elif selected == "Pull Device File or Folder":
+            path = _text("Absolute Android path", "/sdcard/Download")
+            if path:
+                _run_action("pull-path", serial, path)
+
+
+def _menu_diagnostics() -> bool:
+    serial = _choose_device()
+    if not serial:
+        return False
+    options = [
+        "Diagnose All Connections",
+        "Save Screenshot",
+        "Record Screen (30s)",
+        "Show Recent Logcat",
+        "Follow Live Logcat",
+        "Collect Bugreport",
+        "← Back",
+    ]
+    actions = {
+        "Diagnose All Connections": ("diagnose-devices",),
+        "Save Screenshot": ("screenshot", serial),
+        "Record Screen (30s)": ("screenrecord", serial),
+        "Show Recent Logcat": ("logcat-recent", serial),
+        "Follow Live Logcat": ("logcat-live", serial),
+        "Collect Bugreport": ("bugreport", serial),
+    }
+    while True:
+        selected = _picker(f"ADB Diagnostics: {serial}", options)
+        if not selected or selected == "← Back":
+            return True
+        _run_action(*actions[selected])
+
+
+def _menu_wireless() -> bool:
+    options = [
+        "Pair with Pairing Code",
+        "Connect to Wireless Device",
+        "Disconnect Wireless Device",
+        "Disconnect All Wireless Devices",
+        "Show mDNS Services",
+        "Enable Legacy TCP/IP Port 5555",
+        "← Back",
+    ]
+    while True:
+        selected = _picker("ADB Wireless Debugging", options)
+        if not selected or selected == "← Back":
+            return True
+        if selected == "Pair with Pairing Code":
+            endpoint = _text("Pairing host:port", "192.168.1.100:37099")
+            pairing_code = _text("Six-digit pairing code")
+            if endpoint and pairing_code:
+                _run_action(
+                    "pair-wireless",
+                    endpoint,
+                    input_text=pairing_code + "\n",
+                )
+        elif selected == "Connect to Wireless Device":
+            endpoint = _text("ADB host:port", "192.168.1.100:5555")
+            if endpoint:
+                _run_action("connect-wireless", endpoint)
+        elif selected == "Disconnect Wireless Device":
+            endpoint = _text("ADB host:port", "192.168.1.100:5555")
+            if endpoint:
+                _run_action("disconnect-wireless", endpoint)
+        elif selected == "Disconnect All Wireless Devices":
+            _run_action("disconnect-all")
+        elif selected == "Show mDNS Services":
+            _run_action("mdns-services")
+        elif selected == "Enable Legacy TCP/IP Port 5555":
+            serial = _choose_device()
+            if serial and _confirm_phrase(
+                f"Enable unencrypted TCP/IP debugging on {serial}; type the exact risk acknowledgement",
+                "I UNDERSTAND UNENCRYPTED TCPIP 5555",
+            ):
+                _run_action("enable-tcpip-5555", serial, "confirmed-unencrypted-tcpip-5555")
+
+
+def _menu_forwarding() -> bool:
+    serial = _choose_device()
+    if not serial:
+        return False
+    options = [
+        "List Forward and Reverse Rules",
+        "Forward Host TCP to Device TCP",
+        "Reverse Device TCP to Host TCP",
+        "← Back",
+    ]
+    while True:
+        selected = _picker(f"ADB Port Forwarding: {serial}", options)
+        if not selected or selected == "← Back":
+            return True
+        if selected == "List Forward and Reverse Rules":
+            _run_action("list-forwards", serial)
+        elif selected == "Forward Host TCP to Device TCP":
+            host_port = _text("Host TCP port", "8080")
+            device_port = _text("Device TCP port", "8080")
+            if host_port and device_port:
+                _run_action("forward-tcp", serial, host_port, device_port)
+        elif selected == "Reverse Device TCP to Host TCP":
+            device_port = _text("Device TCP port", "8080")
+            host_port = _text("Host TCP port", "8080")
+            if device_port and host_port:
+                _run_action("reverse-tcp", serial, device_port, host_port)
+
+
+def _menu_recovery() -> bool:
+    serial = _choose_device()
+    if not serial:
+        return False
+    options = [
+        "Reboot Android",
+        "Reboot to Recovery",
+        "Reboot to Bootloader",
+        "Reboot to Sideload",
+        "Backup Device",
+        "Download Official Samsung Firmware",
+        "Samsung firmware flashing is unavailable (manual-only)",
+        "← Back",
+    ]
+    confirmations = {
+        "Reboot Android": ("reboot-system", f"Reboot Android device {serial}"),
+        "Reboot to Recovery": ("reboot-recovery", f"Reboot {serial} to recovery"),
+        "Reboot to Bootloader": ("reboot-bootloader", f"Reboot {serial} to bootloader"),
+        "Reboot to Sideload": ("reboot-sideload", f"Reboot {serial} to sideload"),
+        "Backup Device": (
+            "backup-device",
+            f"Back up all ADB-readable data from {serial}",
+        ),
+    }
+    while True:
+        selected = _picker(f"ADB Reboot: {serial}", options)
+        if not selected or selected == "← Back":
+            return True
+        if selected in confirmations:
+            action, prompt = confirmations[selected]
+            if _confirm(prompt):
+                _run_action(action, serial, "confirmed-adb-action")
+        elif selected == "Download Official Samsung Firmware":
+            model = _text("Samsung model", "SM-S931U1").upper()
+            region = _text("Samsung region CSC", "XAA").upper()
+            if model and region and _confirm(f"Download latest official firmware for {model}/{region}"):
+                _run_action(
+                    "samsung-download-firmware",
+                    serial,
+                    model,
+                    region,
+                    "confirmed-samsung-download",
+                )
+        elif selected == "Samsung firmware flashing is unavailable (manual-only)":
+            print(
+                "Samsung flashing is unavailable because the selected device cannot be bound safely "
+                "across Download Mode. Use the vendor manual procedure.",
+                file=sys.stderr,
+            )
+
+
+def _menu_fastboot() -> bool:
+    options = [
+        "List Fastboot Devices",
+        "Show Fastboot Device Information",
+        "Reboot Fastboot Device",
+        "Reboot Fastboot Device to Bootloader",
+        "← Back",
+    ]
+    while True:
+        selected = _picker("Fastboot", options)
+        if not selected or selected == "← Back":
+            return True
+        if selected == "List Fastboot Devices":
+            _run_action("fastboot-list")
+        elif selected == "Show Fastboot Device Information":
+            serial = _choose_fastboot_device()
+            if serial:
+                _run_action("fastboot-info", serial)
+        elif selected == "Reboot Fastboot Device":
+            serial = _choose_fastboot_device()
+            if serial and _confirm(f"Reboot fastboot device {serial}"):
+                _run_action("fastboot-reboot", serial, "confirmed-adb-action")
+        elif selected == "Reboot Fastboot Device to Bootloader":
+            serial = _choose_fastboot_device()
+            if serial and _confirm(f"Reboot {serial} back to bootloader"):
+                _run_action("fastboot-reboot-bootloader", serial, "confirmed-adb-action")
+
+
+CATEGORIES = {
+    "⮞ ADB Server": _menu_server,
+    "⮞ Devices & Shell": _menu_devices,
+    "⮞ Files & Applications": _menu_files,
+    "⮞ Diagnostics & Capture": _menu_diagnostics,
+    "⮞ Wireless Debugging": _menu_wireless,
+    "⮞ Port Forwarding": _menu_forwarding,
+    "⮞ Reboot & Recovery": _menu_recovery,
+    "⮞ Fastboot": _menu_fastboot,
+}
+CATEGORY_ROWS = list(CATEGORIES) + ["← Back"]
+CATEGORY_FOR_MODE = {
+    "server": "⮞ ADB Server",
+    "devices": "⮞ Devices & Shell",
+    "files": "⮞ Files & Applications",
+    "diagnostics": "⮞ Diagnostics & Capture",
+    "wireless": "⮞ Wireless Debugging",
+    "forwarding": "⮞ Port Forwarding",
+    "recovery": "⮞ Reboot & Recovery",
+    "fastboot": "⮞ Fastboot",
+}
+VALID_MODES = {"all", *CATEGORY_FOR_MODE, "scrcpy"}
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) > 1 or (argv and argv[0] not in VALID_MODES):
+        print(
+            "fatal: usage: labwc-adb-menu "
+            "[all|server|devices|files|diagnostics|wireless|forwarding|recovery|fastboot|scrcpy]",
+            file=sys.stderr,
+        )
+        return 1
+    if os.getuid() == 0:
+        print("fatal: labwc-adb-menu must run as the logged-in desktop user", file=sys.stderr)
+        return 1
+    if not os.access(ACTION, os.X_OK):
+        print("fatal: labwc-adb-action is not installed", file=sys.stderr)
+        return 1
+    if not os.access(PICKER, os.X_OK):
+        print("fatal: labwc-fuzzel is not installed", file=sys.stderr)
+        return 1
+
+    mode = argv[0] if argv else "all"
+    if mode == "scrcpy":
+        serial = _choose_device()
+        if not serial:
+            return 1
+        _run_action("mirror-screen", serial)
+        return 0
+
+    single_category = mode != "all"
+    while True:
+        if mode == "all":
+            category = _picker("Android Debug Bridge", CATEGORY_ROWS)
+            if not category or category == "← Back":
+                return 0
+        else:
+            category = CATEGORY_FOR_MODE[mode]
+            mode = "all"
+        completed = CATEGORIES[category]()
+        if single_category and completed:
+            return 0
+
+
+def run(argv: list[str]) -> int:
+    try:
+        return main(argv)
+    except MenuDismissed:
+        return 3
+    except MenuError as error:
+        print(f"fatal: {error}", file=sys.stderr)
+        return error.status
+
+
+if __name__ == "__main__":
+    raise SystemExit(run(sys.argv[1:]))

@@ -1,0 +1,439 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""Keep locally diverted broker compatibility files aligned with dpkg updates.
+
+This helper never restarts a message bus. Configure is used in the installer;
+refresh is a dpkg post-invoke hook and reloads only already-running buses.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import pwd
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+
+SESSION = Path('__INSTALLER_PATH_DIR_USR_SHARE_DBUS__/session.conf')
+SERVICES = Path('__INSTALLER_PATH_DIR_USR_SHARE_DBUS__/services')
+LOCAL_SERVICES = Path('__INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/dbus-1/services')
+WALLET_SKELETON = Path('__INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_SHARE__/dbus-1/services')
+WALLET_DEFAULTS = Path('__INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/labwc-app/defaults')
+WALLET_VENDOR = ('org.freedesktop.impl.portal.desktop.kwallet.service',
+                 'org.kde.secretservicecompat.service')
+WALLET_ACTIVATIONS = ('org.freedesktop.secrets.service', *WALLET_VENDOR)
+ALIASES = {
+    'fr.emersion.mako.service': 'org.freedesktop.Notifications',
+    'org.xfce.Thunar.FileManager1.service': 'org.freedesktop.FileManager1',
+    'org.xfce.Tumbler.Cache1.service': 'org.freedesktop.thumbnails.Cache1',
+    'org.xfce.Tumbler.Manager1.service': 'org.freedesktop.thumbnails.Manager1',
+    'org.xfce.Tumbler.Thumbnailer1.service': 'org.freedesktop.thumbnails.Thumbnailer1',
+}
+ALIAS_PACKAGES = {
+    'fr.emersion.mako.service': 'mako-notifier',
+    'org.xfce.Thunar.FileManager1.service': 'thunar',
+    'org.xfce.Tumbler.Cache1.service': 'tumbler',
+    'org.xfce.Tumbler.Manager1.service': 'tumbler',
+    'org.xfce.Tumbler.Thumbnailer1.service': 'tumbler',
+}
+MAKO_ALIAS = (b'[D-BUS Service]\nName=org.freedesktop.Notifications\n'
+              b'SystemdService=mako.service\nExec=__INSTALLER_PATH_DIR_USR__/bin/false\n')
+DOCTYPE = ('<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"\n'
+           ' "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">\n')
+
+
+def command(argv: list[str], timeout: float = 30) -> str:
+    result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
+                            text=True, timeout=timeout, check=False,
+                            env={'PATH': '__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin', 'LC_ALL': 'C'})
+    if result.returncode:
+        raise RuntimeError(f'{Path(argv[0]).name} failed ({result.returncode}): {result.stderr.strip()[:500]}')
+    return result.stdout.strip()
+
+
+def read_owned_file(path: Path) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        metadata = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
+                or metadata.st_mode & 0o022 or metadata.st_nlink != 1):
+            raise RuntimeError(f'unsafe root-owned configuration: {path}')
+        data = stream.read(1_048_577)
+        if not data or len(data) > 1_048_576:
+            raise RuntimeError(f'configuration size is invalid: {path}')
+        return data
+
+
+def trusted_directory(path: Path, mode: int = 0o755) -> None:
+    path.mkdir(mode=mode, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        metadata = os.fstat(fd)
+        if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != 0
+                or metadata.st_mode & 0o022):
+            raise RuntimeError(f'unsafe configuration directory: {path}')
+        # The helper runs with umask 077. Normalize public activation roots back
+        # to 0755 so unprivileged user buses can traverse and read aliases.
+        os.fchmod(fd, mode)
+        if stat.S_IMODE(os.fstat(fd).st_mode) != mode:
+            raise RuntimeError(f'configuration directory mode did not apply: {path}')
+    finally:
+        os.close(fd)
+
+
+def atomic_write(path: Path, data: bytes) -> None:
+    # Do not churn mtimes or reload content needlessly during multi-step dpkg runs.
+    if (path.exists() and not path.is_symlink() and read_owned_file(path) == data
+            and stat.S_IMODE(path.stat().st_mode) == 0o644):
+        return
+    fd, temporary = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            os.fchmod(stream.fileno(), 0o644)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory_fd = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
+
+def broker_session_config(data: bytes) -> bytes:
+    if b'<!ENTITY' in data:
+        raise RuntimeError('entity declarations are not accepted in the vendor session configuration')
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    root = ET.fromstring(data, parser=parser)
+    if root.tag != 'busconfig':
+        raise RuntimeError('vendor session configuration has no busconfig root')
+    for parent in root.iter():
+        for rule in list(parent):
+            if 'eavesdrop' not in rule.attrib:
+                continue
+            # Do not guess at the meaning of new deny rules on a future upgrade.
+            if rule.tag != 'allow' or rule.attrib['eavesdrop'] not in ('true', 'false'):
+                raise RuntimeError('unsupported vendor eavesdrop policy; review before upgrading')
+            del rule.attrib['eavesdrop']
+            if not rule.attrib:
+                index = list(parent).index(rule)
+                parent.remove(rule)
+                for offset, kind in enumerate(('method_call', 'method_return', 'error', 'signal')):
+                    parent.insert(index + offset, ET.Element('allow', {'receive_type': kind}))
+    if any(node.tag in ('allow', 'deny') and not node.attrib for node in root.iter()):
+        raise RuntimeError('refusing attribute-free D-Bus policy')
+    ET.indent(root, space='  ')
+    return (DOCTYPE + ET.tostring(root, encoding='unicode') + '\n').encode('utf-8')
+
+
+def optional_package_absent(package: str) -> bool:
+    result = subprocess.run(['__INSTALLER_PATH_DIR_USR__/bin/dpkg-query', '--show', '--showformat=${db:Status-Status}', package],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15,
+                            env={'PATH': '__INSTALLER_PATH_DIR_USR__/bin:/bin', 'LC_ALL': 'C'})
+    if result.returncode == 0:
+        status = result.stdout.strip()
+        if status in ('not-installed', 'config-files'):
+            return True
+        if status in ('installed', 'unpacked', 'half-installed', 'half-configured',
+                      'triggers-awaited', 'triggers-pending'):
+            return False
+    if (result.returncode == 1 and not result.stdout
+            and result.stderr.strip() == f'dpkg-query: no packages found matching {package}'):
+        return True
+    raise RuntimeError('cannot establish optional D-Bus package absence')
+
+
+def remove_absent_optional(path: Path, diverted: Path) -> None:
+    package = ALIAS_PACKAGES.get(path.name)
+    if package is None or not optional_package_absent(package):
+        raise RuntimeError(f'missing mandatory or installed-package diversion source: {diverted}')
+    if path.exists() or path.is_symlink():
+        raise RuntimeError(f'unexpected original file while removing absent optional diversion: {path}')
+    alias = LOCAL_SERVICES / f'{ALIASES[path.name]}.service'
+    if alias.exists() or alias.is_symlink():
+        metadata = alias.lstat()
+        if metadata.st_uid != 0 or metadata.st_nlink != 1:
+            raise RuntimeError(f'foreign optional activation alias: {alias}')
+        if stat.S_ISLNK(metadata.st_mode):
+            owned = os.readlink(alias) == str(diverted)
+        else:
+            owned = path.name == 'fr.emersion.mako.service' and read_owned_file(alias) == MAKO_ALIAS
+        if not owned:
+            raise RuntimeError(f'foreign optional activation alias: {alias}')
+        alias.unlink()
+        directory = os.open(alias.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    command(['__INSTALLER_PATH_DIR_USR__/bin/dpkg-divert', '--quiet', '--local', '--rename', '--remove',
+             '--divert', str(diverted), str(path)])
+
+
+def diverted_source(path: Path) -> Path | None:
+    diverted = Path(str(path) + '.distrib')
+    owner = command(['__INSTALLER_PATH_DIR_USR__/bin/dpkg-divert', '--listpackage', str(path)])
+    if owner:
+        actual = command(['__INSTALLER_PATH_DIR_USR__/bin/dpkg-divert', '--truename', str(path)])
+        if owner != 'LOCAL' or actual != str(diverted):
+            raise RuntimeError(f'foreign diversion must not be replaced: {path}')
+        if not diverted.exists() and not diverted.is_symlink():
+            remove_absent_optional(path, diverted)
+            return None
+        read_owned_file(diverted)
+        return diverted
+    if not path.exists():
+        if diverted.exists():
+            raise RuntimeError(f'orphaned diversion needs administrative review: {diverted}')
+        return None
+    read_owned_file(path)
+    if diverted.exists() or diverted.is_symlink():
+        raise RuntimeError(f'refusing to overwrite an unregistered diversion: {diverted}')
+    command(['__INSTALLER_PATH_DIR_USR__/bin/dpkg-divert', '--quiet', '--local', '--rename', '--add',
+             '--divert', str(diverted), str(path)])
+    return diverted
+
+
+def service_name(data: bytes) -> str:
+    # Name must come from the D-BUS Service section, not an unrelated section.
+    section = ''
+    names: list[str] = []
+    for line in data.decode('utf-8').splitlines():
+        line = line.strip()
+        if not line or line.startswith(('#', ';')):
+            continue
+        if line.startswith('[') and line.endswith(']'):
+            section = line[1:-1]
+        elif section == 'D-BUS Service' and '=' in line:
+            key, value = line.split('=', 1)
+            if key.strip() == 'Name':
+                names.append(value.strip())
+    if len(names) != 1:
+        raise RuntimeError('activation file must contain exactly one D-BUS Service Name')
+    return names[0]
+
+
+def validate_activation_alias(alias: Path, expected: str, source: Path) -> None:
+    if not alias.exists() and not alias.is_symlink():
+        return
+    metadata = alias.lstat()
+    if metadata.st_uid != 0 or metadata.st_nlink != 1:
+        raise RuntimeError(f'foreign activation alias: {alias}')
+    if expected == 'org.freedesktop.Notifications':
+        if (not stat.S_ISREG(metadata.st_mode)
+                or read_owned_file(alias) != MAKO_ALIAS):
+            raise RuntimeError(f'foreign notifications activation alias: {alias}')
+        return
+    if not stat.S_ISLNK(metadata.st_mode) or os.readlink(alias) != str(source):
+        raise RuntimeError(f'foreign activation alias: {alias}')
+
+
+def refresh_wallet_activations(*, required: bool = False) -> None:
+    """Keep the one Labwc-owned ksecretd activation route across dpkg upgrades.
+
+    Unlike Mako/Thunar aliases, the replacement is account-local on purpose:
+    publishing another global alias would recreate the duplicate and expose
+    activation to the independent greeter bus. Preserve vendor bytes in the
+    dpkg-managed .distrib path, not another discoverable .service file.
+    """
+    marker = WALLET_DEFAULTS / WALLET_ACTIVATIONS[0]
+    if not os.path.lexists(marker):
+        if required:
+            raise RuntimeError('managed KWallet desktop activation has not been staged')
+        return
+    for directory in (WALLET_DEFAULTS, WALLET_SKELETON):
+        for parent in (directory, *directory.parents):
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise RuntimeError('unsafe managed KWallet activation directory')
+    for filename in WALLET_ACTIVATIONS:
+        expected = filename.removesuffix('.service')
+        # Both published copies must be the same reviewed account-local
+        # service definition, not an arbitrary administrator or user file.
+        managed = read_owned_file(WALLET_DEFAULTS / filename)
+        skeleton = read_owned_file(WALLET_SKELETON / filename)
+        if (managed != skeleton or service_name(managed) != expected
+                or b'SystemdService=labwc-kwallet-portal.service' not in managed.splitlines()
+                or b'Exec=__INSTALLER_PATH_DIR_USR__/bin/env QT_QPA_PLATFORM=wayland QT_NO_XDG_DESKTOP_PORTAL=1 __INSTALLER_PATH_DIR_USR__/bin/ksecretd' not in managed.splitlines()):
+            raise RuntimeError(f'invalid managed KWallet activation: {filename}')
+    # Package removal and versions which lack one of these optional vendor
+    # entries are safe. Retain existing exact local diversions so a later
+    # reinstall does not recreate duplicate service names.
+    installed = not optional_package_absent('kwallet6')
+    package_files = set(command(['__INSTALLER_PATH_DIR_USR__/bin/dpkg-query', '--listfiles', 'kwallet6']).splitlines()) if installed else set()
+    pending: list[tuple[Path, Path]] = []
+    for filename in WALLET_VENDOR:
+        path = SERVICES / filename
+        diverted = Path(str(path) + '.distrib')
+        if os.path.lexists(LOCAL_SERVICES / filename):
+            raise RuntimeError(f'unexpected global KWallet activation: {filename}')
+        owner = command(['__INSTALLER_PATH_DIR_USR__/bin/dpkg-divert', '--listpackage', str(path)])
+        if owner:
+            actual = command(['__INSTALLER_PATH_DIR_USR__/bin/dpkg-divert', '--truename', str(path)])
+            if owner != 'LOCAL' or actual != str(diverted):
+                raise RuntimeError(f'foreign KWallet diversion: {filename}')
+            if os.path.lexists(path):
+                raise RuntimeError(f'unexpected original KWallet activation beside diversion: {filename}')
+            if os.path.lexists(diverted):
+                if service_name(read_owned_file(diverted)) != filename.removesuffix('.service'):
+                    raise RuntimeError(f'unexpected diverted KWallet activation: {filename}')
+            elif str(path) in package_files:
+                raise RuntimeError(f'installed KWallet activation diversion is missing: {filename}')
+            continue
+        if os.path.lexists(diverted):
+            raise RuntimeError(f'unregistered KWallet diversion destination: {filename}')
+        if not os.path.lexists(path):
+            if str(path) in package_files:
+                raise RuntimeError(f'installed KWallet activation is missing: {filename}')
+            continue
+        if str(path) not in package_files or service_name(read_owned_file(path)) != filename.removesuffix('.service'):
+            raise RuntimeError(f'unexpected vendor KWallet activation: {filename}')
+        pending.append((path, diverted))
+    # Validate both entries before the first dpkg mutation. A later retry
+    # handles a partial transaction by verifying the existing diversion.
+    for path, diverted in pending:
+        command(['__INSTALLER_PATH_DIR_USR__/bin/dpkg-divert', '--quiet', '--local',
+                 '--rename', '--add', '--divert', str(diverted), str(path)])
+        if os.path.lexists(path) or not os.path.lexists(diverted):
+            raise RuntimeError(f'KWallet activation diversion outcome unknown: {path.name}')
+        if service_name(read_owned_file(diverted)) != path.name.removesuffix('.service'):
+            raise RuntimeError(f'KWallet activation diversion verification failed: {path.name}')
+    if pending:
+        print(f'dbus_broker_wallet_activations=diverted count={len(pending)}')
+
+
+def refresh_files() -> None:
+    source = diverted_source(SESSION)
+    if source is None:
+        raise RuntimeError('dbus-session-bus-common is missing')
+    # Always read the vendor .distrib, never the previous locally rendered copy.
+    rendered_session = broker_session_config(read_owned_file(source))
+    trusted_directory(LOCAL_SERVICES)
+    planned_aliases: list[tuple[str, Path, Path]] = []
+    for filename, expected in ALIASES.items():
+        path = SERVICES / filename
+        # Check names before altering a not-yet-diverted vendor file.
+        if path.exists() and service_name(read_owned_file(path)) != expected:
+            raise RuntimeError(f'unexpected activation Name in {path}')
+        source = diverted_source(path)
+        if source is None:
+            continue  # Optional desktop package is not installed on this role.
+        if service_name(read_owned_file(source)) != expected:
+            raise RuntimeError(f'unexpected activation Name in {source}')
+        alias = LOCAL_SERVICES / f'{expected}.service'
+        validate_activation_alias(alias, expected, source)
+        planned_aliases.append((expected, source, alias))
+
+    # All vendor inputs and existing aliases are validated before any
+    # generated configuration is published. This keeps a malformed package
+    # refresh from leaving a newly rendered session policy beside stale aliases.
+    atomic_write(SESSION, rendered_session)
+    for expected, source, alias in planned_aliases:
+        if expected == 'org.freedesktop.Notifications':
+            # The vendor Exec starts an unmanaged second Mako while the
+            # session service waits. Keep one systemd owner across both login
+            # and D-Bus activation, including later package refreshes.
+            atomic_write(alias, MAKO_ALIAS)
+            continue
+        if alias.is_symlink() and os.readlink(alias) == str(source):
+            continue
+        with tempfile.TemporaryDirectory(prefix='.broker-alias.', dir=LOCAL_SERVICES) as directory:
+            temporary = Path(directory) / 'link'
+            temporary.symlink_to(source)
+            os.replace(temporary, alias)
+    print('dbus_broker_compatibility=refreshed')
+
+
+def reload_active_buses() -> None:
+    # ReloadConfig is non-disruptive; never use restart or try-reload-or-restart.
+    calls: list[list[str]] = []
+    method = ['call', 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+              'org.freedesktop.DBus', 'ReloadConfig']
+    if Path('__INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket').is_socket():
+        calls.append(['__INSTALLER_PATH_DIR_USR__/bin/busctl', '--system', '--timeout=3', *method])
+    for runtime in sorted(Path('__INSTALLER_PATH_DIR_RUN_USER__').glob('[0-9]*')):
+        if (not runtime.name.isdigit() or runtime.is_symlink()
+                or not (runtime / 'bus').is_socket()):
+            continue
+        uid = int(runtime.name)
+        if runtime.stat().st_uid != uid:
+            continue
+        try:
+            username = pwd.getpwuid(uid).pw_name
+        except KeyError:
+            continue
+        calls.append(['__INSTALLER_PATH_DIR_USR__/sbin/runuser', '-u', username, '--', '__INSTALLER_PATH_DIR_USR__/bin/env', '-i',
+                      'PATH=__INSTALLER_PATH_DIR_USR__/bin:/bin', f'XDG_RUNTIME_DIR={runtime}',
+                      f'DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus',
+                      '__INSTALLER_PATH_DIR_USR__/bin/busctl', '--user', '--timeout=3', *method])
+    deadline = time.monotonic() + 30
+    for argv in calls:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            print('warning: bus reload budget exhausted; run dbus-broker-maintain --refresh again', file=sys.stderr)
+            break
+        try:
+            command(argv, timeout=min(5, remaining))
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            print(f'warning: active bus reload deferred: {exc}', file=sys.stderr)
+
+
+def install_signal_handlers() -> None:
+    def stop(signum: int, _frame: object) -> None:
+        # A second signal must not interrupt finally blocks during teardown.
+        for watched in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            signal.signal(watched, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+    for watched in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(watched, stop)
+
+
+def main() -> int:
+    install_signal_handlers()
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--configure', action='store_true')
+    group.add_argument('--configure-wallet', action='store_true')
+    group.add_argument('--refresh', action='store_true')
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        parser.error('root is required')
+    os.umask(0o077)
+    lock_dir = Path('__INSTALLER_PATH_DIR_RUN__/dbus-broker-maintain')
+    trusted_directory(lock_dir, 0o700)
+    lock_fd = os.open(lock_dir / 'lock', os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    try:
+        metadata = os.fstat(lock_fd)
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
+                or metadata.st_nlink != 1 or stat.S_IMODE(metadata.st_mode) != 0o600):
+            raise RuntimeError('unsafe maintenance lock')
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.configure_wallet:
+            refresh_wallet_activations(required=True)
+        else:
+            refresh_files()
+            refresh_wallet_activations()
+            if args.refresh:
+                reload_active_buses()
+    finally:
+        os.close(lock_fd)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, RuntimeError, ValueError, ET.ParseError, subprocess.TimeoutExpired) as exc:
+        print(f'dbus-broker-maintain: fatal: {exc}', file=sys.stderr)
+        raise SystemExit(1)

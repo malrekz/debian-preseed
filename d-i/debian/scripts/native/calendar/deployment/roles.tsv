@@ -1,0 +1,12 @@
+# entrypoint (relative to calendar/)	libexec basename	pkg-config ABI modules
+coordinator_main.nim	labwc-calendar-native-coordinator	glib-2.0
+gtk_client.nim	labwc-calendar-native-ui	gtk4
+popup_main.nim	labwc-calendar-popup	gtk4-layer-shell-0 gtk4
+popup_control.nim	labwc-calendar-popup-control	-
+network_main.nim	labwc-calendar-native-network	libcurl gio-2.0 libsecret-1 libical libxml-2.0
+calix_main.nim	labwc-calendar-native-calix	glib-2.0 sqlite3
+notification_main.nim	labwc-calendar-native-notifier	gio-2.0
+phone_main.nim	labwc-calendar-native-phone	libcurl
+sound_main.nim	labwc-calendar-native-sound	-
+extension_main.nim	labwc-calendar-extension-worker	luajit
+provision_main.nim	labwc-calendar-candidates/provision	glib-2.0

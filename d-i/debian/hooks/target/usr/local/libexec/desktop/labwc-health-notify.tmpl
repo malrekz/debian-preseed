@@ -1,0 +1,707 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""One-shot desktop health relay; systemd owns the entire notification cycle."""
+from contextlib import contextmanager, ExitStack
+import fcntl
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+import labwc_desktop_runtime as desktop_runtime
+
+APP = "Desktop Health"
+ERROR = "__THEME_MAKO_DESKTOP_HEALTH_ERROR_ICON_NAME__"
+WARNING = "__THEME_MAKO_DESKTOP_HEALTH_WARNING_ICON_NAME__"
+INFO = "__THEME_MAKO_DESKTOP_HEALTH_INFORMATION_ICON_NAME__"
+DRIVE = "__THEME_MAKO_DESKTOP_HEALTH_DRIVE_ICON_NAME__"
+UPDATE_AVAILABLE = "__THEME_MAKO_DESKTOP_HEALTH_UPDATE_AVAILABLE_ICON_NAME__"
+UPDATE_URGENT = "__THEME_MAKO_DESKTOP_HEALTH_UPDATE_URGENT_ICON_NAME__"
+NOTIFY_SEND = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-notification-send"
+SYSTEMCTL = "__INSTALLER_PATH_DIR_USR__/bin/systemctl"
+DF = "__INSTALLER_PATH_DIR_USR__/bin/df"
+GREP = "__INSTALLER_PATH_DIR_USR__/bin/grep"
+PROC = Path("__INSTALLER_PATH_DIR_PROC__")
+SYS = Path("__INSTALLER_PATH_DIR_SYS__")
+EVENT_ROOT = Path("__INSTALLER_PATH_DIR_VAR_LIB__/labwc-notifications")
+ROTATE_BYTES = "__INSTALLER_LOG_RSYSLOG_ROTATE_BYTES__"
+EVENT_NAME = re.compile(r"[0-9]{10}-[0-9]{10}-[0-9]{4}\.event")
+UNIT_NAME = re.compile(r"[A-Za-z0-9_.@:\\-]+\.(?:service|socket)")
+BOOT_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+MAX_STATE = 4096
+MAX_QUEUE_ENTRIES = 16384
+MAX_QUEUE_DELIVERIES = 32
+CYCLE_SECONDS = 85
+CLEANUP_RESERVE = 7
+SIGNALS = (
+    ("auth", "normal", "dialog-password", "system.security.auth",
+     "Failed authentication detected", "__INSTALLER_LOG_AUTH_FILE__"),
+    ("usb", "normal", "drive-removable-media", "device.added",
+     "USB or hardware hotplug activity detected", "__INSTALLER_LOG_USB_FILE__"),
+    ("storage", "critical", ERROR, "device.error",
+     "Storage error detected", "__INSTALLER_LOG_STORAGE_FILE__"),
+    ("apparmor", "critical", "security-high", "system.security",
+     "AppArmor policy denial detected", "__INSTALLER_LOG_APPARMOR_FILE__"),
+    ("firewall", "normal", "security-medium", "system.security.network",
+     "Firewall blocked network traffic", "__INSTALLER_LOG_NFTABLES_FILE__"),
+)
+
+
+class HealthError(RuntimeError):
+    pass
+
+
+class DeferCycle(Exception):
+    """Leave pending work for the next timer activation."""
+
+
+class StopCycle(BaseException):
+    pass
+
+
+def cancellation(_signum, _frame):
+    # Repeated session-stop signals must not interrupt descriptor cleanup.
+    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, signal.SIG_IGN)
+    raise StopCycle()
+
+
+def decimal(value):
+    return int(value) if re.fullmatch(r"[0-9]{1,20}", value) else None
+
+
+def state_directory(path, uid):
+    """Pin each ancestor while descending; never follow an indirect state path."""
+    path = str(path)
+    if not path.startswith("/") or any(part in ("", ".", "..") for part in path[1:].split("/")):
+        raise HealthError("invalid state directory")
+    # O_PATH permits metadata inspection without granting directory listings
+    # for the user's unrelated ancestors. Only the final directory is read.
+    fd = os.open("/", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        parts = path[1:].split("/")
+        for index, name in enumerate(parts):
+            leaf = index == len(parts) - 1
+            flags = DIRECTORY_FLAGS if leaf else os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+            try:
+                child = os.open(name, flags, dir_fd=fd)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(name, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                child = os.open(name, flags, dir_fd=fd)
+            try:
+                info = os.fstat(child)
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, uid)
+                        or info.st_mode & 0o022):
+                    raise HealthError("unsafe notification state ancestor")
+                if leaf:
+                    if info.st_uid != uid:
+                        raise HealthError("unsafe notification state owner")
+                    if stat.S_IMODE(info.st_mode) != 0o700:
+                        os.fchmod(child, 0o700)
+            except BaseException:
+                os.close(child)
+                raise
+            os.close(fd)
+            fd = child
+        result, fd = fd, None
+        return result
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+class State:
+    """All state operands are leaves of one pinned private directory."""
+
+    def __init__(self, fd, uid):
+        self.fd = fd
+        self.uid = uid
+
+    def _checked(self, fd):
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.uid
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_size > MAX_STATE):
+            raise HealthError("unsafe notification state metadata")
+
+    @staticmethod
+    def _leaf(name):
+        if not name or name in (".", "..") or "/" in name or "\0" in name:
+            raise HealthError("invalid notification state leaf")
+
+    def read(self, name):
+        self._leaf(name)
+        try:
+            fd = os.open(name, READ_FLAGS, dir_fd=self.fd)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as stream:
+            self._checked(stream.fileno())
+            data = stream.read(MAX_STATE + 1)
+        if len(data) > MAX_STATE:
+            raise HealthError("oversized notification state")
+        return data.decode("utf-8").rstrip("\n")
+
+    def write(self, name, value):
+        self._leaf(name)
+        data = value.encode("utf-8")
+        if len(data) > MAX_STATE:
+            raise HealthError("oversized notification state")
+        # Never replace an unsafe existing state entry.
+        self.read(name)
+        temporary = "." + name + "." + secrets.token_hex(8)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                     os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=self.fd)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+            os.replace(temporary, name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=self.fd)
+            except FileNotFoundError:
+                pass
+
+    def remove(self, name):
+        if self.read(name) is not None:
+            os.unlink(name, dir_fd=self.fd)
+
+    @contextmanager
+    def lock(self):
+        fd = os.open("notify.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW |
+                     os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=self.fd)
+        try:
+            self._checked(fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            yield True
+        finally:
+            os.close(fd)
+
+
+@contextmanager
+def trusted_directory(path, uid):
+    try:
+        fd = os.open(path, DIRECTORY_FLAGS)
+    except OSError:
+        yield None
+        return
+    try:
+        info = os.fstat(fd)
+        yield fd if info.st_uid == uid and not info.st_mode & 0o022 else None
+    finally:
+        os.close(fd)
+
+
+def read_event(directory, name, owner, limit, *, count_only=False):
+    """Use one open inode for trust checks, bounded content and signal identity."""
+    try:
+        fd = os.open(name, READ_FLAGS, dir_fd=directory)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner
+                or info.st_mode & 0o022 or info.st_nlink != 1 or info.st_size > limit):
+            return None
+        if count_only:
+            remaining = info.st_size
+            count = 0
+            while remaining:
+                chunk = stream.read(min(remaining, 65536))
+                if not chunk:
+                    return None  # Truncated during the snapshot; retry next cycle.
+                remaining -= len(chunk)
+                count += chunk.count(b"\n")
+            return info, count
+        data = stream.read(limit + 1)
+        if len(data) > limit or data.count(b"\n") != 1 or not data.endswith(b"\n"):
+            return None
+        try:
+            return data[:-1].decode("ascii").split("|")
+        except UnicodeDecodeError:
+            return None
+
+
+def queued_text(value, size, required=True):
+    return (len(value) <= size and (bool(value) or not required)
+            and all(" " <= character <= "~" and character != "|" for character in value))
+
+
+def parse_system(fields):
+    if len(fields) != 6:
+        return None
+    app, urgency, icon, category, summary, body = fields
+    if (urgency not in ("low", "normal", "critical") or not queued_text(app, 64)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]*", app)
+            or not queued_text(icon, 64) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", icon)
+            or not queued_text(category, 96) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", category)
+            or not queued_text(summary, 160) or not queued_text(body, 512, False)):
+        return None
+    return app, urgency, icon, category, summary, body
+
+
+def parse_timeshift(fields):
+    if len(fields) != 3:
+        return None
+    status, kind, detail = fields
+    if kind not in ("daily", "weekly", "monthly", "manual"):
+        return None
+    if status in ("started", "completed") and detail == "-":
+        body = (f"The managed {kind} Btrfs snapshot is being created." if status == "started"
+                else f"The managed {kind} Btrfs snapshot completed successfully.")
+        return "Timeshift", "normal", DRIVE, "system.backup", f"Timeshift {kind} snapshot {status}", body
+    if status == "failed" and (number := decimal(detail)) is not None and number <= 255:
+        return ("Timeshift", "critical", ERROR, "system.backup", f"Timeshift {kind} snapshot failed",
+                f"The managed {kind} Btrfs snapshot failed with status {detail}.")
+    return None
+
+
+def parse_unattended(fields):
+    if len(fields) != 4:
+        return None
+    status, result, code, exit_status = fields
+    prefix = ("Unattended Upgrades",)
+    category = "system.software-update"
+    if (status, result, code, exit_status) == ("started", "none", "none", "none"):
+        return (*prefix, "normal", UPDATE_AVAILABLE, category, "Automatic package maintenance started",
+                "APT is checking the approved Debian and vendor repositories for eligible unattended upgrades.")
+    if status == "completed" and result == "success" and code in ("exited", "unknown") and exit_status in ("0", "unknown"):
+        return (*prefix, "normal", UPDATE_URGENT, category, "Automatic package maintenance completed",
+                "The unattended upgrade job completed successfully. System, boot, kernel, GPU, firmware, audio, storage, network and desktop session packages remained excluded.")
+    if (status == "failed" and result in ("protocol", "timeout", "exit-code", "signal", "core-dump",
+            "watchdog", "start-limit-hit", "resources", "oom-kill", "exec-condition", "unknown")
+            and code in ("exited", "killed", "dumped", "unknown")
+            and re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", exit_status)):
+        return (*prefix, "critical", ERROR, category, "Automatic package maintenance failed",
+                f"The unattended upgrade job failed (result {result}, exit {code}/{exit_status}). Review the system journal and __INSTALLER_PATH_DIR_VAR_LOG__/unattended-upgrades/.")
+    return None
+
+
+def read_small(path, limit=65536):
+    try:
+        fd = os.open(path, READ_FLAGS)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return ""
+            data = stream.read(limit + 1)
+        return data.decode("ascii").rstrip("\n") if len(data) <= limit else ""
+    except (OSError, UnicodeError):
+        return ""
+
+
+class Health:
+    def __init__(self, env, uid=None):
+        self.env = env
+        self.uid = os.getuid() if uid is None else uid
+        account = pwd.getpwuid(self.uid)
+        self.home = Path(env.get("HOME") or account.pw_dir)
+        self.username = account.pw_name
+        if not self.home.is_absolute() or not re.fullmatch(r"[A-Za-z0-9_-]+", self.username):
+            raise HealthError("invalid desktop account")
+        self.base = Path(env.get("XDG_STATE_HOME") or self.home / ".local/state") / "labwc-health-notify"
+        self.state_paths = {"base": self.base}
+        for key, variable, leaf in (
+                ("timeshift", "TIMESHIFT_SEEN_DIR", "timeshift-seen"),
+                ("unattended", "UNATTENDED_SEEN_DIR", "unattended-upgrades-seen"),
+                ("system", "SYSTEM_SEEN_DIR", "system-seen"),
+                ("security", "SECURITY_SIGNAL_STATE_DIR", "security-signals")):
+            self.state_paths[key] = Path(env.get(variable) or self.base / leaf)
+        self.event_paths = {
+            "system": Path(env.get("SYSTEM_EVENT_DIR") or EVENT_ROOT / "system"),
+            "timeshift": Path(env.get("TIMESHIFT_EVENT_DIR") or EVENT_ROOT / "timeshift"),
+            "unattended": Path(env.get("UNATTENDED_EVENT_DIR") or EVENT_ROOT / "unattended-upgrades"),
+            "security": Path(env.get("SECURITY_SIGNAL_DIR") or EVENT_ROOT / "security"),
+        }
+        root_uid = decimal(env.get("ROOT_EVENT_OWNER_UID", "0"))
+        self.owners = {
+            "security": root_uid, "unattended": root_uid,
+            "system": decimal(env.get("SYSTEM_EVENT_OWNER_UID", "0")),
+            "timeshift": decimal(env.get("TIMESHIFT_EVENT_OWNER_UID", "0")),
+        }
+        if any(value is None for value in self.owners.values()):
+            raise HealthError("invalid notification event owner")
+        self.states = {}
+        self.failed = False
+        self.transport_failed = False
+        self.deliveries = 0
+        self.deadline = None
+        self.transport = env.get("NOTIFY_SEND") or NOTIFY_SEND
+
+    @contextmanager
+    def open_states(self):
+        with ExitStack() as stack:
+            for name, path in self.state_paths.items():
+                fd = state_directory(path, self.uid)
+                stack.callback(os.close, fd)
+                self.states[name] = State(fd, self.uid)
+            try:
+                yield
+            finally:
+                self.states.clear()
+
+    def check_budget(self, operation_seconds=0):
+        if self.deadline is not None and time.monotonic() + operation_seconds + CLEANUP_RESERVE >= self.deadline:
+            raise DeferCycle()
+
+    def notify(self, *args):
+        if self.transport_failed:
+            return False
+        self.check_budget(14)
+        try:
+            result = desktop_runtime.run([self.transport, *args], timeout=14, env=self.env)
+            if result.returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            pass
+        self.transport_failed = self.failed = True
+        print("health-notify: delivery unavailable; pending events retained for retry", file=sys.stderr)
+        return False
+
+    def deliver(self, app, urgency, icon, category, summary, body):
+        args = ["-a", app, "-u", urgency, "-i", icon]
+        if category:
+            args += ["-c", category]
+        return self.notify(*args, "--", summary, body)
+
+    def send_notification(self, key, urgency, icon, category, summary, body):
+        state = self.states["base"]
+        name = key + ".state"
+        payload = "\n".join((urgency, icon, category, summary, body))
+        if state.read(name) == payload:
+            return True
+        if not self.deliver(APP, urgency, icon, category, summary, body):
+            return False
+        state.write(name, payload)
+        return True
+
+    def clear_notification_state(self, key, summary, body):
+        state = self.states["base"]
+        name = key + ".state"
+        if not state.read(name):
+            return True
+        if summary and not self.deliver(APP, "normal", INFO, "", summary, body):
+            return False
+        state.remove(name)
+        return True
+
+    def check_queue(self, kind, limit, parser):
+        state = self.states[kind]
+        owner = self.owners[kind]
+        with trusted_directory(self.event_paths[kind], owner) as directory:
+            if directory is None:
+                return True
+            names = []
+            with os.scandir(directory) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= MAX_QUEUE_ENTRIES:
+                        raise HealthError("notification queue inventory exceeds its limit")
+                    if EVENT_NAME.fullmatch(entry.name):
+                        names.append(entry.name)
+            with os.scandir(state.fd) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= MAX_QUEUE_ENTRIES:
+                        break
+                    if entry.name.endswith(".seen") and EVENT_NAME.fullmatch(entry.name[:-5]):
+                        try:
+                            os.stat(entry.name[:-5], dir_fd=directory, follow_symlinks=False)
+                        except FileNotFoundError:
+                            state.remove(entry.name)
+            delivered = 0
+            for name in sorted(names):
+                self.check_budget()
+                if self.transport_failed or delivered >= MAX_QUEUE_DELIVERIES:
+                    break
+                marker = name + ".seen"
+                if state.read(marker) is not None:
+                    continue
+                fields = read_event(directory, name, owner, limit)
+                message = parser(fields) if fields is not None else None
+                if message is None:
+                    continue
+                if not self.deliver(*message):
+                    return False
+                state.write(marker, "")
+                self.deliveries += 1
+                delivered += 1
+        return True
+
+    def check_security_signal(self, directory, boot, name, urgency, icon, category, summary, log_path):
+        event = read_event(directory, name + ".signal", self.owners["security"],
+                           int(ROTATE_BYTES), count_only=True)
+        if event is None:
+            return True
+        info, count = event
+        identity = f"{boot}:{info.st_dev}:{info.st_ino}"
+        state = self.states["security"]
+        filename = name + ".count"
+        try:
+            previous = state.read(filename) or ""
+        except (OSError, HealthError, UnicodeError):
+            print("health-notify: phase=state reason=unsafe-security-state", file=sys.stderr)
+            return False
+        previous_identity, _, old_count = previous.partition("|")
+        old_count = decimal(old_count) or 0
+        if previous_identity != identity or count < old_count:
+            old_count = 0
+        value = f"{identity}|{count}"
+        if count <= old_count:
+            if previous != value:
+                state.write(filename, value + "\n")
+            return True
+        new = count - old_count
+        body = ("1 new event was recorded." if new == 1 else f"{new} new events were recorded.")
+        body += f" Review {log_path} and its rotations."
+        if not self.deliver("Desktop Security", urgency, icon, category, summary, body):
+            return False
+        state.write(filename, value + "\n")
+        return True
+
+    def check_security_signals(self):
+        with trusted_directory(self.event_paths["security"], self.owners["security"]) as directory:
+            if directory is None:
+                return True
+            boot = read_small(PROC / "sys/kernel/random/boot_id", 64)
+            if not BOOT_ID.fullmatch(boot):
+                return False
+            ok = True
+            for args in SIGNALS:
+                if self.transport_failed:
+                    return False
+                self.check_budget()
+                try:
+                    if not self.check_security_signal(directory, boot, *args):
+                        ok = False
+                except (HealthError, OSError, UnicodeError, subprocess.SubprocessError) as error:
+                    ok = False
+                    print(f"health-notify: security signal {args[0]}: {error}", file=sys.stderr)
+            return ok
+
+    def query(self, argv, acceptable=(0,)):
+        self.check_budget(5)
+        try:
+            result = desktop_runtime.run(argv, capture=True, timeout=5,
+                                         env=self.env, output_limit=65536)
+        except subprocess.TimeoutExpired:
+            return None
+        # A failed probe is not evidence that a previous warning resolved.
+        return result.stdout if result.returncode in acceptable else None
+
+    def check_failed_services(self, scope):
+        argv = [SYSTEMCTL] + (["--user"] if scope == "user" else [])
+        output = self.query(argv + ["--failed", "--type=service", "--type=socket",
+                                    "--plain", "--no-legend", "--no-pager"])
+        if output is None:
+            return True
+        names = [fields[0] for line in output.splitlines() if (fields := line.split())
+                 and UNIT_NAME.fullmatch(fields[0])]
+        label = "Desktop" if scope == "user" else "System"
+        if not names:
+            return self.clear_notification_state("services-" + scope, f"{label} service failures cleared",
+                   f"The {scope} manager no longer reports failed services or sockets.")
+        visible = [name[:128] + ("..." if len(name) > 128 else "") for name in names[:20]]
+        if len(names) > 20:
+            visible.append(f"Additional failed units: {len(names) - 20}")
+        diagnostic = ("systemctl --user --failed; journalctl --user -u UNIT -b" if scope == "user"
+                      else "systemctl --failed; journalctl -u UNIT -b")
+        return self.send_notification("services-" + scope, "critical", ERROR, "system.service",
+                    f"{label} services need attention", "Failed units:\n" + "\n".join(visible) +
+                    f"\nInspect with {diagnostic}.")
+
+    def check_disk_usage(self, key, path):
+        if not Path(path).exists():
+            return True
+        output = self.query([DF, "-Pk", "--", str(path)])
+        lines = output.splitlines() if output else []
+        fields = lines[1].split(None, 5) if len(lines) > 1 else []
+        if len(fields) != 6 or not fields[4].endswith("%"):
+            return True
+        usage, available = decimal(fields[4][:-1]), decimal(fields[3])
+        if usage is None or available is None:
+            return True
+        mount = fields[5]
+        gib = f"{available / 1048576:.1f}"
+        if usage >= 90:
+            critical = usage >= 95
+            return self.send_notification(key, "critical" if critical else "normal",
+                ERROR if critical else WARNING, "device.error",
+                f"{'Critical disk pressure' if critical else 'Disk pressure warning'} on {mount}",
+                f"{mount} is {usage}% used with {gib} GiB free.")
+        return self.clear_notification_state(key, f"Disk pressure resolved on {mount}",
+                                             f"{mount} now has {gib} GiB free.")
+
+    def check_temperature(self):
+        values = [value for path in (SYS / "class/thermal").glob("thermal_zone*/temp")
+                  if (value := decimal(read_small(path, 64))) is not None]
+        if not values or max(values) == 0:
+            return True
+        temp = max(values) // 1000
+        if temp >= 75:
+            critical = temp >= 85
+            return self.send_notification("thermal", "critical" if critical else "normal",
+                ERROR if critical else WARNING, "device.error",
+                "Critical system temperature" if critical else "High system temperature",
+                f"The hottest thermal zone is reporting {temp}C.")
+        return self.clear_notification_state("thermal", "System temperature back to normal",
+                                             f"The hottest thermal zone is now {temp}C.")
+
+    def check_memory_pressure(self):
+        fields = {}
+        for line in read_small(Path(self.env.get("MEMINFO_FILE") or PROC / "meminfo")).splitlines():
+            words = line.split()
+            if len(words) >= 2 and words[0] in ("MemTotal:", "MemAvailable:"):
+                fields[words[0]] = decimal(words[1])
+        total, available = fields.get("MemTotal:"), fields.get("MemAvailable:")
+        if not total or available is None or available > total:
+            return True
+        percent, mib = available * 100 // total, available // 1024
+        if percent <= 10:
+            critical = percent <= 5
+            return self.send_notification("memory", "critical" if critical else "normal",
+                ERROR if critical else WARNING, "system.memory",
+                "Critical memory pressure" if critical else "High memory pressure",
+                f"Only {mib} MiB ({percent}%) of memory is available.")
+        return self.clear_notification_state("memory", "Memory pressure resolved",
+                                             f"{mib} MiB ({percent}%) of memory is now available.")
+
+    def check_battery(self):
+        root = Path(self.env.get("POWER_SUPPLY_DIR") or SYS / "class/power_supply")
+        if not root.is_dir():
+            return True
+        found = False
+        discharging = []
+        for path in root.iterdir():
+            if read_small(path / "type", 64) != "Battery":
+                continue
+            found = True
+            capacity = decimal(read_small(path / "capacity", 64))
+            if capacity is not None and capacity <= 100 and read_small(path / "status", 64) == "Discharging":
+                discharging.append(capacity)
+        if not found:
+            return True
+        if discharging:
+            capacity = min(discharging)
+            if capacity <= 20:
+                critical = capacity <= 10
+                return self.send_notification("battery", "critical" if critical else "normal",
+                    "battery-caution" if critical else "battery-low", "system.battery",
+                    "Critical battery level" if critical else "Low battery level",
+                    f"Battery charge is {capacity}% and still discharging.")
+            return self.clear_notification_state("battery", "Battery level recovered",
+                                                 f"Battery charge is {capacity}%.")
+        return self.clear_notification_state("battery", "Battery warning cleared",
+                    "The battery is no longer discharging below the warning threshold.")
+
+    def check_reboot_required(self):
+        path = Path(self.env.get("REBOOT_REQUIRED_FILE") or "__INSTALLER_PATH_DIR_RUN__/reboot-required")
+        if path.is_file() and not path.is_symlink():
+            return self.send_notification("reboot-required", "normal", "system-reboot", "system.reboot",
+                    "System restart required",
+                    "Installed package or maintenance changes require a restart to take full effect.")
+        return self.clear_notification_state("reboot-required", "", "")
+
+    def check_mailbox(self):
+        path = Path(self.env.get("MAIL") or "__INSTALLER_PATH_DIR_VAR__/mail/" + self.username)
+        if not os.access(path, os.R_OK):
+            return True
+        output = self.query([GREP, "-c", "^From ", "--", str(path)], acceptable=(0, 1))
+        count = decimal(output.strip()) if output is not None else None
+        if count is None:
+            return True
+        state = self.states["base"]
+        name = "mail-count.state"
+        previous = decimal(state.read(name) or "") or 0
+        if count > previous and not self.send_notification("mailbox", "normal", "mail-unread", "email.arrived",
+                f"New local mail for {self.username}", f"{path} now contains {count} message(s)."):
+            return False
+        if count != previous:
+            state.write(name, str(count) + "\n")
+        return True
+
+    def run_checks(self, budget=CYCLE_SECONDS):
+        self.deadline = time.monotonic() + budget
+        checks = (
+            (self.check_queue, "system", 1024, parse_system),
+            (self.check_queue, "timeshift", 256, parse_timeshift),
+            (self.check_queue, "unattended", 256, parse_unattended),
+            (self.check_security_signals,),
+            (self.check_failed_services, "user"), (self.check_failed_services, "system"),
+            (self.check_disk_usage, "disk-home", self.home),
+            (self.check_disk_usage, "disk-data", "__INSTALLER_PATH_DIR_DATA__"),
+            (self.check_disk_usage, "disk-pool", "__INSTALLER_PATH_DIR_POOL__"),
+            (self.check_temperature,), (self.check_memory_pressure,), (self.check_battery,),
+            (self.check_reboot_required,), (self.check_mailbox,),
+        )
+        for check, *args in checks:
+            if self.transport_failed:
+                # A failed notification transport cannot deliver the remaining
+                # events. Keep them pending and avoid generating more failed
+                # bus probes (which can themselves trigger the security watcher).
+                self.failed = True
+                break
+            try:
+                self.check_budget()
+                if not check(*args):
+                    self.failed = True
+            except DeferCycle:
+                print("health-notify: cycle budget exhausted; pending work deferred", file=sys.stderr)
+                break
+            except (HealthError, OSError, UnicodeError, subprocess.SubprocessError) as error:
+                self.failed = True
+                print(f"health-notify: {check.__name__}: {error}", file=sys.stderr)
+        return int(self.failed)
+
+
+def main(argv, env=None):
+    env = os.environ if env is None else env
+    if not argv:
+        coalesce = 0
+    elif len(argv) == 2 and argv[0] == "--coalesce-seconds" and re.fullmatch(r"[0-9]{1,2}", argv[1]):
+        coalesce = int(argv[1])
+        if coalesce > 60:
+            return 64
+    else:
+        return 64
+    if (env.get("LABWC_SESSION_OWNER") != "desktop" or env.get("XDG_SESSION_TYPE") != "wayland"
+            or not env.get("DBUS_SESSION_BUS_ADDRESS")):
+        return 0
+    runtime = env.get("XDG_RUNTIME_DIR", "")
+    display = env.get("WAYLAND_DISPLAY", "")
+    if not runtime.startswith("/") or not display:
+        return 0
+    if not (Path(runtime) / display).is_socket():
+        return 0
+    health = Health(env)
+    if not os.access(health.transport, os.X_OK):
+        raise HealthError("notification transport is missing or not executable")
+    # Reserve time for the configured two-minute systemd start deadline,
+    # including the optional coalescing interval and process teardown.
+    time.sleep(coalesce)
+    with health.open_states(), health.states["base"].lock() as acquired:
+        return health.run_checks(min(CYCLE_SECONDS, 110 - coalesce)) if acquired else 0
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, cancellation)
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except StopCycle:
+        raise SystemExit(0)
+    except (HealthError, OSError, UnicodeError) as error:
+        print(f"health-notify: {error}", file=sys.stderr)
+        raise SystemExit(1)

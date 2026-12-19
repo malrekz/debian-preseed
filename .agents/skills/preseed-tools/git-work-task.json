@@ -1,0 +1,44 @@
+{
+  "remote": "origin",
+  "base": "mcr/main",
+  "development": "work",
+  "author": {
+    "name": "Matyas",
+    "email": "git+commit@nullroute.sbs"
+  },
+  "protected": {
+    "paths": [
+      "d-i/forky/payload.tar.gz",
+      "d-i/forky/payload.manifest",
+      "d-i/forky/source.sh",
+      "d-i/forky/receipt.json",
+      "d-i/forky/support-matrix.json",
+      "d-i/forky/preseed.cfg",
+      "d-i/trixie/payload.tar.gz",
+      "d-i/trixie/payload.manifest",
+      "d-i/trixie/source.sh",
+      "d-i/trixie/receipt.json",
+      "d-i/trixie/support-matrix.json",
+      "d-i/trixie/preseed.cfg",
+      "d-i/debian/catalog/placeholder-registry.json",
+      "d-i/debian/catalog/placeholder-registry.tsv"
+    ],
+    "prefixes": [
+      ".build",
+      "downloads",
+      "todo",
+      "offline",
+      "d-i/debian/catalog/compiled",
+      "d-i/debian/releases",
+      "d-i/debian/publications"
+    ],
+    "basenames": [
+      "preseed.env",
+      "git_ed25519",
+      "git_ed25519.pub",
+      "id_git_ed25519",
+      "id_ed25519",
+      "id_rsa"
+    ]
+  }
+}

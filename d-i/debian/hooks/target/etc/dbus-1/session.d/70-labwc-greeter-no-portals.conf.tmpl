@@ -1,0 +1,17 @@
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <!-- The login greeter has no desktop portal. Destination rules only match
+       an owned name; block requests to the portal object and Settings
+       interface before an unowned name can activate the desktop service. -->
+  <policy user="__INSTALLER_LABWC_GREETER_USER__">
+    <deny send_destination="org.freedesktop.portal.Desktop"/>
+    <deny send_path="/org/freedesktop/portal/desktop"/>
+    <deny send_interface="org.freedesktop.portal.Settings"/>
+  </policy>
+  <!-- Scope property reads to the primary desktop account and the exact
+       portal endpoint. AppArmor still mediates each caller independently. -->
+  <policy user="__INSTALLER_ACCOUNT_USERNAME__">
+    <allow send_destination="org.freedesktop.portal.Desktop" send_path="/org/freedesktop/portal/desktop" send_interface="org.freedesktop.DBus.Properties" send_member="Get" send_type="method_call"/>
+  </policy>
+</busconfig>

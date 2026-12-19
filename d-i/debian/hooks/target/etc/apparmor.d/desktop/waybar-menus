@@ -1,0 +1,53 @@
+# Managed by unattended-installer.
+abi "__INSTALLER_PATH_DIR_USR_SHARE__/apparmor-features/features",
+#include <tunables/global>
+
+# Read-only native notification-center UI, sharing the already running Mako
+# daemon. Notification strings are plain GTK labels, never markup or commands.
+profile labwc-notifications __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-notifications flags=(attach_disconnected, mediate_deleted) {
+  # System-menu DND actions are bounded and followed by a state query.
+  signal (receive) set=(kill) peer=labwc-system-menu-action,
+  signal (send) set=(chld) peer=labwc-system-menu-action,
+  #include <abstractions/wrapper-python>
+  #include <abstractions/desktop-runtime>
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-notifications rix,
+  __INSTALLER_PATH_DIR_USR__/bin/makoctl rix,
+  __INSTALLER_PATH_DIR_USR__/bin/systemd-run rix,
+  unix (bind) type=stream addr="@*/bus/systemd-run/",
+  # sd-bus binds a process-specific abstract address before contacting Mako.
+  unix (bind) type=stream addr="@*/bus/makoctl/user",
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_USR_SHARE__/{glib-2.0,gir-1.0,locale,themes,icons}/{,**} r,
+  owner @{HOME}/.cache/ rw,
+  owner @{HOME}/.cache/{fontconfig,mesa_shader_cache,mesa_shader_cache_db}/{,**} rwkl,
+  owner @{HOME}/.config/{gtk-3.0,gtk-4.0}/{,**} r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/ rw,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-notifications/ rw,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-notifications/{control.lock,expiry.json,.expiry-*} rwk,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{bus,systemd/private,wayland-[0-9]*} rw,
+  unix (create, connect, send, receive, shutdown, getattr, getopt, setopt) type=stream,
+  dbus (bind) bus=session name=org.labwc.NotificationCenter,
+  dbus (send) bus=session path=/org/freedesktop/DBus
+    interface=org.freedesktop.DBus member={RequestName,ReleaseName,ListActivatableNames}
+    peer=(name=org.freedesktop.DBus),
+  # GTK4 discovers portal capabilities and observes desktop settings. This
+  # is not permission to open files, launch URIs or request realtime access.
+  dbus (send) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.DBus.Properties member=Get
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (send) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.portal.Settings member={Read,ReadAll}
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (receive) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.portal.Settings member=SettingChanged
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
+  signal (send, receive) peer=labwc-notifications,
+  signal (receive) peer={unconfined,waybar},
+  signal (send) set=(chld) peer={unconfined,waybar},
+  deny network inet,
+  deny network inet6,
+  deny __INSTALLER_PATH_DIR_DEV__/{video,media}[0-9]* rw,
+  deny __INSTALLER_PATH_DIR_DEV__/input/** rw,
+  include if exists <local/labwc-notifications>
+}

@@ -1,0 +1,28 @@
+[Unit]
+Description=Native Labwc Web Apps Manager overlay
+ConditionEnvironment=LABWC_SESSION_OWNER=desktop
+ConditionEnvironment=XDG_SESSION_TYPE=wayland
+ConditionEnvironment=WAYLAND_DISPLAY
+Requisite=labwc-session.target
+After=labwc-session.target labwc-compositor.service waybar.service
+PartOf=labwc-session.target waybar.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+EnvironmentFile=-%t/labwc/web-apps/manager.env
+ExecStart=__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-webapp-manager --service
+Restart=no
+KillMode=control-group
+TimeoutStartSec=10s
+TimeoutStopSec=10s
+UMask=0077
+# Enforcing AppArmor (labwc-webapp-manager) owns filesystem/network/secret
+# confinement and requires non-NNP exec to perform rPx -> labwc-app on
+# launch/restart/maintenance (matching codex-app-server.service and waybar.service).
+NoNewPrivileges=no
+LimitNOFILE=1024
+TasksMax=64
+LimitCORE=0
+Environment=GDK_BACKEND=wayland
+UnsetEnvironment=LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH PYTHONPATH PYTHONHOME GI_TYPELIB_PATH GIO_MODULE_DIR GTK_MODULES DISPLAY XAUTHORITY

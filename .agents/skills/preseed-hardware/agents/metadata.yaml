@@ -1,0 +1,3 @@
+interface:
+  display_name: "Hardware Tuning"
+  short_description: "Manage hardware tuning, leases and power profiles"

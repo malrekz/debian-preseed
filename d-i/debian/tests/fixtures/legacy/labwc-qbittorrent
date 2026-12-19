@@ -1,0 +1,802 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+import array
+from contextlib import ExitStack
+import os
+import pathlib
+import pwd
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import signal
+import socket
+import sys
+import tempfile
+
+
+DEFAULTS_PATH = pathlib.Path("__INSTALLER_PATH_DIR_ETC__/labwc/desktop.conf")
+MANAGED_POLICY_DROPIN = pathlib.Path(
+    "__INSTALLER_PATH_DIR_ETC__/qbittorrent/qBittorrent.conf.d/10-security.conf"
+)
+MAX_DEFAULTS_BYTES = 65536
+MAX_CONFIG_BYTES = 1024 * 1024
+MAX_LAUNCH_ARGUMENTS = 64
+MAX_LAUNCH_ARGUMENT_BYTES = 8192
+MAX_LAUNCH_BYTES = 65535
+LAUNCH_PROTOCOL = b"torrent-launch-v1\0"
+DEFAULT_PORT = 50309
+USERNAME_PATTERN = re.compile(r"^[a-z_][a-z0-9_-]*$")
+DEFAULT_KEYS = {
+    "LABWC_INTEL_ACCELERATION_AVAILABLE",
+    "LABWC_NVIDIA_ACCELERATION_AVAILABLE",
+    "LABWC_QBITTORRENT_PORT",
+    "LABWC_QBITTORRENT_ROOT",
+    "LABWC_QBITTORRENT_USER",
+}
+ACCELERATION_OPTION_PREFIX = "--acceleration="
+
+
+def fail(message: str) -> None:
+    print(f"fatal: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def validate_absolute_path(label: str, value: str) -> pathlib.Path:
+    if not value or not value.startswith("/"):
+        fail(f"{label} must be an absolute path: {value or 'unset'}")
+    if any(character in value for character in ("\0", "\n", "\r")):
+        fail(f"{label} contains unsupported control characters")
+    path = pathlib.Path(value)
+    if ".." in path.parts:
+        fail(f"{label} must not contain parent traversal: {value}")
+    return path
+
+
+def load_defaults(path: pathlib.Path) -> dict[str, str]:
+    try:
+        metadata = path.lstat()
+    except OSError as exc:
+        fail(f"managed desktop defaults are unavailable: {path}: {exc}")
+    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
+        fail(f"managed desktop defaults must be a regular file: {path}")
+    if metadata.st_uid != 0 or metadata.st_mode & 0o022:
+        fail(f"managed desktop defaults must be root-owned and not writable by group or others: {path}")
+    if metadata.st_size > MAX_DEFAULTS_BYTES:
+        fail(f"managed desktop defaults exceed {MAX_DEFAULTS_BYTES} bytes: {path}")
+
+    values: dict[str, str] = {}
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(descriptor, "rb") as source:
+            opened = os.fstat(source.fileno())
+            if (not stat.S_ISREG(opened.st_mode) or opened.st_uid != 0 or opened.st_mode & 0o022
+                    or (opened.st_dev, opened.st_ino) != (metadata.st_dev, metadata.st_ino)):
+                fail(f"managed desktop defaults changed or are unsafe: {path}")
+            payload = source.read(MAX_DEFAULTS_BYTES + 1)
+        if len(payload) > MAX_DEFAULTS_BYTES:
+            fail(f"managed desktop defaults exceed {MAX_DEFAULTS_BYTES} bytes: {path}")
+        lines = payload.decode("utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        fail(f"failed to read managed desktop defaults: {path}: {exc}")
+    for line_number, raw_line in enumerate(lines, start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, raw_value = line.split("=", 1)
+        key = key.strip()
+        if key not in DEFAULT_KEYS:
+            continue
+        if key in values:
+            fail(f"duplicate {key} assignment on line {line_number}")
+        try:
+            parsed = shlex.split(raw_value, comments=False, posix=True)
+        except ValueError as exc:
+            fail(f"invalid {key} assignment on line {line_number}: {exc}")
+        if len(parsed) != 1:
+            fail(f"invalid {key} assignment on line {line_number}")
+        values[key] = parsed[0]
+    return values
+
+
+def torrent_desktop_command(raw_arguments: list[str]) -> list[str]:
+    """Compatibility command alias; native desktop admission owns all modes."""
+    actions = {"launch": "Launch", "intel": "IntelAccelerated", "nvidia": "NvidiaAccelerated"}
+    action = None
+    payload = []
+    literal = False
+    for argument in raw_arguments:
+        if not literal and argument == "--":
+            literal = True
+        elif not literal and argument.startswith(ACCELERATION_OPTION_PREFIX):
+            mode = argument[len(ACCELERATION_OPTION_PREFIX):]
+            if action is not None or mode not in actions:
+                fail("invalid or duplicate qBittorrent acceleration selector")
+            action = actions[mode]
+        else:
+            payload.append(argument)
+    executable = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app"
+    return [executable, "org.qbittorrent.qBittorrent.desktop",
+            *(["--action=" + action] if action else []), "--", *payload]
+
+
+def session_request(arguments: list[str]) -> tuple[str, str, list[str]]:
+    if (len(arguments) < 4 or arguments[0] != "--managed-session"
+            or not arguments[1].startswith("--requested-mode=")
+            or not arguments[2].startswith("--selected-mode=") or arguments[3] != "--"):
+        fail("invalid private torrent session request")
+    requested = arguments[1].split("=", 1)[1]
+    selected = arguments[2].split("=", 1)[1]
+    if (requested not in {"auto", "launch", "intel", "nvidia"}
+            or selected not in {"launch", "intel", "nvidia"}
+            or (requested != "auto" and requested != selected)):
+        fail("invalid private torrent session mode")
+    return requested, selected, arguments[4:]
+
+
+def read_torrent_launch_policy(requested: str, selected: str) -> dict | None:
+    """Only native cgroup and Lua admission can approve this service."""
+    from labwc_managed_app.runtime import native_environment_input, require_root_owned_executable
+    helper = require_root_owned_executable(
+        "native session discovery", "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-session-discover")
+    try:
+        outcome = subprocess.run(
+            [helper, "--prepare-torrent-policy", requested],
+            env=native_environment_input(), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=7, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        fail("native torrent session admission unavailable")
+    return decode_torrent_policy(outcome.stdout, selected) if not outcome.returncode else fail(
+        "native torrent session admission rejected or policy changed")
+
+
+def decode_torrent_policy(raw: bytes, selected: str) -> dict | None:
+    """Strict data-only v3 snapshot; resolver authority belongs to native discovery."""
+    import ipaddress
+    try:
+        if not 0 < len(raw) <= 16384:
+            raise ValueError
+        fields = raw.decode("ascii").split("\t")
+        if fields[:2] != ["torrent-policy-v3", selected]:
+            raise ValueError
+        if fields[2:] == ["offline"]:
+            return None
+        if len(fields) not in (6, 7) or fields[2] != "online":
+            raise ValueError
+        dns = str(ipaddress.IPv4Address(fields[3]))
+        if dns != fields[3]:
+            raise ValueError
+        ports = tuple(int(value) for value in fields[4:-1])
+        if any(str(port) != raw_port or not 1024 <= port <= 65535
+               for port, raw_port in zip(ports, fields[4:-1])) or len(set(ports)) != len(ports):
+            raise ValueError
+        resolver = fields[-1]
+        expected = f"nameserver {dns}\noptions timeout:2 attempts:3\n"
+        if resolver != expected:
+            if not resolver.startswith(expected + "search ") or not resolver.endswith("\n"):
+                raise ValueError
+            domains = resolver[len(expected)+7:-1].split(" ")
+            if not 1 <= len(domains) <= 32:
+                raise ValueError
+            for domain in domains:
+                if domain == ".":
+                    continue
+                if not 1 <= len(domain) <= 254 or any(
+                    re.fullmatch(r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?", label) is None
+                    for label in domain.removesuffix(".").split(".")
+                ):
+                    raise ValueError
+        return {"network": True, "dns_address": dns, "resolver": resolver,
+                "peer_port": ports[0] if len(ports) == 1 else
+                {"ethernet": ports[0], "wifi": ports[1]}}
+    except (ValueError, UnicodeError, IndexError):
+        fail("invalid native torrent policy snapshot")
+
+
+def configured_account(defaults: dict[str, str]) -> tuple[pwd.struct_passwd, pathlib.Path]:
+    if os.geteuid() == 0:
+        fail("qBittorrent must run as the configured desktop user, never root")
+    try:
+        account = pwd.getpwuid(os.getuid())
+    except KeyError:
+        fail(f"current uid has no passwd entry: {os.getuid()}")
+
+    configured_user = defaults.get("LABWC_QBITTORRENT_USER", "")
+    if not USERNAME_PATTERN.fullmatch(configured_user):
+        fail(f"LABWC_QBITTORRENT_USER is invalid: {configured_user or 'unset'}")
+    if configured_user != account.pw_name:
+        fail(f"qBittorrent is restricted to {configured_user}, not {account.pw_name}")
+
+    configured_peer_port(defaults)
+
+    expected_root = pathlib.Path(f"__INSTALLER_PATH_DIR_RUN__/media/{configured_user}/bittorrent")
+    configured_root = validate_absolute_path(
+        "LABWC_QBITTORRENT_ROOT",
+        defaults.get("LABWC_QBITTORRENT_ROOT", ""),
+    )
+    if configured_root != expected_root:
+        fail(f"LABWC_QBITTORRENT_ROOT must be {expected_root}: {configured_root}")
+    return account, configured_root
+
+
+def configured_peer_port(defaults: dict[str, str]) -> int:
+    return configured_peer_ports(defaults)[0]
+
+
+def configured_peer_ports(defaults: dict[str, str]) -> tuple[int, ...]:
+    value = defaults.get("LABWC_QBITTORRENT_PORT", "")
+    parts = value.split(",")
+    if (not 1 <= len(parts) <= 2 or len(value) > 11
+            or any(not re.fullmatch(r"[1-9][0-9]{3,4}", part) or not 1024 <= int(part) <= 65535 for part in parts)
+            or len(set(parts)) != len(parts)):
+        fail("LABWC_QBITTORRENT_PORT requires one port or Ethernet,Wi-Fi ports in 1024..65535")
+    return tuple(int(part) for part in parts)
+
+
+def run_storage(operation: str, root: pathlib.Path, *arguments: pathlib.Path) -> list[str]:
+    """Publish the exact installed configuration after lease admission."""
+    if operation != "publish" or arguments:
+        fail("unsupported native qBittorrent storage request")
+    try:
+        completed = subprocess.run(
+            ["__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-qbittorrent-storage",
+             operation, str(root), *(str(value) for value in arguments)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=180, check=True,
+        )
+        output = completed.stdout.decode("ascii").splitlines()
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+        fail(f"native qBittorrent storage operation failed: {type(exc).__name__}")
+    if output:
+        fail("unexpected native qBittorrent storage response")
+    return output
+
+
+def storage_paths(root: pathlib.Path) -> dict[str, pathlib.Path]:
+    return {
+        "active": root / "active",
+        "completed": root / "completed",
+        "torrents_active": root / "torrents-active",
+        "torrents_completed": root / "torrents-completed",
+        "profile_home": root / ".qbittorrent-profile",
+        "imports": root / ".qbittorrent-profile" / "imports",
+    }
+
+
+def read_managed_config(source_path: pathlib.Path | None = None) -> bytes:
+    """Read the install-rendered root-owned qBittorrent configuration."""
+    source = source_path or MANAGED_POLICY_DROPIN
+    try:
+        parent_metadata = source.parent.lstat()
+        metadata = source.lstat()
+        if (stat.S_ISLNK(parent_metadata.st_mode) or not stat.S_ISDIR(parent_metadata.st_mode)
+                or parent_metadata.st_uid != 0 or parent_metadata.st_mode & 0o022
+                or stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_uid != 0 or metadata.st_mode & 0o022
+                or metadata.st_nlink != 1 or metadata.st_size > MAX_CONFIG_BYTES):
+            fail(f"managed qBittorrent configuration has unsafe metadata: {source}")
+        descriptor = os.open(
+            source,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+        )
+        with os.fdopen(descriptor, "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if ((opened.st_dev, opened.st_ino) != (metadata.st_dev, metadata.st_ino)
+                    or opened.st_uid != 0 or opened.st_nlink != 1
+                    or opened.st_mode & 0o022):
+                fail(f"managed qBittorrent configuration changed while opening: {source}")
+            payload = handle.read(MAX_CONFIG_BYTES + 1)
+        if len(payload) > MAX_CONFIG_BYTES:
+            fail(f"managed qBittorrent configuration exceeds {MAX_CONFIG_BYTES} bytes")
+        payload.decode("utf-8")
+    except (OSError, UnicodeError) as exc:
+        fail(f"cannot read managed qBittorrent configuration ({type(exc).__name__})")
+    if not payload.strip() or b"__INSTALLER_" in payload:
+        fail(f"managed qBittorrent configuration is not an install-rendered file: {source}")
+    return payload
+
+
+def copy_managed_config(profile_home: pathlib.Path) -> pathlib.Path:
+    if profile_home.name != ".qbittorrent-profile":
+        fail("invalid qBittorrent profile location")
+    run_storage("publish", profile_home.parent)
+    return profile_home / ".config" / "qBittorrent" / "qBittorrent.conf"
+
+
+def decode_launch_handoff(data: bytes, descriptors: list[int], expected_count: int,
+                          allow_forward: bool) -> tuple[list[str], int | None]:
+    """One fixed native packet; the caller owns all received descriptors."""
+    if not data.startswith(LAUNCH_PROTOCOL) or len(data) > MAX_LAUNCH_BYTES + 32:
+        fail("invalid native qBittorrent launch protocol")
+    body = data[len(LAUNCH_PROTOCOL):]
+    if body == b"F\0" and not descriptors and allow_forward:
+        return [], None
+    if not body.startswith(b"L\0") or len(descriptors) != 1:
+        fail("invalid native qBittorrent launch ownership receipt")
+    payload = body[2:]
+    if payload and not payload.endswith(b"\0"):
+        fail("invalid native qBittorrent argument framing")
+    values = payload[:-1].split(b"\0") if payload else []
+    if len(values) != expected_count or len(payload) > MAX_LAUNCH_BYTES:
+        fail("invalid native qBittorrent argument count")
+    try:
+        arguments = [value.decode("utf-8", errors="strict") for value in values]
+    except UnicodeError:
+        fail("invalid native qBittorrent argument encoding")
+    if any(not value or len(value.encode("utf-8")) > MAX_LAUNCH_ARGUMENT_BYTES
+           or any(ord(ch) < 32 or ord(ch) == 127 or ch == "|" for ch in value)
+           for value in arguments):
+        fail("invalid native qBittorrent argument value")
+    return arguments, descriptors[0]
+
+
+def prepare_native_launch(root: pathlib.Path, raw_arguments: list[str], *,
+                          allow_forward: bool) -> tuple[list[str], int | None]:
+    """Stage files and claim the native instance lock in one bounded transaction.
+
+    The helper independently admits the account, cgroup, root and arguments.
+    Only the lifecycle owner receives the locked open file description.
+    Closing the private endpoint cancels a pending native acquisition.
+    """
+    if (len(raw_arguments) > MAX_LAUNCH_ARGUMENTS
+            or sum(len(value.encode("utf-8", errors="surrogateescape")) + 1
+                   for value in raw_arguments) > MAX_LAUNCH_BYTES):
+        fail("qBittorrent launch request exceeds the native transaction limit")
+    parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    process = None
+    received: list[int] = []
+    retained = None
+    try:
+        process = subprocess.Popen(
+            ["__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-qbittorrent-storage",
+             "prepare-launch", str(root), "online" if allow_forward else "offline",
+             str(child.fileno()), "--", *raw_arguments],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            close_fds=True, pass_fds=(child.fileno(),),
+        )
+        child.close()
+        parent.settimeout(210)
+        size = array.array("i").itemsize
+        data, control, flags, _ = parent.recvmsg(
+            MAX_LAUNCH_BYTES + 32, socket.CMSG_SPACE(size), socket.MSG_CMSG_CLOEXEC)
+        valid_control = True
+        for level, kind, value in control:
+            if level != socket.SOL_SOCKET or kind != socket.SCM_RIGHTS:
+                valid_control = False
+                continue
+            rights = array.array("i")
+            rights.frombytes(value[:len(value) - len(value) % size])
+            received.extend(rights)
+            if len(value) != size:
+                valid_control = False
+        if not valid_control or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            fail("truncated native qBittorrent launch receipt")
+        if process.wait(timeout=2) != 0:
+            fail("native qBittorrent launch preparation failed")
+        arguments, descriptor = decode_launch_handoff(data, received, len(raw_arguments), allow_forward)
+        if descriptor is not None:
+            metadata = os.fstat(descriptor)
+            current = (root / ".qbittorrent-profile/.launcher.lock").lstat()
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
+                    or stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_nlink != 1
+                    or (metadata.st_dev, metadata.st_ino) != (current.st_dev, current.st_ino)
+                    or os.get_inheritable(descriptor)):
+                fail("unsafe native qBittorrent launch lock receipt")
+            retained = descriptor
+        return arguments, descriptor
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+        fail(f"native qBittorrent launch transaction failed: {type(exc).__name__}")
+    finally:
+        parent.close()
+        child.close()
+        for descriptor in received:
+            if descriptor != retained:
+                os.close(descriptor)
+        if process is not None and process.poll() is None:
+            try:
+                # Give the native worker a chance to observe the closed
+                # control endpoint and discard its own incomplete objects.
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    fail("native qBittorrent preparation retirement uncertain")
+
+
+def optional_ro_bind(command: list[str], source: str) -> None:
+    if os.path.exists(source):
+        command.extend(["--ro-bind", source, source])
+
+
+def add_gpu_device_binds(command: list[str], acceleration_mode: str):
+    # main() verifies the package import chain before this helper is reached.
+    from labwc_managed_app import gpu
+    selected = gpu.select(acceleration_mode)
+    if selected is not None:
+        selected.add_binds(command)
+    return selected
+
+
+def validate_no_host_audio_device_binds(command: list[str]) -> None:
+    bind_options = {
+        "--bind",
+        "--bind-try",
+        "--dev-bind",
+        "--dev-bind-try",
+        "--ro-bind",
+        "--ro-bind-try",
+    }
+    for index, argument in enumerate(command):
+        if argument not in bind_options:
+            continue
+        if index + 2 >= len(command):
+            fail("malformed qBittorrent bubblewrap bind")
+        for raw_path in command[index + 1 : index + 3]:
+            normalized_path = os.path.normpath(raw_path)
+            if normalized_path == "__INSTALLER_PATH_DIR_DEV__/snd" or normalized_path.startswith("__INSTALLER_PATH_DIR_DEV__/snd/"):
+                fail(f"qBittorrent bubblewrap forbids direct ALSA device access: {raw_path}")
+
+
+def validate_no_host_display_control_binds(command: list[str]) -> None:
+    bind_options = {
+        "--bind",
+        "--bind-try",
+        "--dev-bind",
+        "--dev-bind-try",
+        "--ro-bind",
+        "--ro-bind-try",
+    }
+    for index, argument in enumerate(command):
+        if argument not in bind_options:
+            continue
+        if index + 2 >= len(command):
+            fail("malformed qBittorrent bubblewrap bind")
+        for raw_path in command[index + 1 : index + 3]:
+            normalized_path = os.path.normpath(raw_path)
+            if (
+                normalized_path == "__INSTALLER_PATH_DIR_DEV__/dri"
+                or (
+                    normalized_path.startswith("__INSTALLER_PATH_DIR_DEV__/dri/")
+                    and re.fullmatch(
+                        r"__INSTALLER_PATH_DIR_DEV__/dri/renderD(?:0|[1-9][0-9]{0,5})",
+                        normalized_path,
+                    )
+                    is None
+                )
+                or normalized_path == "__INSTALLER_PATH_DIR_DEV__/nvidia-modeset"
+            ):
+                fail(
+                    "qBittorrent bubblewrap forbids host display-control "
+                    f"device access: {raw_path}"
+                )
+
+
+def require_socket(path: pathlib.Path, label: str) -> None:
+    try:
+        metadata = path.lstat()
+    except OSError as exc:
+        fail(f"{label} is unavailable: {path}: {exc}")
+    if not stat.S_ISSOCK(metadata.st_mode):
+        fail(f"{label} is not a socket: {path}")
+    if metadata.st_uid != os.getuid() or metadata.st_nlink != 1:
+        fail(f"{label} must belong to the invoking user and have one link: {path}")
+
+
+def build_command(
+    account: pwd.struct_passwd,
+    root: pathlib.Path,
+    profile_home: pathlib.Path,
+    acceleration_mode: str,
+    extra_args: list[str],
+    resolver_path: pathlib.Path,
+) -> list[str]:
+    bwrap = shutil.which("bwrap")
+    executable = shutil.which("qbittorrent")
+    if bwrap is None:
+        fail("bubblewrap is not installed")
+    if executable is None:
+        fail("qBittorrent is not installed")
+
+    host_runtime = validate_absolute_path(
+        "XDG_RUNTIME_DIR",
+        os.environ.get("XDG_RUNTIME_DIR", f"__INSTALLER_PATH_DIR_RUN_USER__/{os.getuid()}"),
+    )
+    wayland_display = os.environ.get("WAYLAND_DISPLAY", "wayland-0")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", wayland_display):
+        fail(f"WAYLAND_DISPLAY contains unsupported characters: {wayland_display}")
+    host_wayland = host_runtime / wayland_display
+    require_socket(host_wayland, "Wayland display")
+
+    sandbox_runtime = pathlib.Path(f"__INSTALLER_PATH_DIR_RUN_USER__/{os.getuid()}")
+    sandbox_home = pathlib.Path("__INSTALLER_PATH_DIR_HOME__/user")
+    command = [
+        bwrap,
+        "--unshare-all",
+        "--cap-drop",
+        "ALL",
+        "--new-session",
+        "--die-with-parent",
+        "--clearenv",
+        "--uid",
+        str(os.getuid()),
+        "--gid",
+        str(os.getgid()),
+        "--hostname",
+        f"qbittorrent-{os.getuid()}",
+        "--proc",
+        "__INSTALLER_PATH_DIR_PROC__",
+        "--dev",
+        "__INSTALLER_PATH_DIR_DEV__",
+        "--ro-bind",
+        "__INSTALLER_PATH_DIR_SYS__",
+        "__INSTALLER_PATH_DIR_SYS__",
+        "--dir",
+        "__INSTALLER_PATH_DIR_HOME__",
+        "--bind",
+        str(profile_home),
+        str(sandbox_home),
+        "--dir",
+        "__INSTALLER_PATH_DIR_RUN__",
+        "--dir",
+        "__INSTALLER_PATH_DIR_RUN_USER__",
+        "--dir",
+        str(sandbox_runtime),
+        "--dir",
+        "__INSTALLER_PATH_DIR_RUN__/media",
+        "--dir",
+        f"__INSTALLER_PATH_DIR_RUN__/media/{account.pw_name}",
+        "--bind",
+        str(root),
+        str(root),
+        "--dir",
+        "__INSTALLER_PATH_DIR_ETC__",
+        "--dir",
+        "__INSTALLER_PATH_DIR_VAR__",
+        "--dir",
+        "__INSTALLER_PATH_DIR_VAR_LIB__",
+        "--dir",
+        "__INSTALLER_PATH_DIR_VAR_LIB__/dbus",
+        "--tmpfs",
+        "__INSTALLER_PATH_DIR_TMP__",
+        "--chmod",
+        "01777",
+        "__INSTALLER_PATH_DIR_TMP__",
+        "--tmpfs",
+        "__INSTALLER_PATH_DIR_VAR__/tmp",
+        "--chmod",
+        "01777",
+        "__INSTALLER_PATH_DIR_VAR__/tmp",
+        "--tmpfs",
+        "__INSTALLER_PATH_DIR_DEV__/shm",
+        "--chmod",
+        "01777",
+        "__INSTALLER_PATH_DIR_DEV__/shm",
+        "--bind",
+        str(host_wayland),
+        str(sandbox_runtime / wayland_display),
+        "--chdir",
+        str(sandbox_home),
+    ]
+
+    for source in ("__INSTALLER_PATH_DIR_USR__", "/bin", "/lib"):
+        command.extend(["--ro-bind", source, source])
+    for source in ("/sbin", "/lib64", "/lib32", "__INSTALLER_PATH_DIR_OPT__"):
+        optional_ro_bind(command, source)
+    selected_gpu = add_gpu_device_binds(command, acceleration_mode)
+    for source in (
+        "__INSTALLER_PATH_DIR_ETC__/alternatives",
+        "__INSTALLER_PATH_DIR_ETC__/ca-certificates",
+        "__INSTALLER_PATH_DIR_ETC__/fonts",
+        "__INSTALLER_PATH_DIR_ETC__/group",
+        "__INSTALLER_PATH_DIR_ETC__/hosts",
+        "__INSTALLER_PATH_DIR_ETC__/ld.so.cache",
+        "__INSTALLER_PATH_DIR_ETC__/ld.so.conf",
+        "__INSTALLER_PATH_DIR_ETC__/ld.so.conf.d",
+        "__INSTALLER_PATH_DIR_ETC__/localtime",
+        "__INSTALLER_PATH_DIR_ETC__/machine-id",
+        "__INSTALLER_PATH_DIR_ETC__/mime.types",
+        "__INSTALLER_PATH_DIR_ETC__/nsswitch.conf",
+        "__INSTALLER_PATH_DIR_ETC__/passwd",
+        "__INSTALLER_PATH_DIR_ETC__/pki",
+        "__INSTALLER_PATH_DIR_ETC__/ssl",
+        "__INSTALLER_PATH_DIR_ETC__/timezone",
+        "__INSTALLER_PATH_DIR_ETC__/xdg",
+        "__INSTALLER_PATH_DIR_VAR_LIB__/dbus/machine-id",
+    ):
+        optional_ro_bind(command, source)
+    command.extend(["--ro-bind", str(resolver_path), "__INSTALLER_PATH_DIR_ETC__/resolv.conf"])
+    command.extend(["--dir", "__INSTALLER_PATH_DIR_ETC__/labwc", "--dir", "__INSTALLER_PATH_DIR_ETC__/labwc/3proxy",
+                    "--dir", "__INSTALLER_PATH_DIR_ETC__/labwc/managed-network"])
+    for proxy_policy in ("__INSTALLER_PATH_DIR_ETC__/labwc/3proxy/qbittorrent.conf",
+                         "__INSTALLER_PATH_DIR_ETC__/labwc/3proxy/session.json",
+                         "__INSTALLER_PATH_DIR_ETC__/labwc/managed-network/proxy.lua"):
+        # Host-root ownership is meaningful here, before the user namespace
+        # remaps it to the overflow UID. Reuse the bounded opened-file reader.
+        read_managed_config(pathlib.Path(proxy_policy))
+        command.extend(["--ro-bind", proxy_policy, proxy_policy])
+    # The route controller validates its allowed ports and restores exact
+    # install-rendered bytes after a saved, graceful payload restart.
+    for policy in ("__INSTALLER_PATH_DIR_ETC__/app-veth.json", str(MANAGED_POLICY_DROPIN)):
+        read_managed_config(pathlib.Path(policy))
+        command.extend(["--ro-bind", policy, policy])
+
+    environment = {
+        "PATH": "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/bin:/bin:__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__:__INSTALLER_PATH_DIR_USR__/sbin:/sbin",
+        "USER": account.pw_name,
+        "LOGNAME": account.pw_name,
+        "HOME": str(sandbox_home),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "LC_ALL": os.environ.get("LC_ALL", ""),
+        "XDG_RUNTIME_DIR": str(sandbox_runtime),
+        "XDG_CONFIG_HOME": str(sandbox_home / ".config"),
+        "XDG_CACHE_HOME": str(sandbox_home / ".cache"),
+        "XDG_DATA_HOME": str(sandbox_home / ".local/share"),
+        "XDG_STATE_HOME": str(sandbox_home / ".local/state"),
+        "WAYLAND_DISPLAY": wayland_display,
+        "XDG_SESSION_TYPE": "wayland",
+        "XDG_CURRENT_DESKTOP": "labwc:wlroots",
+        "QT_QPA_PLATFORM": "wayland",
+        "QT_QPA_PLATFORMTHEME": os.environ.get("QT_QPA_PLATFORMTHEME", "qt6ct"),
+        "QT_STYLE_OVERRIDE": "Fusion",
+        "QSG_RHI_BACKEND": "opengl",
+        "TMPDIR": "__INSTALLER_PATH_DIR_TMP__",
+    }
+    if selected_gpu is not None:
+        selected_gpu.apply_environment(environment)
+    if os.environ.get("LABWC_DEBUG_PROFILE"):
+        network_runtime()
+        from labwc_managed_app import diagnostics
+        diagnostics.apply(environment)
+        diagnostics.record_environment(environment)
+    # The native gate alone supplies the filtered bus sockets and addresses.
+    # Never bind an upstream session bus in a caller-provided sandbox recipe.
+
+    for key, value in environment.items():
+        if value:
+            command.extend(["--setenv", key, value])
+    command.append(executable)
+    command.extend(extra_args)
+    validate_no_host_audio_device_binds(command)
+    validate_no_host_display_control_binds(command)
+    return command
+
+
+def network_runtime():
+    """Reuse the installed supervisor after verifying its trusted import chain."""
+    package_root = pathlib.Path("__INSTALLER_PATH_DIR_PYTHON3_SITE_PACKAGES__")
+    package = package_root / "labwc_managed_app"
+    for directory in (*reversed(package_root.parents[:-1]), package_root, package):
+        metadata = directory.lstat()
+        if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != 0
+                or metadata.st_mode & 0o022):
+            fail(f"unsafe qBittorrent network runtime directory: {directory}")
+    for name in ("__init__.py", "integrity.py"):
+        metadata = (package / name).lstat()
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
+                or stat.S_IMODE(metadata.st_mode) != 0o644 or metadata.st_nlink != 1):
+            fail(f"unsafe qBittorrent network runtime module: {name}")
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(package_root))
+    from labwc_managed_app.integrity import validate_package
+    validate_package("native", owner=(0, 0))
+    from labwc_managed_app import network_namespace
+    return network_namespace
+
+
+def install_lifecycle_signals() -> None:
+    # Raising on termination lets the supervisor reap both children and
+    # close every setup/exit FD before our private runtime directory is removed.
+    def interrupted(signum, frame):
+        for watched in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            signal.signal(watched, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, interrupted)
+
+
+def main() -> int:
+    if os.geteuid() == 0:
+        fail("qBittorrent must never run as root")
+    arguments = sys.argv[1:]
+    if arguments[:1] != ["--managed-session"]:
+        command = torrent_desktop_command(arguments)
+        os.execv(command[0], command)
+        return 1
+    requested, acceleration_mode, raw_launch_arguments = session_request(arguments)
+    network_runtime()  # Validate the trusted package before importing the gate.
+    from labwc_managed_app.runtime import require_primary_gpg
+    network_policy = read_torrent_launch_policy(requested, acceleration_mode)
+    require_primary_gpg()
+    defaults = load_defaults(DEFAULTS_PATH)
+    account, configured_root = configured_account(defaults)
+    ports = configured_peer_ports(defaults)
+    root = configured_root
+    admit_peer_ports(ports, network_policy)
+    # Install cancellation before native preparation, not after instance
+    # admission. The first signal unwinds owned descriptors and child state.
+    install_lifecycle_signals()
+    paths = storage_paths(root)
+    launch_arguments, launch_lock = prepare_native_launch(
+        root, raw_launch_arguments, allow_forward=bool(network_policy and network_policy["network"]))
+    if launch_lock is None:
+        return 0
+    try:
+        return run_new_instance(account, root, paths, acceleration_mode, launch_arguments, ports,
+                                network_policy=network_policy)
+    finally:
+        os.close(launch_lock)
+
+
+def admit_peer_ports(ports: tuple[int, ...], network_policy: dict | None) -> None:
+    online = network_policy is not None and network_policy["network"]
+    if online:
+        if network_policy["peer_port"] is None:
+            fail("online qBittorrent requires a TCP/UDP peer_port in the managed network policy")
+        policy = network_policy["peer_port"]
+        policy_ports = ((policy["ethernet"], policy["wifi"]) if isinstance(policy, dict) else (policy,))
+        if ports != policy_ports:
+            fail("qBittorrent Ethernet/Wi-Fi ports differ between desktop defaults and managed network policy")
+
+
+def run_new_instance(
+    account: pwd.struct_passwd, root: pathlib.Path, paths: dict[str, pathlib.Path],
+    acceleration_mode: str, launch_arguments: list[str], ports: tuple[int, ...] | int,
+    *, network_policy: dict | None,
+) -> int:
+    runtime = network_runtime()
+    # Use the same admitted snapshot that governed existing-instance reuse.
+    online = network_policy is not None and network_policy["network"]
+    ports = (ports,) if type(ports) is int else ports
+    admit_peer_ports(ports, network_policy)
+    with tempfile.TemporaryDirectory(
+        prefix="labwc-qbittorrent-sandbox-", dir=f"__INSTALLER_PATH_DIR_RUN_USER__/{os.getuid()}",
+    ) as temporary, ExitStack() as resources:
+        resolver = pathlib.Path(temporary) / "resolv.conf"
+        resolver.write_text(
+            network_policy["resolver"] if online else "# Networking is disabled.\n",
+            encoding="ascii",
+        )
+        resolver.chmod(0o600)
+        command = build_command(
+            account, root, paths["profile_home"], acceleration_mode,
+            launch_arguments, resolver,
+        )
+        payload_count = 1 + len(launch_arguments)
+        controller = receiver = None
+        sent_port = None
+        if online:
+            controller, receiver = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            resources.callback(controller.close)
+            resources.callback(receiver.close)
+            controller.settimeout(2)
+        def port_changed(lease):
+            nonlocal sent_port
+            if lease.peer_port not in ports:
+                fail("qBittorrent peer port differs from managed network policy")
+            if lease.peer_port != sent_port:
+                message = str(lease.peer_port).encode("ascii")
+                if controller.send(message) != len(message):
+                    fail("qBittorrent peer-port controller did not receive a complete update")
+                sent_port = lease.peer_port
+        def configured(lease):
+            if lease.peer_port not in ports:
+                fail("qBittorrent peer port differs from managed network policy")
+            copy_managed_config(paths["profile_home"])
+            port_changed(lease)
+        if not online:
+            copy_managed_config(paths["profile_home"])
+        return runtime.run_torrent_sandbox(
+            command[:-payload_count],
+            ["__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-proxy-session", "qbittorrent", *([] if online else ["--offline"]),
+             *([f"--peer-port-fd={receiver.fileno()}"] if online else []),
+             *command[-payload_count:]], (receiver.fileno(),) if online else (),
+            mode=acceleration_mode,
+            on_network_ready=configured if online else None,
+            on_network_change=port_changed if online else None, network=online,
+        )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

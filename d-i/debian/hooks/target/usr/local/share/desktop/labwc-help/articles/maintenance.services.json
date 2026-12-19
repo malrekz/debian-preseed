@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "blocks": [
+    {
+      "type": "paragraph",
+      "text": "The target uses its Debian suite’s native service manager. System units manage machine services; systemctl --user addresses your session manager. The Labwc session target owns desktop service lifetime. Applications launched through managed wrappers get explicit service/cgroup ownership."
+    },
+    {
+      "type": "code",
+      "text": "systemctl --user --failed --no-pager\nsystemctl --failed --no-pager"
+    },
+    {
+      "type": "paragraph",
+      "text": "For example, the managed Help launcher creates a transient unit named labwc-native-help-<launch-id>.service with the desktop session as its lifetime owner. A secondary launch may hand a request to the primary GTK process, then its own unit is collected. The primary remains in its original cgroup until Help closes or the Labwc session stops. Do not equate the number of submitted units with the number of Help windows."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Inspecting a known service"
+    },
+    {
+      "type": "paragraph",
+      "text": "Use the appropriate status view for the named unit. Loaded, enabled and active mean different things: enabled concerns activation links, loaded concerns the definition, and active concerns current state. A missing unit should be reported as unavailable, not silently enabled."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Recovery"
+    },
+    {
+      "type": "paragraph",
+      "text": "Use the owning management action when you intend a restart. Save work first: stopping a service can stop its children or dependent applications. Do not kill arbitrary numeric PIDs or create competing unmanaged daemon copies."
+    }
+  ]
+}

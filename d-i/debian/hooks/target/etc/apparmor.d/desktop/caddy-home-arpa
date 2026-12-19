@@ -1,0 +1,61 @@
+#include <tunables/global>
+
+# Named, enforced service domain. Caddy never receives a transition to a
+# privileged installer helper, a shell, or access to the shared engine.
+profile caddy-home-arpa flags=(attach_disconnected, mediate_deleted) {
+  # Debian OpenSSL 3/4 reads public provider configuration fragments.
+  # This is configuration only; no private key or TLS network authority.
+  __INSTALLER_PATH_DIR_ETC__/ssl/openssl.cnf.d/ r,
+  __INSTALLER_PATH_DIR_ETC__/ssl/openssl.cnf.d/*.cnf r,
+  #include <abstractions/base>
+  #include <abstractions/python>
+  # Read-only Debian Python site discovery; no additional module execution.
+  __INSTALLER_PATH_DIR_PYTHON3_SYSTEM_PACKAGES__/installer-managed.pth r,
+  __INSTALLER_PATH_DIR_PYTHON3_LOCAL__/ r,
+  __INSTALLER_PATH_DIR_PYTHON3_SITE_PACKAGES__/ r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIB__/python3.[0-9]*/ r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIB__/python3.[0-9]*/dist-packages/ r,
+  __INSTALLER_PATH_DIR_ETC__/python3.[0-9]*/sitecustomize.py r,
+  #include <abstractions/nameservice-strict>
+  capability net_bind_service,
+  network inet stream,
+  network inet6 stream,
+  network unix stream,
+  network unix dgram,
+  network netlink raw,
+  network netlink dgram,
+  __INSTALLER_PATH_DIR_USR_BIN__/caddy mrix,
+  __INSTALLER_PATH_DIR_USR_BIN__/python3 rix,
+  __INSTALLER_PATH_DIR_USR_BIN__/python3.[0-9]* rix,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/home-arpa-proxy r,
+  __INSTALLER_PATH_DIR_ETC__/home-arpa-proxy/ r,
+  __INSTALLER_PATH_DIR_ETC__/home-arpa-proxy/{routes.json,ca.crt} r,
+  __INSTALLER_PATH_DIR_ETC__/home-arpa-proxy/search-ca-*.crt r,
+  __INSTALLER_PATH_DIR_ETC__/{passwd,group,localtime,os-release,machine-id} r,
+  # Go runtime resource detection and system CA trust, read-only.
+  __INSTALLER_PATH_DIR_ETC__/ssl/certs/ r,
+  __INSTALLER_PATH_DIR_ETC__/ssl/certs/ca-certificates.crt r,
+  # Go enumerates resolved Debian and administrator-installed public roots.
+  __INSTALLER_PATH_DIR_USR_SHARE__/ca-certificates/{,**/} r,
+  __INSTALLER_PATH_DIR_USR_SHARE__/ca-certificates/**.crt r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/ca-certificates/{,**/} r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/ca-certificates/**.crt r,
+  # Go's memory-limit discovery may consult the parent slice as well.
+  @{sys}/fs/cgroup/system.slice/memory.max r,
+  @{sys}/fs/cgroup/system.slice/caddy-home-arpa.service/{cpu.max,memory.max} r,
+  __INSTALLER_PATH_DIR_USR_LIB__/os-release r,
+  owner __INSTALLER_PATH_DIR_RUN__/caddy-home-arpa/ rw,
+  owner __INSTALLER_PATH_DIR_RUN__/caddy-home-arpa/** rwk,
+  owner __INSTALLER_PATH_DIR_VAR_LIB__/caddy-home-arpa/ rw,
+  owner __INSTALLER_PATH_DIR_VAR_LIB__/caddy-home-arpa/** rwk,
+  owner @{PROC}/@{pid}/{stat,status,mountinfo,maps,limits,cgroup} r,
+  owner @{PROC}/@{pid}/fd/{,[0-9]*} r,
+  @{PROC}/sys/kernel/random/boot_id r,
+  @{PROC}/sys/net/core/{somaxconn,rmem_max,wmem_max} r,
+  @{sys}/devices/system/cpu/{online,present,possible} r,
+  __INSTALLER_PATH_DIR_RUN__/podman-home-arpa/ r,
+  __INSTALLER_PATH_DIR_RUN__/podman-home-arpa/ui.sock rw,
+  __INSTALLER_PATH_DIR_RUN__/systemd/notify w,
+  signal (send, receive) peer=caddy-home-arpa,
+  signal (receive) set=(term,kill,int,hup) peer=unconfined,
+}

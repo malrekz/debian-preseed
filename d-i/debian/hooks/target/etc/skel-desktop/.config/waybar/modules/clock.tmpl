@@ -1,0 +1,24 @@
+{
+  "clock": {
+    "interval": 30,
+    "cursor": true,
+    "format": "{:%a %H:%M}",
+    "tooltip": false,
+    "on-click-right-release": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-exec --direct __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-popup-control open",
+    "menu": "on-click",
+    "menu-file": "~/.config/waybar/gtk/calendar-menu.xml",
+    "menu-actions": {
+      "calendar_open": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-run -- __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app com.ianswope.Calix.desktop --",
+      "calendar_agenda": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-run -- __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app com.github.dahenson.agenda.desktop --",
+      "calendar_new_event": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-run -- __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-actions event-create",
+      "calendar_edit_event": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-run -- __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-actions event-manage",
+      "calendar_tasks": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-run -- __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-actions tasks-pending",
+      "calendar_all_tasks": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-run -- __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-actions tasks-all",
+      "calendar_new_task": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-run -- __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-actions task-create",
+      "calendar_edit_task": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-run -- __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-actions task-edit",
+      "calendar_show_task": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-run -- __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-actions task-details",
+      "calendar_done_task": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-run -- __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-actions task-complete",
+      "calendar_delete_task": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-run -- __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-actions task-delete"
+    }
+  }
+}

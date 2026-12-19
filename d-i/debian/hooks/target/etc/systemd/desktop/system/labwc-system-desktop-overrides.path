@@ -1,0 +1,25 @@
+[Unit]
+Description=Watch system inputs for Labwc desktop override reconciliation
+
+[Path]
+# Linux inotify on a directory with PathChanged= (IN_CLOSE_WRITE, IN_CREATE,
+# IN_DELETE, IN_MOVED_FROM, IN_MOVED_TO, IN_ATTRIB) monitors every immediate
+# file inside that directory—including in-place writes, atomic replacements,
+# additions, and removals of shipped and administrator-added overlays
+# (applications.d/<desktop-id>.lua) without a fragile static file list.
+PathChanged=__INSTALLER_PATH_DIR_USR_SHARE__/applications
+PathChanged=__INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/labwc-app/desktop-sources
+# Direct file watches only for single inputs inside shared parent directories.
+PathChanged=__INSTALLER_PATH_DIR_ETC__/labwc/desktop.conf
+PathChanged=__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps
+PathChanged=__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps/applications.d
+PathChanged=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-wrap-desktop-files
+PathChanged=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-session-discover
+Unit=labwc-system-desktop-overrides.service
+# Bursts during package unpack or multi-file edits are coalesced by systemd
+# while the oneshot service is active and by the publisher's APT/cache guards;
+# never drop the path unit into permanent trigger-limit failure.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target

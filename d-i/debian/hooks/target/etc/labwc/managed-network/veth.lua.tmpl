@@ -1,0 +1,220 @@
+-- Authoritative runtime namespace, interface, routing and performance configuration; editable after installation.
+-- Installer substitutes existing environment-derived values once. Runtime always reads this file, not identity.env.
+-- Offload, queues, steering, aggregation, NAPI and qdisc apply to both endpoints of broker-owned veth pairs only.
+-- Booleans are strict applicable requests; prefer_enabled requests performance features where supported.
+-- Partial GSO is explicitly disabled. Unsupported preferred features do not relax packet policy or resource enforcement.
+-- All tuning values are explicit; apply only to verified supported owned resources. No default/inherit sentinel.
+-- Namespace tuning is restricted to exclusively owned private namespaces and verified namespaced controls, never the host.
+-- BIG TCP is derived from four GSO/GRO size fields. direct_fast uses host sockets (no owned veth); direct_routed is private A-E-H forwarding.
+-- TUN/TAP-specific settings, physical interfaces, global sysctls and scheduler changes are outside this authority.
+-- DNS belongs in dns.lua; resource ceilings in limits.lua; driver-specific behavior in backends.lua.
+
+return {
+    schema = 2,
+    host = {
+        ipv4_cidr = "__INSTALLER_APP_VETH_IPV4_CIDR__",
+        max_leases = __INSTALLER_APP_VETH_MAX_LEASES__,
+        interface_prefix = "__INSTALLER_APP_VETH_HOST_INTERFACE_PREFIX__",
+        interface_suffix = "__INSTALLER_APP_VETH_HOST_INTERFACE_SUFFIX__",
+        peer_suffix = "__INSTALLER_APP_VETH_PEER_INTERFACE_SUFFIX__",
+    },
+    application = {
+        interface = "__INSTALLER_APP_VETH_NAMESPACE_INTERFACE__",
+    },
+    transit = {
+        ipv4_cidr = "172.31.240.0/20",
+        ipv4_prefix_length = 30,
+        ipv6_allocation = "persistent_ula",
+        ipv6_prefix_length = 64,
+        interface_prefix = "mn",
+        ipv6_host_prefix_length = 48,
+    },
+    mtu = {
+        maximum = 1500,
+        adapt_to_uplink = true,
+    },
+    offload = {
+        tso_ipv4 = true,
+        tso_ipv6 = true,
+        tso_ecn = true,
+        tso_accecn = "prefer_enabled",
+        tso_mangle_id = "prefer_enabled",
+        uso = true,
+        gso = true,
+        gso_partial = false,
+        gso_fraglist = "prefer_enabled",
+        gro = true,
+        gro_list = "prefer_enabled",
+        udp_gro_forwarding = "prefer_enabled",
+        scatter_gather = true,
+        scatter_gather_fraglist = "prefer_enabled",
+        tx_checksum = true,
+        rx_checksum = true,
+    },
+    queues = {
+        rx = 2,
+        tx = 2,
+        tx_queue_length = 0,
+    },
+    steering = {
+        rps = {
+            cpus = "auto",
+        },
+        rfs = {
+            entries_per_rx_queue = 0,
+        },
+        xps = {
+            cpus = "auto",
+            rx_queues = "none",
+        },
+    },
+    aggregation = {
+        gso_max_size_bytes = 65536,
+        gso_ipv4_max_size_bytes = 65536,
+        gso_max_segments = 65535,
+        gro_max_size_bytes = 65536,
+        gro_ipv4_max_size_bytes = 65536,
+    },
+    napi = {
+        threaded = "disabled",
+        gro_flush_timeout_ns = 0,
+        defer_hard_irqs = 0,
+        irq_suspend_timeout_ns = 0,
+    },
+    qdisc = {
+        driver = "noqueue",
+        fq = {
+            limit_packets = 1024,
+            flow_limit_packets = 64,
+            buckets = 256,
+            quantum_bytes = 3000,
+            initial_quantum_bytes = 15000,
+            max_rate_bytes_per_second = 4294967295,
+            pacing = true,
+            ce_threshold_us = false,
+        },
+        fq_codel = {
+            limit_packets = 1024,
+            flows = 256,
+            target_us = 5000,
+            interval_us = 100000,
+            quantum_bytes = 1514,
+            memory_limit_bytes = 4194304,
+            ecn = true,
+            ce_threshold_us = false,
+        },
+    },
+    namespace_tuning = {
+        demux = {
+            ip = true,
+            tcp = true,
+            udp = true,
+        },
+        tcp = {
+            congestion_control = "bbr",
+            ecn = 3,
+            sack = true,
+            dsack = true,
+            timestamps = 1,
+            window_scaling = true,
+            mtu_probing = 1,
+            fast_open = "client",
+            moderate_receive_buffer = true,
+            autocorking = true,
+            slow_start_after_idle = true,
+            notsent_lowat_bytes = 65536,
+            receive_buffer = {
+                minimum_bytes = 4096,
+                initial_bytes = 131072,
+                maximum_bytes = 6291456,
+            },
+            send_buffer = {
+                minimum_bytes = 4096,
+                initial_bytes = 16384,
+                maximum_bytes = 4194304,
+            },
+            keepalive_time_seconds = 7200,
+            keepalive_interval_seconds = 75,
+            keepalive_probes = 9,
+        },
+        udp = {
+            receive_buffer_minimum_bytes = 4096,
+        },
+    },
+    container = {
+        interface = "tap0",
+    },
+    namespaces = {
+        proxied = {
+            topology = "application-egress-host",
+            sharing = "identity_generation",
+            owner = "broker",
+        },
+        direct = {
+            topology = "application-host",
+            sharing = "lease",
+            owner = "broker",
+        },
+        direct_fast = {
+            topology = "host",
+            sharing = "lease",
+            owner = "broker",
+        },
+        direct_routed = {
+            topology = "application-egress-host",
+            sharing = "lease",
+            owner = "broker",
+        },
+        container = {
+            topology = "application-host",
+            sharing = "lease",
+            owner = "container",
+        },
+        tor = {
+            topology = "application-egress-host",
+            sharing = "identity_generation",
+            owner = "tor",
+        },
+        isolated = {
+            topology = "isolated",
+            sharing = "lease",
+            owner = "broker",
+        },
+    },
+    routing = {
+        marks = {
+            mask = 16711680,
+            intercept = 65536,
+            egress = 131072,
+            packet = 196608,
+            direct = 262144,
+        },
+        tables = {
+            intercept = 17001,
+            packet = 17002,
+            egress = 17003,
+            direct = 17004,
+        },
+        priorities = {
+            intercept = 17001,
+            packet = 17002,
+            egress = 17003,
+            direct = 17004,
+        },
+        listeners = {
+            first_port = 20000,
+            last_port = 24999,
+        },
+        uplink = {
+            selection = "route",
+            ipv4_nat = "masquerade",
+            ipv6_nat = "disabled",
+            ipv6_delegation = {
+                enabled = false,
+            },
+        },
+    },
+    tunnel = {
+        interface_prefix = "mt",
+    },
+}

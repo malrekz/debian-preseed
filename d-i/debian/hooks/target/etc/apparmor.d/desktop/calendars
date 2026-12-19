@@ -1,0 +1,472 @@
+# Managed native calendar applications; no Xwayland eligibility.
+abi "__INSTALLER_PATH_DIR_USR_SHARE__/apparmor-features/features",
+#include <tunables/global>
+
+profile agenda __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/com.github.dahenson.agenda flags=(attach_disconnected, mediate_deleted) {
+  #include <abstractions/desktop-runtime>
+  include if exists <abstractions/user-tmp>
+  __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/com.github.dahenson.agenda mrix,
+  # The packaged Agenda startup invokes this loader; retain Agenda confinement.
+  __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 rix,
+  __INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/agenda/{,**} r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/icons/{,**} r,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_USR_SHARE__/** r,
+  owner @{HOME}/.local/ r,
+  owner @{HOME}/.local/share/agenda/{,**} rwkl,
+  owner @{HOME}/.cache/{,fontconfig/,fontconfig/**,mesa_shader_cache/,mesa_shader_cache/**,mesa_shader_cache_db/,mesa_shader_cache_db/**} rwkl,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{bus,wayland-[0-9]*} rw,
+  owner __INSTALLER_PATH_DIR_DEV__/shm/** rwkl,
+  unix,
+  dbus (bind) bus=session name=com.github.dahenson.agenda,
+  dbus (send, receive) bus=session peer=(name=com.github.dahenson.agenda),
+  signal (receive) peer={unconfined,labwc-app},
+  # GTK-NoCSD reads the application command line during toolkit startup.
+  owner @{PROC}/@{pid}/cmdline r,
+  owner @{PROC}/[0-9]*/cgroup r,
+  @{sys}/fs/cgroup/**/cpu.max r,
+  owner @{HOME}/.cache/glycin/{,**} rwkl,
+  __INSTALLER_PATH_DIR_USR__/bin/bwrap rCx -> agenda-glycin-bwrap,
+  unix (send, receive) type=stream addr=none peer=(label=agenda//agenda-glycin-bwrap, addr=none),
+  signal (send) set=(kill term) peer=agenda//agenda-glycin-bwrap,
+  profile agenda-glycin-bwrap flags=(attach_disconnected, mediate_deleted) {
+    #include <abstractions/base>
+    #include <abstractions/bwrap-common>
+    include if exists <abstractions/fonts>
+    signal (receive) set=(kill term) peer=agenda,
+    unix (send, receive) type=stream addr=none peer=(label=agenda, addr=none),
+    __INSTALLER_PATH_DIR_USR__/bin/true rix,
+    __INSTALLER_PATH_DIR_USR_LIBEXEC__/glycin-loaders/2+/{glycin-image-rs,glycin-svg} rix,
+    __INSTALLER_PATH_DIR_USR__/lib/** mr,
+    __INSTALLER_PATH_DIR_USR_SHARE__/glycin-loaders/2+/conf.d/{,**} r,
+    __INSTALLER_PATH_DIR_USR_SHARE_MIME__/mime.cache r,
+    __INSTALLER_PATH_DIR_USR__/{,local/}share/icons/{,**} r,
+    owner __INSTALLER_PATH_DIR_TMP__/gdk-pixbuf-glycin-tmp.* rwk,
+    owner @{HOME}/.cache/fontconfig/{,**} r,
+    owner @{HOME}/.cache/glycin/{,**} rwkl,
+  }
+  deny network inet,
+  deny network inet6,
+  include if exists <local/agenda>
+}
+
+profile calix __INSTALLER_PATH_DIR_OPT__/calix/calix flags=(attach_disconnected, mediate_deleted) {
+  #include <abstractions/desktop-runtime>
+  include if exists <abstractions/user-tmp>
+  __INSTALLER_PATH_DIR_OPT__/calix/{calix,release.json} mr,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_USR_SHARE__/** r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/icons/{,**} r,
+  owner @{HOME}/.config/calix/{,**} rwkl,
+  owner @{HOME}/.local/share/calix/{,**} rwkl,
+  owner @{HOME}/.cache/{,calix/,calix/**,fontconfig/,fontconfig/**,mesa_shader_cache/,mesa_shader_cache/**,mesa_shader_cache_db/,mesa_shader_cache_db/**} rwkl,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{bus,wayland-[0-9]*} rw,
+  owner __INSTALLER_PATH_DIR_DEV__/shm/** rwkl,
+  unix,
+  network inet stream,
+  network inet6 stream,
+  # The Rust HTTP resolver needs UDP DNS before opening its HTTPS stream.
+  network inet dgram,
+  network inet6 dgram,
+  # Native GTK system-bus discovery requires the broker handshake.
+  # Permit driver registration, name lookup and subscription lifecycle.
+  # No general service calls, name ownership or monitoring are authorized.
+  __INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,
+  dbus (send) bus=system path=/org/freedesktop/DBus
+    interface=org.freedesktop.DBus member=Hello
+    peer=(name=org.freedesktop.DBus),
+  dbus (send) bus=system path=/org/freedesktop/DBus
+    interface=org.freedesktop.DBus member={AddMatch,RemoveMatch,GetNameOwner}
+    peer=(name=org.freedesktop.DBus),
+  dbus (receive) bus=system path=/org/freedesktop/DBus
+    interface=org.freedesktop.DBus member={NameAcquired,NameLost,NameOwnerChanged}
+    peer=(name=org.freedesktop.DBus),
+  dbus (bind) bus=session name=com.ianswope.Calix,
+  dbus (send, receive) bus=session peer=(name=com.ianswope.Calix),
+  dbus (send, receive) bus=session interface=org.freedesktop.Secret.*,
+  # Calendar/GTK initialization reads same-owner process metadata.
+  owner @{PROC}/@{pid}/{cmdline,stat} r,
+  signal (receive) peer={unconfined,labwc-app},
+  include if exists <local/calix>
+}
+
+profile calix-fruux-bootstrap __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/calix-fruux-bootstrap flags=(attach_disconnected) {
+  # Debian OpenSSL 3/4 reads public provider configuration fragments.
+  # This is configuration only; no private key or TLS network authority.
+  __INSTALLER_PATH_DIR_ETC__/ssl/openssl.cnf.d/ r,
+  __INSTALLER_PATH_DIR_ETC__/ssl/openssl.cnf.d/*.cnf r,
+  #include <abstractions/wrapper-python>
+  include if exists <abstractions/dbus-session>
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/calix-fruux-bootstrap r,
+  __INSTALLER_PATH_DIR_PYTHON3_SITE_PACKAGES__/labwc_fruux_secret.py r,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_USR_SHARE__/{glib-2.0,gir-1.0,locale}/{,**} r,
+  __INSTALLER_PATH_DIR_USR_SHARE__/zoneinfo/{,**} r,
+  __INSTALLER_PATH_DIR_ETC__/passwd r,
+  __INSTALLER_PATH_DIR_HOME__/ r,
+  owner @{HOME}/ r,
+  owner @{HOME}/.config/ r,
+  owner @{HOME}/.config/calix/{,**} rwkl,
+  owner @{HOME}/.local/ rw,
+  owner @{HOME}/.local/share/ rw,
+  owner @{HOME}/.local/share/calix/{,**} rwkl,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,bus} rw,
+  unix,
+  # Verify the managed provider via the user's manager and bus daemon.
+  dbus (send) bus=session path=/org/freedesktop/systemd1/unit/labwc_2dkwallet_2dportal_2eservice
+    interface=org.freedesktop.DBus.Properties member=Get
+    peer=(name=org.freedesktop.systemd1),
+  dbus (send) bus=session path=/org/freedesktop/DBus
+    interface=org.freedesktop.DBus member={GetNameOwner,GetConnectionUnixProcessID}
+    peer=(name=org.freedesktop.DBus),
+  dbus (send, receive) bus=session path=/org/freedesktop/secrets{,/**}
+    interface={org.freedesktop.DBus.Properties,org.freedesktop.DBus.Introspectable}
+    peer=(label=ksecretd),
+  dbus (send, receive) bus=session interface=org.freedesktop.Secret.*,
+  signal (receive) peer=unconfined,
+  deny network inet,
+  deny network inet6,
+}
+
+profile fruux-cleanup __INSTALLER_PATH_DIR_FIRSTBOOT__/bin/fruux-cleanup flags=(attach_disconnected) {
+  #include <abstractions/wrapper-python>
+  #include <abstractions/nameservice-strict>
+  __INSTALLER_PATH_DIR_FIRSTBOOT__/bin/fruux-cleanup r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/calix-fruux-bootstrap rPx -> calix-fruux-bootstrap,
+  capability setuid,
+  capability setgid,
+  signal (receive) peer={unconfined,secondboot-cleanup},
+}
+
+profile labwc-calendar-popup-control __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-popup-control flags=(attach_disconnected) {
+  # Native controller. It can operate only the fixed popup unit.
+  #include <abstractions/base>
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-popup-control mr,
+  __INSTALLER_PATH_DIR_USR__/bin/systemctl rix,
+  signal (receive) set=(term kill) peer=waybar,
+  signal (send) set=(chld) peer=waybar,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_USR_SHARE__/{locale,dbus-1}/{,**} r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,bus,systemd/private,labwc-calendar-popup.env,labwc-calendar-popup.env.new} rwk,
+  unix,
+  signal (send, receive) peer=labwc-calendar-popup-control,
+  signal (receive) peer=unconfined,
+  deny network inet,
+  deny network inet6,
+}
+
+# Native GTK4 Layer Shell popup. It has read-only calendar access and no
+# provider, wallet, journal or arbitrary network authority.
+profile labwc-calendar-popup __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-popup flags=(attach_disconnected, mediate_deleted) {
+  # GTK-NoCSD inspects its own command line during toolkit startup.
+  owner @{PROC}/@{pid}/cmdline r,
+  #include <abstractions/desktop-runtime>
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-popup mr,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_USR_SHARE__/** r,
+  owner @{HOME}/.config/labwc-calendar-popup/{,style.css} r,
+  owner @{HOME}/.cache/{,fontconfig/,fontconfig/**,mesa_shader_cache/,mesa_shader_cache/**,mesa_shader_cache_db/,mesa_shader_cache_db/**} rwkl,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,bus,wayland-[-A-Za-z0-9_]*,labwc-calendar-popup.env} r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-calendar-native.sock rw,
+  unix (connect, send, receive) type=stream peer=(label=labwc-calendar-native-coordinator),
+  __INSTALLER_PATH_DIR_ETC__/{localtime,timezone} r,
+  / r,
+  __INSTALLER_PATH_DIR_RUN__/ r,
+  __INSTALLER_PATH_DIR_RUN_USER__/ r,
+  owner __INSTALLER_PATH_DIR_DEV__/shm/** rwkl,
+  unix,
+  signal (receive) set=(term int kill) peer=unconfined,
+  deny network inet,
+  deny network inet6,
+  deny @{HOME}/.local/state/{,**} rwkl,
+  deny @{HOME}/.config/calix/{,**} rwkl,
+  include if exists <local/labwc-calendar-popup>
+}
+
+profile labwc-calendar-native-coordinator __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-coordinator flags=(attach_disconnected) {
+  #include <abstractions/base>
+  # No capability acquisition in the coordinator or its private leaves.
+  deny capability,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-coordinator mr,
+  / r,
+  __INSTALLER_PATH_DIR_USR__/ r,
+  __INSTALLER_PATH_DIR_USR_LOCAL__/ r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/ r,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_USR_SHARE__/{zoneinfo,locale,glib-2.0}/{,**} r,
+  __INSTALLER_PATH_DIR_ETC__/{,passwd,nsswitch.conf,localtime,timezone} r,
+  __INSTALLER_PATH_DIR_ETC__/labwc/{,calendar-native/} r,
+  __INSTALLER_PATH_DIR_ETC__/labwc/calendar-native/[0-9]*.json r,
+  owner @{PROC}/@{pid}/attr/current r,
+  __INSTALLER_PATH_DIR_HOME__/ r,
+  owner @{HOME}/{,.local/,.local/state/} r,
+  owner @{HOME}/.local/state/labwc-calendar-native/{,.calendar-owner.lock,journal-identity.json,effect-journal.json,.managed-*} rwkl,
+  __INSTALLER_PATH_DIR_RUN__/ r,
+  __INSTALLER_PATH_DIR_RUN_USER__/ r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,bus,wayland-[0-9]*,labwc-session-closing} r,
+  # The user manager owns the mode-0600 listening socket; the coordinator
+  # admits the inherited descriptor. Pathname sockets use file mediation.
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-calendar-native.sock rw,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-network rPx -> labwc-calendar-native-network,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-calix rPx -> labwc-calendar-native-calix,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-phone rPx -> labwc-calendar-native-phone,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-notifier rPx -> labwc-calendar-native-notifier,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-sound rPx -> labwc-calendar-native-sound,
+  unix (create, getattr, getopt, setopt, shutdown) type=stream,
+  unix (send, receive) type=stream peer=(label=labwc-calendar-native-ui),
+  unix (send, receive) type=stream peer=(label=labwc-calendar-popup),
+  # Use a separate exact peer label for every inherited worker socket.
+  # Unquoted brace alternation inside peer=(...) is parsed as condition
+  # separators by AppArmor, not as a label pattern.
+  unix (send, receive) type=stream addr=none peer=(label=labwc-calendar-native-network, addr=none),
+  unix (send, receive) type=stream addr=none peer=(label=labwc-calendar-native-calix, addr=none),
+  unix (send, receive) type=stream addr=none peer=(label=labwc-calendar-native-phone, addr=none),
+  unix (send, receive) type=stream addr=none peer=(label=labwc-calendar-native-notifier, addr=none),
+  unix (send, receive) type=stream addr=none peer=(label=labwc-calendar-native-sound, addr=none),
+  signal (send) set=(term kill) peer=labwc-calendar-native-network,
+  signal (receive) set=(chld) peer=labwc-calendar-native-network,
+  signal (send) set=(term kill) peer=labwc-calendar-native-calix,
+  signal (receive) set=(chld) peer=labwc-calendar-native-calix,
+  signal (send) set=(term kill) peer=labwc-calendar-native-phone,
+  signal (receive) set=(chld) peer=labwc-calendar-native-phone,
+  signal (send) set=(term kill) peer=labwc-calendar-native-notifier,
+  signal (receive) set=(chld) peer=labwc-calendar-native-notifier,
+  signal (send) set=(term kill) peer=labwc-calendar-native-sound,
+  signal (receive) set=(chld) peer=labwc-calendar-native-sound,
+  signal (receive) set=(term kill int hup) peer=unconfined,
+  deny network inet,
+  deny network inet6,
+  deny __INSTALLER_PATH_DIR_ETC__/labwc/plans.conf r,
+  deny @{HOME}/.config/calix/{,**} rwkl,
+}
+
+# SQLite local Calix owner. No network, session bus, wallet, remote account
+# configuration, native reminder journal, or executable child authority.
+profile labwc-calendar-native-calix __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-calix flags=(attach_disconnected) {
+  #include <abstractions/base>
+  deny capability,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-calix mr,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_USR_SHARE__/{glib-2.0,locale,zoneinfo}/{,**} r,
+  __INSTALLER_PATH_DIR_ETC__/{,passwd,nsswitch.conf,localtime,timezone} r,
+  / r,
+  __INSTALLER_PATH_DIR_HOME__/ r,
+  owner @{HOME}/{,.local/,.local/share/,.local/state/} r,
+  owner @{HOME}/.local/share/calix/ r,
+  owner @{HOME}/.local/share/calix/calix.sqlite3{,-wal,-shm,-journal} rwk,
+  __INSTALLER_PATH_DIR_RUN__/ r,
+  __INSTALLER_PATH_DIR_RUN_USER__/ r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,labwc-session-closing} r,
+  unix (create, getattr, getopt, setopt, shutdown) type=stream,
+  unix (send, receive) type=stream addr=none peer=(label=labwc-calendar-native-coordinator, addr=none),
+  signal (receive) set=(kill term) peer=labwc-calendar-native-coordinator,
+  signal (send) set=(chld) peer=labwc-calendar-native-coordinator,
+  signal (receive) set=(kill term) peer=unconfined,
+  deny network inet,
+  deny network inet6,
+  deny @{HOME}/.config/calix/{,**} rwkl,
+  deny @{HOME}/.local/state/labwc-calendar-native/{,**} rwkl,
+  deny __INSTALLER_PATH_DIR_ETC__/labwc/plans.conf r,
+}
+
+profile labwc-calendar-native-network __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-network flags=(attach_disconnected) {
+  #include <abstractions/base>
+  # No capability acquisition in the coordinator or its private leaves.
+  deny capability,
+  #include <abstractions/nameservice-strict>
+  include if exists <abstractions/openssl>
+  include if exists <abstractions/ssl_certs>
+  include <abstractions/dbus-session-strict>
+  # Public Debian OpenSSL provider configuration, not private TLS keys.
+  __INSTALLER_PATH_DIR_ETC__/ssl/openssl.cnf.d/ r,
+  __INSTALLER_PATH_DIR_ETC__/ssl/openssl.cnf.d/*.cnf r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-network mr,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_USR_SHARE__/{glib-2.0,gir-1.0,locale,zoneinfo}/{,**} r,
+  __INSTALLER_PATH_DIR_ETC__/{passwd,localtime,timezone} r,
+  / r,
+  __INSTALLER_PATH_DIR_HOME__/ r,
+  owner @{HOME}/{,.config/,.config/calix/,.config/calix/fruux-account.json} r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,bus,labwc-session-closing} rw,
+  unix (create, getattr, getopt, setopt, shutdown) type=stream,
+  unix (send, receive) type=stream addr=none peer=(label=labwc-calendar-native-coordinator, addr=none),
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
+  network netlink raw,
+  dbus (send, receive) bus=session path=/org/freedesktop/systemd1/unit/labwc_2dkwallet_2dportal_2eservice
+    interface=org.freedesktop.DBus.Properties member=Get peer=(name=org.freedesktop.systemd1),
+  dbus (send, receive) bus=session path=/org/freedesktop/DBus
+    interface=org.freedesktop.DBus member={GetNameOwner,GetConnectionUnixUser,GetConnectionUnixProcessID}
+    peer=(name=org.freedesktop.DBus),
+  dbus (send, receive) bus=session path=/org/freedesktop/secrets{,/**}
+    interface={org.freedesktop.DBus.Properties,org.freedesktop.DBus.Introspectable,org.freedesktop.Secret.*}
+    peer=(label=ksecretd),
+  signal (receive) set=(kill term) peer=labwc-calendar-native-coordinator,
+  signal (send) set=(chld) peer=labwc-calendar-native-coordinator,
+  signal (receive) set=(kill term) peer=unconfined,
+  deny __INSTALLER_PATH_DIR_ETC__/labwc/plans.conf r,
+  deny @{HOME}/.local/state/labwc-calendar-native/{,**} rwkl,
+}
+
+profile labwc-calendar-native-phone __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-phone flags=(attach_disconnected) {
+  #include <abstractions/base>
+  # No capability acquisition in the coordinator or its private leaves.
+  deny capability,
+  #include <abstractions/nameservice-strict>
+  include if exists <abstractions/openssl>
+  include if exists <abstractions/ssl_certs>
+  # Public Debian OpenSSL provider configuration, not private TLS keys.
+  __INSTALLER_PATH_DIR_ETC__/ssl/openssl.cnf.d/ r,
+  __INSTALLER_PATH_DIR_ETC__/ssl/openssl.cnf.d/*.cnf r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-phone mr,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_USR_SHARE__/{locale,zoneinfo}/{,**} r,
+  / r,
+  __INSTALLER_PATH_DIR_HOME__/ r,
+  owner @{HOME}/ r,
+  __INSTALLER_PATH_DIR_ETC__/{,passwd,localtime,timezone,labwc/,labwc/plans.conf} r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,labwc-session-closing} r,
+  unix (create, getattr, getopt, setopt, shutdown) type=stream,
+  unix (send, receive) type=stream addr=none peer=(label=labwc-calendar-native-coordinator, addr=none),
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
+  network netlink raw,
+  signal (receive) set=(kill term) peer=labwc-calendar-native-coordinator,
+  signal (send) set=(chld) peer=labwc-calendar-native-coordinator,
+  signal (receive) set=(kill term) peer=unconfined,
+  deny @{HOME}/.config/calix/{,**} rwkl,
+  deny @{HOME}/.local/state/labwc-calendar-native/{,**} rwkl,
+}
+
+profile labwc-calendar-native-notifier __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-notifier flags=(attach_disconnected) {
+  #include <abstractions/base>
+  # No capability acquisition in the coordinator or its private leaves.
+  deny capability,
+  include <abstractions/dbus-session-strict>
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-notifier mr,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_USR_SHARE__/{glib-2.0,locale}/{,**} r,
+  __INSTALLER_PATH_DIR_ETC__/passwd r,
+  __INSTALLER_PATH_DIR_HOME__/ r,
+  owner @{HOME}/ r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,bus,labwc-session-closing} rw,
+  unix (create, getattr, getopt, setopt, shutdown) type=stream,
+  unix (send, receive) type=stream addr=none peer=(label=labwc-calendar-native-coordinator, addr=none),
+  dbus (send, receive) bus=session path=/org/freedesktop/DBus
+    interface=org.freedesktop.DBus member={GetNameOwner,GetConnectionUnixUser,AddMatch,RemoveMatch,NameOwnerChanged}
+    peer=(name=org.freedesktop.DBus),
+  dbus (send, receive) bus=session path=/org/freedesktop/Notifications
+    interface=org.freedesktop.Notifications member=Notify peer=(name=org.freedesktop.Notifications),
+  dbus (send, receive) bus=session path=/fr/emersion/Mako
+    interface=fr.emersion.Mako member=ListModes peer=(name=org.freedesktop.Notifications),
+  dbus (receive) bus=session path=/fr/emersion/Mako
+    interface=org.freedesktop.DBus.Properties member=PropertiesChanged
+    peer=(name=org.freedesktop.Notifications),
+  signal (receive) set=(kill term) peer=labwc-calendar-native-coordinator,
+  signal (send) set=(chld) peer=labwc-calendar-native-coordinator,
+  signal (receive) set=(kill term) peer=unconfined,
+  deny network inet,
+  deny network inet6,
+  deny __INSTALLER_PATH_DIR_ETC__/labwc/plans.conf r,
+  deny @{HOME}/.config/calix/{,**} rwkl,
+  deny @{HOME}/.local/state/labwc-calendar-native/{,**} rwkl,
+}
+
+profile labwc-calendar-native-sound __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-sound flags=(attach_disconnected) {
+  #include <abstractions/base>
+  # No capability acquisition in the coordinator or its private leaves.
+  deny capability,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-sound mr,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_USR__/bin/paplay rix,
+  __INSTALLER_PATH_DIR_USR_SHARE__/sounds/freedesktop/stereo/alarm-clock-elapsed.oga r,
+  __INSTALLER_PATH_DIR_ETC__/{passwd,localtime} r,
+  / r,
+  __INSTALLER_PATH_DIR_HOME__/ r,
+  owner @{HOME}/ r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,labwc-session-closing,pulse/,pulse/native} rw,
+  unix (create, getattr, getopt, setopt, shutdown) type=stream,
+  unix (send, receive) type=stream addr=none peer=(label=labwc-calendar-native-coordinator, addr=none),
+  signal (receive) set=(kill term) peer=labwc-calendar-native-coordinator,
+  signal (send) set=(chld) peer=labwc-calendar-native-coordinator,
+  signal (receive) set=(kill term) peer=unconfined,
+  deny network inet,
+  deny network inet6,
+  deny __INSTALLER_PATH_DIR_ETC__/labwc/plans.conf r,
+  deny @{HOME}/.config/calix/{,**} rwkl,
+  deny @{HOME}/.local/state/labwc-calendar-native/{,**} rwkl,
+}
+
+profile labwc-calendar-native-ui __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-ui flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/desktop-runtime>
+  #include <abstractions/base>
+  include <abstractions/dbus-session-strict>
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-native-ui mr,
+  __INSTALLER_PATH_DIR_USR_LOCAL__/share/applications/{org.labwc.CalendarActions,org.labwc.LocalReminders}.desktop r,
+  # GTK-NoCSD reads the same-owner command line during toolkit startup.
+  owner @{PROC}/@{pid}/cmdline r,
+  __INSTALLER_PATH_DIR_USR__/bin/bwrap rPx -> session-glycin-bwrap,
+  unix (send, receive) type=stream addr=none peer=(label=session-glycin-bwrap, addr=none),
+  signal (send) set=(term kill) peer=session-glycin-bwrap,
+  signal (receive) set=(chld) peer=session-glycin-bwrap,
+  owner @{HOME}/.cache/glycin/{,**} rwkl,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_USR_SHARE__/** r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/ r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-extension-worker rPx -> labwc-calendar-native-extension,
+  __INSTALLER_PATH_DIR_ETC__/{passwd,localtime,timezone} r,
+  / r,
+  __INSTALLER_PATH_DIR_HOME__/ r,
+  owner @{HOME}/{,.config/,.config/labwc-calendar/,.config/labwc-calendar/presentation.lua} r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,bus,wayland-[0-9]*,labwc-session-closing,labwc-calendar-native.sock} rw,
+  unix (connect, send, receive) type=stream peer=(label=labwc-calendar-native-coordinator),
+  dbus (bind) bus=session name=org.labwc.CalendarActions,
+  dbus (bind) bus=session name=org.labwc.LocalReminders,
+  # Registration calls target the bus driver, not the application names.
+  dbus (send) bus=session path=/org/freedesktop/DBus
+    interface=org.freedesktop.DBus member={RequestName,ReleaseName,ListActivatableNames}
+    peer=(name=org.freedesktop.DBus),
+  # GTK4 discovers portal capabilities and observes desktop settings. This
+  # is not permission to open files, launch URIs or request realtime access.
+  dbus (send) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.DBus.Properties member=Get
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (send) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.portal.Settings member={Read,ReadAll}
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (receive) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.portal.Settings member=SettingChanged
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (send, receive) bus=session peer=(name=org.labwc.CalendarActions),
+  dbus (send, receive) bus=session peer=(name=org.labwc.LocalReminders),
+  # The second GApplication instance is identified by its unique bus name;
+  # it does not own the primary application name. Allow the same confined
+  # executable to forward typed launch arguments to the existing window.
+  dbus (receive) bus=session path=/org/labwc/{CalendarActions,LocalReminders}
+    interface=org.gtk.Application member=CommandLine
+    peer=(label=labwc-calendar-native-ui),
+  signal (send) set=(term kill) peer=labwc-calendar-native-extension,
+  signal (receive) set=(chld) peer=labwc-calendar-native-extension,
+  signal (receive) set=(term kill) peer={unconfined,labwc-app},
+  deny network inet,
+  deny network inet6,
+  deny __INSTALLER_PATH_DIR_ETC__/labwc/plans.conf r,
+  deny @{HOME}/.config/calix/{,**} rwkl,
+  deny @{HOME}/.local/state/labwc-calendar-native/{,**} rwkl,
+}
+
+profile labwc-calendar-native-extension __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-extension-worker flags=(attach_disconnected) {
+  #include <abstractions/base>
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-extension-worker mr,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  signal (receive) set=(term kill) peer=labwc-calendar-native-ui,
+  signal (send) set=(chld) peer=labwc-calendar-native-ui,
+  deny network,
+  deny __INSTALLER_PATH_DIR_ETC__/labwc/plans.conf r,
+  deny @{HOME}/.config/{,**} rwkl,
+  deny @{HOME}/.local/state/{,**} rwkl,
+}

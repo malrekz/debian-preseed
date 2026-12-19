@@ -1,0 +1,3 @@
+interface:
+  display_name: "Labwc"
+  short_description: "Manage Labwc topology, workspaces and DPMS"

@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "blocks": [
+    {
+      "type": "paragraph",
+      "text": "Crystal Dock provides the desktop dock and running-application indicators. Launch applications through their managed desktop entries. Dock presentation depends on the selected host layout and theme."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Configuration"
+    },
+    {
+      "type": "paragraph",
+      "text": "Managed appearance lives under ~/.config/crystal-dock/labwc/appearance.conf. Use Desktop Appearance for supported sizing and style controls. Restart Dock in the desktop settings menu uses the owning user service."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Multiple monitors"
+    },
+    {
+      "type": "paragraph",
+      "text": "The initial configuration supplies one native panel and enables Crystal Dock's first-run multi-screen setup. When the dock first sees multiple screens it can clone its panel using its own screen indexes. Use the dock's native Clone Panel and Screen controls to adjust placement or add another panel. The existing session service owns all panels in one process; the output watcher reconciles display changes. Appearance changes preserve the dock's own saved layout."
+    },
+    {
+      "type": "code",
+      "text": "systemctl --user status crystal-dock.service --no-pager"
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "If the dock disappears"
+    },
+    {
+      "type": "paragraph",
+      "text": "Save work, inspect the service status and recent user logs, then use the existing Restart Dock action once if appropriate. Avoid starting a second dock process manually; process ownership belongs to the session service."
+    }
+  ]
+}

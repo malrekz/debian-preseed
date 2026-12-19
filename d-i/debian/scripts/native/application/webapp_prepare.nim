@@ -1,0 +1,191 @@
+## WPE Web Apps session reentry preparation (Forky desktop only).
+## Runs inside the XDG Application Naming transient user service under
+## labwc-app (enforce), validates one verified user snapshot + root ceilings,
+## short-circuits duplicate persistent launches with authenticated focus, and
+## transitions into labwc-app//webapp-supervisor for MN2 brokered supervision.
+when not defined(webappEnabled):
+  {.error: "webapp_prepare requires -d:webappEnabled".}
+
+import std/[json, os, posix, strutils, tables]
+import native_descriptors, native_process, native_sandbox_process, native_session_account, native_trusted_paths
+import native_app_capabilities, native_app_preferences
+import native_webapp_identity, native_webapp_preferences, native_webapp_registry
+import native_webapp_control_ipc
+
+const
+  ownerAnchor = "__INSTALLER_PATH_DIR_USR__"
+  managedPolicyRoot = "__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps"
+  aaExec = "__INSTALLER_PATH_DIR_USR__/bin/aa-exec"
+  supervisorBin = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-sandbox-supervisor"
+  desktopConf = "__INSTALLER_PATH_DIR_ETC__/labwc/desktop.conf"
+
+proc reject(msg = "webapp preparation rejected") {.noreturn.} =
+  raise newException(ValueError, msg)
+
+proc settingBool(s: Settings; k: WebSetting; def = false): bool =
+  if s.hasKey(k) and s[k].kind == boolValue: s[k].enabled else: def
+
+proc settingStr(s: Settings; k: WebSetting; def = ""): string =
+  if s.hasKey(k) and s[k].kind in {choiceValue, textValue}: s[k].text else: def
+
+proc resolveGpuChoice(managedPrefs: ApplicationPreferences; requestedGpu: string;
+                      effective: Settings): string =
+  ## Intersect CLI/action GPU request with user settings and managed-apps ceiling.
+  if not managedPrefs.accelerationAllowed() or
+      settingStr(effective, acceleration, "auto") == "disabled" or
+      settingStr(effective, renderer, "auto") == "software":
+    if requestedGpu in ["intel", "nvidia"] and settingStr(effective, gpuFallback, "software") == "reject":
+      reject("hardware acceleration disabled by policy")
+    return "launch"
+  if requestedGpu in ["intel", "nvidia", "launch"]:
+    return requestedGpu
+  let userGpu = settingStr(effective, gpu, "auto")
+  if userGpu in ["intel", "nvidia"]: return userGpu
+  # Default to intel if available in desktop.conf, else launch (software fallback handled by supervisor)
+  let conf = readTrustedFile(ownerAnchor, desktopConf, 65536)
+  if "LABWC_INTEL_ACCELERATION_AVAILABLE='true'" in conf or
+      "LABWC_INTEL_ACCELERATION_AVAILABLE=true" in conf:
+    return "intel"
+  if "LABWC_NVIDIA_ACCELERATION_AVAILABLE='true'" in conf or
+      "LABWC_NVIDIA_ACCELERATION_AVAILABLE=true" in conf:
+    return "nvidia"
+  "launch"
+
+proc validActivationToken(raw: string): bool =
+  if raw.len notin 1..4096: return false
+  for ch in raw:
+    if ord(ch) < 32 or ord(ch) == 127: return false
+  true
+
+proc focusExistingPersistent(account: DesktopAccount; appId: string): bool =
+  ## Fast-path focus when an authenticated live persistent instance already owns this app.
+  let live = queryLiveInstances(account.runtime, account.uid, appId)
+  let actToken = getEnv("XDG_ACTIVATION_TOKEN")
+  let extra = if validActivationToken(actToken): %*{"activation_token": actToken} else: nil
+  for inst in live:
+    if inst.profileMode == "persistent" and inst.state in ["starting", "running"]:
+      let reply = sendInstanceCommand(inst.socketPath, account.uid, "focus",
+        extra = extra, timeoutMs = 1500)
+      if reply.ok or reply.error == "focus-unsupported": return true
+  false
+
+proc runWebAppPreparation*(args: seq[string]) {.noreturn.} =
+  ## Expected args (from dispatch.nim transient unit):
+  ## --webapp-reentry --id=<id> --instance=<32hex> --gpu=<auto|launch|intel|nvidia>
+  ##   --profile=<default|ephemeral> --revision=<64hex> [--maintenance=<op>] --
+  if args.len < 7 or args[0] != "--webapp-reentry": reject()
+  if launcherConfinementLabel() != "labwc-app (enforce)\n": reject()
+  var appId, instance, gpuReq, profileOverride, managedRev, maintenanceOp: string
+  var idx = 1
+  while idx < args.len and args[idx] != "--":
+    let arg = args[idx]
+    if arg.startsWith("--id="): appId = arg[5..^1]
+    elif arg.startsWith("--instance="): instance = arg[11..^1]
+    elif arg.startsWith("--gpu="): gpuReq = arg[6..^1]
+    elif arg.startsWith("--profile="): profileOverride = arg[10..^1]
+    elif arg.startsWith("--revision="): managedRev = arg[11..^1]
+    elif arg.startsWith("--maintenance="): maintenanceOp = arg[14..^1]
+    else: reject()
+    inc idx
+  if idx != args.len - 1 or args[idx] != "--": reject()
+  if not validId(appId) or not validWebAppInstance(instance) or
+      gpuReq notin ["auto", "launch", "intel", "nvidia"] or
+      profileOverride notin ["default", "ephemeral"] or
+      not validPolicyRevision(managedRev) or
+      maintenanceOp notin ["", "clear-cache", "clear-cookies", "clear-site-data", "reset-permissions"]:
+    reject()
+
+  let account = discoverDesktopAccount()
+  assertSessionOpen(account)
+  requireWebAppSession(appId, instance)
+
+  # Re-verify root managed-apps webapp family policy revision
+  let managedPrefs = applicationPreferences(ownerAnchor, managedPolicyRoot, "webapp")
+  if managedPrefs.policyRevision != managedRev:
+    reject("webapp managed policy revision changed")
+
+  # Read single verified user snapshot (reads only defaults + target <id>.lua, O(1))
+  let reg = openRegistrySnapshot(account)
+  defer: closeRegistry(reg)
+  let snap = registrySnapshot(reg, appId)
+  if not snap.root.available or snap.root.revision.len != 64:
+    reject("root web-apps policy unavailable")
+  let eff = resolveSettings(snap.root.defaults, snap.personal, snap.record.settings, snap.root.policy)
+  if snap.record.url.insecure and not settingBool(eff.effective, allowHttp, false):
+    reject("http URL disallowed by policy")
+
+  let effectiveProfileMode =
+    if maintenanceOp.len > 0: "persistent"
+    elif profileOverride == "ephemeral": "ephemeral"
+    elif snap.record.profile == ephemeral: "ephemeral"
+    else: "persistent"
+
+  # Duplicate persistent launch fast-path: focus live instance without wasting a broker lease
+  if maintenanceOp.len == 0 and effectiveProfileMode == "persistent":
+    if focusExistingPersistent(account, appId):
+      quit(0)
+
+  # Validate network selection against root webapp.lua ceiling
+  let online =
+    if maintenanceOp.len > 0: false
+    else: settingBool(eff.effective, networkOnline, true) and managedPrefs.network.enabled != gateFalse
+  var requestedProfile = settingStr(eff.effective, networkProfile, "")
+  if online:
+    let allowed =
+      if managedPrefs.network.allowedProfiles.len > 0: managedPrefs.network.allowedProfiles
+      elif managedPrefs.network.profile.len > 0: @[managedPrefs.network.profile]
+      else: @[]
+    if requestedProfile.len == 0:
+      requestedProfile = managedPrefs.network.profile
+    if requestedProfile.len == 0 or requestedProfile notin allowed:
+      reject("requested network profile not authorized by root webapp policy")
+  else:
+    requestedProfile = ""
+
+  let gpuMode =
+    if maintenanceOp.len > 0: "launch"
+    else: resolveGpuChoice(managedPrefs, gpuReq, eff.effective)
+
+  let display = getEnv("WAYLAND_DISPLAY")
+  if maintenanceOp.len == 0:
+    if display.len == 0 or display == "bus" or not validRuntimeName(display):
+      reject("active WAYLAND_DISPLAY required")
+    discard runtimeSocket(account, display)
+  discard runtimeSocket(account, "bus")
+
+  let systemOwner = systemOwnerUid(ownerAnchor)
+  if not trustedExecutable(aaExec, systemOwner) or not trustedExecutable(supervisorBin, systemOwner):
+    reject("trusted supervisor binaries unavailable")
+
+  # Canonical named-supervisor-v7 discriminated webapp packet:
+  # [0]="named-supervisor-v7" [1]="webapp" [2]=gpuMode [3]=effectiveProfileMode
+  # [4]=managedRev [5]=appId [6]=instance [7]=snap.userRevision [8]=snap.root.revision
+  # [9]=(online:"1"/"0") [10]=requestedProfile [11]=display [12]=maintenanceOp
+  let packet = @[
+    "named-supervisor-v7", "webapp", gpuMode, effectiveProfileMode,
+    managedRev, appId, instance, snap.userRevision, snap.root.revision,
+    (if online: "1" else: "0"), requestedProfile, display, maintenanceOp
+  ]
+  let planFd = createSealedArguments(packet)
+  if planFd < 3: reject("cannot seal webapp supervisor plan")
+  # Clear CLOEXEC on planFd so the supervisor inherits it cleanly
+  let flags = fcntl(planFd, F_GETFD)
+  if flags < 0 or fcntl(planFd, F_SETFD, flags and not FD_CLOEXEC) != 0:
+    discard posix.close(planFd)
+    reject()
+
+  let cleanEnv = @[
+    "PATH=__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/bin:/bin",
+    "HOME=" & account.home,
+    "USER=" & account.name,
+    "LOGNAME=" & account.name,
+    "XDG_RUNTIME_DIR=" & account.runtime,
+    "DBUS_SESSION_BUS_ADDRESS=unix:path=" & account.runtime & "/bus",
+    "WAYLAND_DISPLAY=" & display,
+    "LANG=C.UTF-8",
+    "LC_ALL=C.UTF-8",
+    "TZ=UTC",
+  ]
+  unblockShutdown()
+  execExplicit(@[aaExec, "--profile=labwc-app//webapp-supervisor", "--",
+    supervisorBin, "--broker-launch", $planFd], cleanEnv)

@@ -1,0 +1,9 @@
+// Source-only candidate; not installed. Explicit, non-cached per-action
+// authentication for an active local administrator only.
+polkit.addRule(function(action, subject) {
+    if (action.id !== "org.labwc.btop.signal-process")
+        return polkit.Result.NOT_HANDLED;
+    if (!subject.local || !subject.active || !subject.isInGroup("sudo"))
+        return polkit.Result.NO;
+    return polkit.Result.AUTH_ADMIN;
+});

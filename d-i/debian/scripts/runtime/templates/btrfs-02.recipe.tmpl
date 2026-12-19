@@ -1,0 +1,11 @@
+    @@DEV_PART_ROOT_MB@@ @@ROOT_PRIORITY@@ @@ROOT_MAX_MB@@ btrfs
+        method{ crypto } format{ }
+        crypto_type{ luks }
+        cipher{ aes }
+        keysize{ 512 }
+        ivalgorithm{ xts-plain64 }
+        keytype{ passphrase }
+        keyhash{ sha256 }
+        use_filesystem{ } filesystem{ btrfs }
+        mountpoint{ / }
+    .

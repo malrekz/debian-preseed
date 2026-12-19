@@ -1,0 +1,3 @@
+interface:
+  display_name: "Web Apps Manager"
+  short_description: "Manage GTK4 layer-shell web-app overlay and toggle"

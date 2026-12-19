@@ -1,0 +1,5 @@
+# Managed by unattended-installer; included only in the package FUSE helper.
+# The setuid helper checks mountpoint access and switches/drops identity.
+# Preserve the package's existing mount, path, and execution boundaries.
+  capability dac_override,
+  capability setuid,

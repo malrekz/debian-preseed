@@ -1,0 +1,3 @@
+interface:
+  display_name: "Preseed Tools"
+  short_description: "Find owners and perform scoped source checks"

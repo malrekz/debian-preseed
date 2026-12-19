@@ -1,0 +1,3 @@
+interface:
+  display_name: "GTK4"
+  short_description: "Implement GTK4 windows and asynchronous UI"

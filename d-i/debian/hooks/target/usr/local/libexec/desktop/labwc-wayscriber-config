@@ -1,0 +1,111 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/luajit -E
+-- Fixed, unprivileged Wayscriber editor entrypoint. Resolve the real
+-- account, never the caller's HOME, and retain the managed terminal owner.
+package.path, package.cpath = "", ""
+local ffi = require("ffi")
+local bit = require("bit")
+jit.off()
+ffi.cdef[[
+typedef struct {
+  char *pw_name, *pw_passwd;
+  unsigned int pw_uid, pw_gid;
+  char *pw_gecos, *pw_dir, *pw_shell;
+} wayscriber_passwd;
+typedef struct { int64_t sec; uint32_t nsec; int32_t reserved; } wayscriber_time;
+typedef struct {
+  uint32_t mask, blksize; uint64_t attributes;
+  uint32_t nlink, uid, gid; uint16_t mode, spare0;
+  uint64_t ino, size, blocks, attributes_mask;
+  wayscriber_time atime, btime, ctime, mtime;
+  uint32_t rdev_major, rdev_minor, dev_major, dev_minor;
+  uint64_t spare[14];
+} wayscriber_statx;
+int getpwuid_r(unsigned int uid, wayscriber_passwd *pwd, char *buffer,
+               unsigned long size, wayscriber_passwd **result);
+unsigned int getuid(void);
+unsigned int geteuid(void);
+int statx(int dirfd, const char *path, int flags, unsigned int mask, wayscriber_statx *buf);
+int close_range(unsigned int first, unsigned int last, int flags);
+int execve(const char *path, const char *const argv[], const char *const envp[]);
+]]
+local C, band = ffi.C, bit.band
+local terminal = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-terminal"
+
+local function fail(message, status)
+  io.stderr:write("fatal: ", message, "\n")
+  os.exit(status or 1)
+end
+
+local uid = C.getuid()
+if #arg ~= 0 or uid == 0 or C.geteuid() ~= uid then
+  fail("usage: labwc-wayscriber-config", 64)
+end
+if os.getenv("LABWC_SESSION_OWNER") ~= "desktop" then
+  fail("Wayscriber config requires the managed desktop session")
+end
+if ffi.arch ~= "x64" or ffi.sizeof("wayscriber_statx") ~= 256 then
+  fail("unsupported Wayscriber config architecture")
+end
+if C.close_range(3, 0xffffffff, 0) ~= 0 then
+  fail("unable to close inherited descriptors")
+end
+
+-- Bound NSS storage and require the account returned for the requested UID.
+-- Linux statx has the same stable layout on both supported architectures.
+local record = ffi.new("wayscriber_passwd[1]")
+local found = ffi.new("wayscriber_passwd *[1]")
+local storage = ffi.new("char[65536]")
+if C.getpwuid_r(uid, record, storage, ffi.sizeof(storage), found) ~= 0
+    or found[0] == nil or record[0].pw_uid ~= uid or record[0].pw_dir == nil then
+  fail("Wayscriber account is unavailable")
+end
+local home = ffi.string(record[0].pw_dir)
+if #home < 2 or #home > 4096 or home:sub(1,1) ~= "/" then
+  fail("Wayscriber account home is invalid")
+end
+local directory = home .. "/.config/wayscriber"
+local config = directory .. "/config.toml"
+local info = ffi.new("wayscriber_statx[1]")
+local AT_FDCWD, AT_SYMLINK_NOFOLLOW = -100, 0x100
+-- STATX_TYPE, MODE, NLINK and UID only; no unnecessary timestamp collection.
+local required = 0x0f
+local function metadata(path)
+  if C.statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, required, info) ~= 0 then
+    return false, ffi.errno()
+  end
+  return band(info[0].mask, required) == required, 0
+end
+local function owned(kind)
+  return band(info[0].mode, 0xf000) == kind and info[0].uid == uid
+      and band(info[0].mode, 0x12) == 0 -- neither group nor other writable
+end
+if not metadata(directory) or not owned(0x4000) then
+  fail("unsafe Wayscriber config path")
+end
+local present, err = metadata(config)
+if present then
+  if not owned(0x8000) or info[0].nlink ~= 1 then
+    fail("unsafe Wayscriber config file")
+  end
+elseif err ~= 2 then
+  fail("Wayscriber config is unavailable")
+end
+-- Only absence is accepted for an editor-created file. A dangling symlink,
+-- nonregular inode, incomplete metadata or inaccessible file is rejected.
+
+local allowed = {"DBUS_SESSION_BUS_ADDRESS", "LANG", "LC_ALL", "LC_CTYPE",
+  "LABWC_SESSION_OWNER", "TERM", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP",
+  "XDG_RUNTIME_DIR", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE"}
+local environment = {"HOME=" .. home,
+  "PATH=__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/bin:/bin"}
+for _, name in ipairs(allowed) do
+  local value = os.getenv(name)
+  if value ~= nil then environment[#environment + 1] = name .. "=" .. value end
+end
+local args = {terminal, "--micro", config}
+local argv = ffi.new("const char *[?]", #args + 1)
+local envp = ffi.new("const char *[?]", #environment + 1)
+for i = 1, #args do argv[i - 1] = args[i] end
+for i = 1, #environment do envp[i - 1] = environment[i] end
+C.execve(terminal, argv, envp)
+fail("unable to open Wayscriber config")

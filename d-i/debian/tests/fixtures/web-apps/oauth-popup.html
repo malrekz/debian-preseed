@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>OAuth Popup Fixture</title>
+</head>
+<body>
+  <h1 id="oauth-heading">OAuth Restricted Popup</h1>
+  <p id="cookie-status"></p>
+  <button id="finish" type="button">Complete Auth &amp; Close</button>
+  <script>
+    document.cookie = 'oauth_fixture=1; SameSite=Lax';
+    document.getElementById('cookie-status').textContent = document.cookie || 'no-cookie';
+    document.getElementById('finish').addEventListener('click', () => {
+      if (window.opener) window.opener.postMessage('oauth-complete', window.location.origin);
+      window.close();
+    });
+  </script>
+</body>
+</html>

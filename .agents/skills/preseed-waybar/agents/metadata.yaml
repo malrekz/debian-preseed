@@ -1,0 +1,3 @@
+interface:
+  display_name: "Waybar"
+  short_description: "Manage Waybar modules, menus and status events"

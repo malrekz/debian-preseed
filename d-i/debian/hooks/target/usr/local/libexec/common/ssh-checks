@@ -1,0 +1,40 @@
+#!/bin/sh
+managed_ssh_context() {
+  LC_ALL=C
+  export LC_ALL
+  uid=$(__INSTALLER_PATH_DIR_USR__/bin/id -u)
+  case "$uid" in ''|0|*[!0-9]*) return 1 ;; esac
+  account_home=$(__INSTALLER_PATH_DIR_USR__/bin/getent passwd "$uid" | __INSTALLER_PATH_DIR_USR__/bin/cut -d: -f6)
+  [ "${HOME:-}" = "$account_home" ] || return 1
+  case "$HOME" in __INSTALLER_PATH_DIR_HOME__/*) ;; *) return 1 ;; esac
+  for directory in "$HOME" "$HOME/.local" "$HOME/.local/share" "$HOME/.local/share/ssh" "$HOME/.local/share/ssh/private" "$HOME/.ssh" "$HOME/.gnupg"; do
+    [ -d "$directory" ] && [ ! -L "$directory" ] || return 1
+    meta=$(__INSTALLER_PATH_DIR_USR__/bin/find -P "$directory" -maxdepth 0 -printf '%U:%m') || return 1
+    case "$meta" in "$uid:700"|"$uid:750"|"$uid:755") ;; *) return 1 ;; esac
+    mode=${meta#*:}
+    case "$directory" in
+      "$HOME/.local/share/ssh"|"$HOME/.local/share/ssh/private"|"$HOME/.ssh"|"$HOME/.gnupg")
+        [ "$mode" = 700 ] || return 1 ;;
+    esac
+  done
+  GNUPGHOME="$HOME/.gnupg"
+  export GNUPGHOME
+  private="$HOME/.local/share/ssh/private/id_git_ed25519"
+  public="$HOME/.ssh/id_git_ed25519.pub"
+  blob="$HOME/.local/share/ssh/git-key-passphrase.gpg"
+  for file in "$private" "$blob" "$public"; do
+    [ -f "$file" ] && [ ! -L "$file" ] || return 1
+    meta=$(__INSTALLER_PATH_DIR_USR__/bin/find -P "$file" -maxdepth 0 -printf '%U:%n:%m')
+    case "$meta" in "$uid:1:600") ;; "$uid:1:644") [ "$file" = "$public" ] || return 1 ;; *) return 1 ;; esac
+  done
+}
+managed_ssh_socket() {
+  [ "${XDG_RUNTIME_DIR:-}" = "__INSTALLER_PATH_DIR_RUN_USER__/$uid" ] || return 1
+  [ -d "$XDG_RUNTIME_DIR" ] && [ ! -L "$XDG_RUNTIME_DIR" ] || return 1
+  [ "$(__INSTALLER_PATH_DIR_USR__/bin/find -P "$XDG_RUNTIME_DIR" -maxdepth 0 -printf '%U:%m')" = "$uid:700" ] || return 1
+  SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/openssh_agent"
+  export SSH_AUTH_SOCK
+  unset SSH_AGENT_PID
+  [ -S "$SSH_AUTH_SOCK" ] && [ ! -L "$SSH_AUTH_SOCK" ] || return 1
+  [ "$(__INSTALLER_PATH_DIR_USR__/bin/find -P "$SSH_AUTH_SOCK" -maxdepth 0 -printf '%U:%m')" = "$uid:600" ]
+}

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Crystal-Dock"
+  short_description: "Manage dock launchers and panel lifecycle"

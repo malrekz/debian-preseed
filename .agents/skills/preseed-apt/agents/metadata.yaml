@@ -1,0 +1,3 @@
+interface:
+  display_name: "Preseed APT"
+  short_description: "Manage APT policy and package closures"
