@@ -61,6 +61,10 @@ class Nvidia580VendorSourceTests(unittest.TestCase):
             else:
                 self.assertNotIn("mesa-vulkan-drivers", desktop_mesa)
             self.assertIn("Package: libmesa-stable:any\nPin: version *\nPin-Priority: -1", desktop_mesa)
+            self.assertIn("Package: libdrm-common libdrm2 libdrm-intel1 mesa-utils", desktop_mesa)
+            self.assertNotIn("libdrm-radeon1 mesa-utils", desktop_mesa)
+            self.assertNotIn("libdrm-nouveau2 libdrm-radeon1", desktop_mesa)
+            self.assertNotIn("libdrm-amdgpu1 libdrm-intel1", desktop_mesa)
             self.assertIn("mesa-va-drivers:any mesa-vdpau-drivers:any mesa-drm-shim:any", desktop_mesa)
             for family in ("desktop", "server"):
                 pika_pref = payload_read_text(

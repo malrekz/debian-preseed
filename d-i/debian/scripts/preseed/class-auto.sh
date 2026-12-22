@@ -371,17 +371,46 @@ uevent_has_reserved_partname() {
   return 1
 }
 
+blkid_has_reserved_label() {
+  command -v blkid >/dev/null 2>&1 || return 1
+  blkid_dev=/dev/${1##*/}
+  [ -b "$blkid_dev" ] || return 1
+  blkid_raw=$(blkid "$blkid_dev" 2>/dev/null || true)
+  [ -n "$blkid_raw" ] || return 1
+  blkid_labels=$(printf '%s\n' "$blkid_raw" | LC_ALL=C awk '
+    {
+      line=$0
+      sub(/^[^:]*:[ \t]*/, "", line)
+      while (match(line, /(LABEL|PARTLABEL)="[^"]*"/)) {
+        token=substr(line, RSTART, RLENGTH)
+        eq=index(token, "=")
+        print substr(token, eq+2, length(token)-eq-2)
+        line=substr(line, RSTART+RLENGTH)
+      }
+    }
+  ' 2>/dev/null || true)
+  while IFS= read -r blkid_label; do
+    [ -n "$blkid_label" ] || continue
+    if is_reserved_partname "$blkid_label"; then
+      return 0
+    fi
+  done <<EOF
+$blkid_labels
+EOF
+  return 1
+}
+
 disk_is_external_or_reserved() {
   base=$(readlink -f "$1" 2>/dev/null || printf '%s' "$1")
   if sysfs_is_external_bus "$base"; then
     return 0
   fi
-  if uevent_has_reserved_partname "$base/uevent"; then
+  if uevent_has_reserved_partname "$base/uevent" || blkid_has_reserved_label "$base"; then
     return 0
   fi
   for child in "$base/"*; do
     [ -f "$child/partition" ] || continue
-    if uevent_has_reserved_partname "$child/uevent"; then
+    if uevent_has_reserved_partname "$child/uevent" || blkid_has_reserved_label "$child"; then
       return 0
     fi
   done
@@ -413,7 +442,25 @@ disk_nvme_controller() {
     [ -n "$pci_name" ] || continue
     case "$class" in
       0x010802*)
-        sysfs_is_external_bus "$(pci_devices_root)/$pci_name" && continue
+        pci_ctrl_path="$(pci_devices_root)/$pci_name"
+        sysfs_is_external_bus "$pci_ctrl_path" && continue
+        # If namespaces are already enumerated under this NVMe controller and
+        # every namespace belongs to reserved DEBIAN_CACHE/DEBIAN_SECRETS media,
+        # do not treat the controller as an internal installation target.
+        ctrl_has_ns=false
+        ctrl_has_internal_ns=false
+        for ns_path in "$pci_ctrl_path"/nvme/nvme*/nvme*n*; do
+          [ -d "$ns_path" ] || continue
+          is_nvme_base "${ns_path##*/}" || continue
+          ctrl_has_ns=true
+          if ! disk_is_external_or_reserved "$ns_path"; then
+            ctrl_has_internal_ns=true
+            break
+          fi
+        done
+        if [ "$ctrl_has_ns" = true ] && [ "$ctrl_has_internal_ns" = false ]; then
+          continue
+        fi
         return 0
         ;;
     esac

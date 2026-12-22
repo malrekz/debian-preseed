@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from isolation import require_test_isolation
 require_test_isolation()
 
-SOURCE = Path(__file__).resolve().parents[1] / "prepare-external-drive.py"
+SOURCE = Path(__file__).resolve().parents[2] / "scripts" / "prepare-external-drive.py"
 spec = importlib.util.spec_from_file_location("prepare_external_drive", SOURCE)
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
@@ -71,7 +71,9 @@ class ExternalDriveLayoutTests(unittest.TestCase):
         self.assertNotIn("shared-de", profiles)
         with self.assertRaises(module.PreparationError):
             module.selected_profiles(("../unsafe",))
-        self.assertEqual(module.CACHE_POLICY["space_management"]["min_free_gib"], 10)
+        self.assertEqual(module.CACHE_POLICY["space_management"]["min_free_gib"], 2)
+        self.assertEqual(module.CACHE_POLICY["space_management"]["max_usage_percent"], 92)
+        self.assertEqual(module.CACHE_POLICY_V2["space_management"]["min_free_gib"], 10)
         self.assertEqual(module.CACHE_POLICY_V1["policy_version"], 1)
         self.assertTrue({"offline/apt-retained", "offline/target-package-receipts",
                          "offline/bootstrap-package-receipts", "offline/qualification"}

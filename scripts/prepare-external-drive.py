@@ -37,7 +37,7 @@ import tempfile
 import textwrap
 import uuid
 
-VERSION = "10.3.2"
+VERSION = "10.4.0"
 
 LABEL = "DEBIAN_CACHE"
 SECRETS_LABEL = "DEBIAN_SECRETS"
@@ -101,12 +101,20 @@ CACHE_POLICY_V1 = {
 }
 
 # Advisory only; shared.env remains the authoritative installer policy.
-# Recognize existing prepared media without forcing a reformat.
-CACHE_POLICY = {
+# Recognize existing prepared media (v1/v2/v3) without forcing a reformat.
+CACHE_POLICY_V2 = {
     **CACHE_POLICY_V1,
     "policy_version": 2,
     "space_management": {"max_usage_percent": 85, "min_free_gib": 10},
 }
+
+CACHE_POLICY = {
+    **CACHE_POLICY_V1,
+    "policy_version": 3,
+    "space_management": {"max_usage_percent": 92, "min_free_gib": 2},
+}
+
+VALID_CACHE_POLICIES = (CACHE_POLICY_V1, CACHE_POLICY_V2, CACHE_POLICY)
 
 MIB = 1024 ** 2
 GIB = 1024 ** 3
@@ -184,12 +192,14 @@ def read_attr(path):
         return ""
 
 
-def external_connection(disk):
+def external_connection(disk, *, allow_all_disks=False):
     """Use transport plus topology; RM/ROTA are not external-drive flags.
 
     USB transport is accepted without requiring a device-removable attribute.
-    Native PCIe NVMe requires positive external-facing PCI/Thunderbolt evidence.
-    USB is a practical external-bus heuristic, not proof of physical placement.
+    Existing DEBIAN_CACHE/DEBIAN_SECRETS media are accepted on any bus (NVMe
+    or SATA/USB). Native PCIe NVMe requires positive external-facing PCI or
+    Thunderbolt evidence unless explicitly selected via --all-disks / --device
+    or interactive toggle (still protected by active/mounted/system-disk guards).
     """
     if disk.get("type") != "disk":
         return None
@@ -226,6 +236,12 @@ def external_connection(disk):
                 return "USB"
         except (OSError, subprocess.CalledProcessError):
             pass
+        # Already-prepared DEBIAN_CACHE / DEBIAN_SECRETS drives work on any bus
+        # (including PCIe NVMe enclosures that omit external_facing in sysfs).
+        if cache_state(disk) in ("paired", "legacy"):
+            return "Managed NVMe" if transport == "nvme" else "Managed Drive"
+        if allow_all_disks:
+            return f"Unmounted {transport.upper()}" if transport else "Unmounted Disk"
     except (OSError, KeyError, RuntimeError):
         return None
     return None
@@ -241,12 +257,12 @@ def desktop_mounts(disk):
     return sorted(mounts, key=lambda x: (x.count("/"), len(x)), reverse=True)
 
 
-def eligible_disks(tree, active):
+def eligible_disks(tree, active, *, allow_all_disks=False):
     candidates = []
     for disk in tree:
         if disk.get("type") != "disk":
             continue
-        connection = external_connection(disk)
+        connection = external_connection(disk, allow_all_disks=allow_all_disks)
         if not connection or int(disk.get("size") or 0) < MIN_DISK_BYTES:
             continue
         try:
@@ -340,12 +356,13 @@ def check_labels(tree, disk):
                     raise PreparationError(f"Duplicate Debian volume {field} {n[field]}; disconnect the other drive first.")
 
 
-def ensure_safe(path, identity, *, exclusive=False, allow_desktop_mounts=False):
+def ensure_safe(path, identity, *, exclusive=False, allow_desktop_mounts=False, allow_all_disks=False):
     settle()
     tree = scan()
     disk = current_disk(tree, path)
     require(disk_identity(disk) == identity, "Selected disk identity changed; refusing to continue.")
-    require(external_connection(disk), "External device classification changed or cannot be proven; refusing to continue.")
+    require(external_connection(disk, allow_all_disks=allow_all_disks),
+            "External device classification changed or cannot be proven; refusing to continue.")
     require(int(disk.get("size") or 0) >= MIN_DISK_BYTES, "Selected disk is too small.")
     reasons = busy_reasons(disk, mounted_devices(), allow_desktop_mounts=allow_desktop_mounts)
     require(not reasons, "The selected whole drive is now in use or cannot be inspected safely. No further writes will be attempted.")
@@ -712,7 +729,7 @@ def validate_cache_tree(root, partuuid, fsuuid):
             and read_private_text(root / "metadata/cache-identity").strip() == cache_id,
             "Cache metadata disagrees with marker.")
     if os.path.lexists(root / POLICY):
-        require(json.loads(read_private_text(root / POLICY)) in (CACHE_POLICY_V1, CACHE_POLICY),
+        require(json.loads(read_private_text(root / POLICY)) in VALID_CACHE_POLICIES,
                 "Unknown or changed advisory cache policy; refusing to overwrite it.")
     # This is the strict validator, used after repair and during ordinary
     # verification. Pre-consent repair probing uses read_cache_marker instead.
@@ -1128,13 +1145,13 @@ def configure_policy(root, *, repair=False, issues=None):
             current = json.loads(read_private_text(root / POLICY))
         except (json.JSONDecodeError, UnicodeDecodeError):
             require(repair, "Malformed advisory policy; use --upgrade.")
-        if current not in (CACHE_POLICY_V1, CACHE_POLICY):
+        if current not in VALID_CACHE_POLICIES:
             # The advisory policy is generated data, not a source of runtime
             # settings. Repair old/damaged versions after explicit consent.
             # Do not downgrade an unknown future schema or follow a link.
             version = current.get("policy_version") if isinstance(current, dict) else None
             require(repair and (version is None or
-                                type(version) is int and version in (1, 2)),
+                                type(version) is int and version in (1, 2, 3)),
                     "Unknown advisory policy version; preserved without replacement.")
     if current != CACHE_POLICY:
         atomic_text(root / POLICY, json.dumps(CACHE_POLICY, indent=2) + "\n",
@@ -1277,7 +1294,7 @@ def verify_cache(root, partuuid, fsuuid, *, scrub=False, upgrading=False, checks
     if upgrading:
         print("Managed metadata and permissions will be repaired after confirmation.")
     elif os.path.lexists(root / POLICY):
-        if json.loads(read_private_text(root / POLICY)) == CACHE_POLICY_V1:
+        if json.loads(read_private_text(root / POLICY)) in (CACHE_POLICY_V1, CACHE_POLICY_V2):
             print("Legacy advisory policy remains compatible; use --upgrade to refresh it.")
         for name in COMPRESS_DIRS:
             if compression_value(root / name) != "zstd":
@@ -1300,8 +1317,8 @@ def menu_text(value):
         "ascii", "replace").decode("ascii")
 
 
-def disk_menu(screen):
-    """Display one row per eligible external whole drive, never its children."""
+def disk_menu(screen, *, allow_all_disks=False):
+    """Display one row per eligible whole drive, never its children."""
     screen.keypad(True)
     try:
         curses.curs_set(0)
@@ -1311,6 +1328,7 @@ def disk_menu(screen):
     candidates = []
     status = ""
     reconnect_baseline = None
+    show_all = allow_all_disks
 
     def physical_nvme_ids(tree):
         result = set()
@@ -1348,10 +1366,10 @@ def disk_menu(screen):
                 else:
                     status = "No new NVMe yet. Reconnect it and press R."
             else:
-                status = ""
-            candidates = eligible_disks(tree, mounted_devices())
+                status = "Showing all unmounted non-system disks (NVMe/SATA/USB)." if show_all else ""
+            candidates = eligible_disks(tree, mounted_devices(), allow_all_disks=show_all)
             if not candidates and not status:
-                status = "No available external drives."
+                status = "No external drives detected. Press A to show unmounted NVMe/SATA disks."
         except (PreparationError, OSError, subprocess.CalledProcessError,
                 ValueError, KeyError, RuntimeError):
             candidates = []
@@ -1379,7 +1397,7 @@ def disk_menu(screen):
                 return None
             continue
         write(0, 2, f"DEBIAN EXTERNAL DRIVE  |  v{VERSION}", curses.A_BOLD)
-        write(1, 2, "Select the whole external drive for CACHE + SECRETS.")
+        write(1, 2, "Select the whole drive (NVMe or SATA/USB) for CACHE + SECRETS.")
         write(2, 2, "-" * min(width - 4, 100))
         rows = height - 8
         start = min(max(0, selected - rows + 1), max(0, len(candidates) - rows))
@@ -1394,17 +1412,20 @@ def disk_menu(screen):
                 attr = curses.A_REVERSE | curses.A_BOLD if i == selected else 0
                 write(3 + i - start, 2, line.ljust(max(0, width - 4)), attr)
         else:
-            write(3, 2, "No eligible whole external drives detected.", curses.A_BOLD)
+            write(3, 2, "No eligible whole drives detected.", curses.A_BOLD)
         write(height - 5, 2, status)
-        write(height - 4, 2, "External NVMe missing? Safely disconnect it, press H, reconnect, then R.")
+        write(height - 4, 2, "NVMe missing? Press A to show unmounted disks, or H then reconnect + R.")
         write(height - 3, 2, "-" * min(width - 4, 100))
-        write(height - 2, 2, "Up/Down: select  Enter: confirm  R: refresh  H: detect NVMe  Q/Esc: quit",
+        write(height - 2, 2, "Up/Down: select  Enter: confirm  A: all unmounted  R: refresh  H: hotplug  Q: quit",
               curses.A_BOLD)
         screen.refresh()
         key = screen.getch()
         if key in (ord("q"), ord("Q"), 27):
             return None
         if key in (ord("r"), ord("R")):
+            refresh()
+        elif key in (ord("a"), ord("A")):
+            show_all = not show_all
             refresh()
         elif key in (ord("h"), ord("H")):
             refresh(arm=True)
@@ -1417,12 +1438,12 @@ def disk_menu(screen):
         elif key == curses.KEY_END and candidates:
             selected = len(candidates) - 1
         elif key in (10, 13, curses.KEY_ENTER) and candidates:
-            return candidates[selected]
+            return (*candidates[selected], show_all)
 
 
-def choose_disk():
+def choose_disk(*, allow_all_disks=False):
     try:
-        return curses.wrapper(disk_menu)
+        return curses.wrapper(lambda scr: disk_menu(scr, allow_all_disks=allow_all_disks))
     except curses.error as exc:
         raise PreparationError("Cannot open interactive menu. Use a normal terminal with a valid TERM setting.") from exc
 
@@ -1530,21 +1551,21 @@ def choose_operation(path, state):
         raise PreparationError("Cannot open operation menu. Use a normal terminal with a valid TERM setting.") from exc
 
 
-def approve_unmount(path, identity):
-    disk = ensure_safe(path, identity, allow_desktop_mounts=True)
+def approve_unmount(path, identity, *, allow_all_disks=False):
+    disk = ensure_safe(path, identity, allow_desktop_mounts=True, allow_all_disks=allow_all_disks)
     mounts = desktop_mounts(disk)
     if mounts:
         if input("Unmount selected drive's desktop volumes normally? [y/N]: ").strip().lower() not in ("y", "yes"):
             return False
         for mountpoint in mounts:
-            disk = ensure_safe(path, identity, allow_desktop_mounts=True)
+            disk = ensure_safe(path, identity, allow_desktop_mounts=True, allow_all_disks=allow_all_disks)
             require(mountpoint in desktop_mounts(disk), "Mount changed; refusing to unmount.")
             run("umount", "--", mountpoint)
     return True
 
 
-def recheck_pair(path, identity, parts, fsuuids=None, plan=None):
-    disk = ensure_safe(path, identity, exclusive=True)
+def recheck_pair(path, identity, parts, fsuuids=None, plan=None, *, allow_all_disks=False):
+    disk = ensure_safe(path, identity, exclusive=True, allow_all_disks=allow_all_disks)
     require(read_layout(disk, plan) == parts, "Paired partition identity changed.")
     if fsuuids is not None:
         require(verified_filesystems(parts) == fsuuids, "Filesystem identity changed.")
@@ -1552,11 +1573,11 @@ def recheck_pair(path, identity, parts, fsuuids=None, plan=None):
 
 
 def verify_pair(path, identity, parts, fsuuids, *, scrub=False, upgrading=False,
-                checksum=None, bgt=None, plan=None):
+                checksum=None, bgt=None, plan=None, allow_all_disks=False):
     cache, secrets = parts
     # Verify both partitions independently. Secrets contents are never printed.
     for part in parts:
-        recheck_pair(path, identity, parts, fsuuids, plan)
+        recheck_pair(path, identity, parts, fsuuids, plan, allow_all_disks=allow_all_disks)
         fsuuid = fsuuids[part.label]
         print(f"\nVerifying {part.label}: {part.node}")
         with cache_mount(part.node, fsuuid, readonly=True) as root:
@@ -1568,13 +1589,14 @@ def verify_pair(path, identity, parts, fsuuids, *, scrub=False, upgrading=False,
                                upgrading=upgrading, checksum=checksum, bgt=bgt)
 
 
-def maintain(disk, identity, mode, profiles, *, personal=None):
+def maintain(disk, identity, mode, profiles, *, personal=None, allow_all_disks=False):
     global UPGRADE_STARTED
     path = disk["path"]
     require(cache_state(disk) == "paired", "Maintenance requires both DEBIAN_CACHE and DEBIAN_SECRETS.")
     parts = read_layout(disk)
     fsuuids = verified_filesystems(parts)
-    verify_pair(path, identity, parts, fsuuids, scrub=mode == "scrub", upgrading=mode == "upgrade")
+    verify_pair(path, identity, parts, fsuuids, scrub=mode == "scrub", upgrading=mode == "upgrade",
+                allow_all_disks=allow_all_disks)
     if mode == "upgrade":
         print("Repair both filesystems in place: ownership, permissions, missing managed directories,")
         print("identity metadata, deployment directories and cache policy. Existing bytes are preserved.")
@@ -1587,7 +1609,7 @@ def maintain(disk, identity, mode, profiles, *, personal=None):
         if input(f"Type 'UPGRADE {path}' to repair both volumes: ") != f"UPGRADE {path}":
             print("Cancelled; no upgrade changes.")
             return 0
-        recheck_pair(path, identity, parts, fsuuids)
+        recheck_pair(path, identity, parts, fsuuids, allow_all_disks=allow_all_disks)
         cache = parts[0]
         UPGRADE_STARTED = True
         issues = []
@@ -1601,7 +1623,7 @@ def maintain(disk, identity, mode, profiles, *, personal=None):
             run("btrfs", "filesystem", "sync", str(root))
             show_repair(LABEL, report)
             issues.extend(report.issues)
-        recheck_pair(path, identity, parts, fsuuids)
+        recheck_pair(path, identity, parts, fsuuids, allow_all_disks=allow_all_disks)
         secrets = parts[1]
         with cache_mount(secrets.node, fsuuids[SECRETS_LABEL], readonly=False) as root:
             report = repair_secrets_layout(root, secrets, fsuuids[SECRETS_LABEL],
@@ -1611,7 +1633,7 @@ def maintain(disk, identity, mode, profiles, *, personal=None):
             issues.extend(report.issues)
         require(not issues, "Ordinary repairs completed on both volumes; unresolved unsafe entries "
                 "were preserved and must be inspected. Rerun --upgrade after resolving them.")
-        verify_pair(path, identity, parts, fsuuids)
+        verify_pair(path, identity, parts, fsuuids, allow_all_disks=allow_all_disks)
     print(f"{mode.capitalize()} completed for both volumes. No partitioning or formatting performed.")
     return 0
 
@@ -1622,6 +1644,10 @@ def main():
                                      epilog="Without an operation or formatting flag, choose the operation interactively.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     parser.add_argument("--dry-run", action="store_true", help="preview without unmounting or writing")
+    parser.add_argument("--device", metavar="DEV",
+                        help="target whole block device (e.g. /dev/nvme0n1 or /dev/sdb); still verified unmounted and non-system")
+    parser.add_argument("--all-disks", action="store_true",
+                        help="include all unmounted non-system NVMe/SATA/USB disks in the selection menu")
     parser.add_argument("--profile", action="append", default=[], metavar="STEM",
                         help="additional secrets profile folder (repeatable; checkout profiles are automatic)")
     modes = parser.add_mutually_exclusive_group()
@@ -1656,13 +1682,27 @@ def main():
     missing = [c for c in commands if shutil.which(c) is None]
     require(not missing, "Missing tools: " + ", ".join(missing) + ". Install python3 fdisk util-linux btrfs-progs udev mount.")
     os.umask(0o077)
-    selection = choose_disk()
-    if selection is None:
-        print("Cancelled; no disk changes.")
-        return 0
-    disk, identity, connection = selection
-    path = disk["path"]
-    disk = ensure_safe(path, identity, allow_desktop_mounts=True)
+    allow_all_disks = bool(args.all_disks or args.device)
+    if args.device:
+        settle()
+        tree = scan()
+        resolved = os.path.realpath(args.device)
+        disk = current_disk(tree, resolved)
+        connection = external_connection(disk, allow_all_disks=True)
+        require(connection, f"Device is not an eligible whole physical disk: {resolved}")
+        require(int(disk.get("size") or 0) >= MIN_DISK_BYTES, "Selected disk is too small.")
+        reasons = busy_reasons(disk, mounted_devices(), allow_desktop_mounts=True)
+        require(not reasons, f"Selected drive {resolved} is in use or unsafe: {'; '.join(reasons)}")
+        identity = disk_identity(disk)
+        path = disk["path"]
+    else:
+        selection = choose_disk(allow_all_disks=allow_all_disks)
+        if selection is None:
+            print("Cancelled; no disk changes.")
+            return 0
+        disk, identity, connection, allow_all_disks = selection
+        path = disk["path"]
+    disk = ensure_safe(path, identity, allow_desktop_mounts=True, allow_all_disks=allow_all_disks)
     state = cache_state(disk)
     # Explicit command-line requests retain their existing behavior. Select an
     # operation before any write or unmount when no operation flags were given.
@@ -1671,7 +1711,7 @@ def main():
         if operation is None:
             print("Cancelled; no disk changes.")
             return 0
-        disk = ensure_safe(path, identity, allow_desktop_mounts=True)
+        disk = ensure_safe(path, identity, allow_desktop_mounts=True, allow_all_disks=allow_all_disks)
         require(cache_state(disk) == state, "Drive layout changed during operation selection; restart.")
         mode = operation.mode
         args.personal = operation.personal
@@ -1697,12 +1737,12 @@ def main():
         read_layout(disk)
         with open("/run/lock/debian-cache-prepare.lock", "a", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if not approve_unmount(path, identity):
+            if not approve_unmount(path, identity, allow_all_disks=allow_all_disks):
                 print("Cancelled; no filesystem changes.")
                 return 0
-            disk = ensure_safe(path, identity, exclusive=True)
+            disk = ensure_safe(path, identity, exclusive=True, allow_all_disks=allow_all_disks)
             ensure_btrfs_support()
-            return maintain(disk, identity, mode, profiles, personal=args.personal)
+            return maintain(disk, identity, mode, profiles, personal=args.personal, allow_all_disks=allow_all_disks)
     plan = choose_partition_plan(int(disk["size"]), logical_sector_size(disk))
     if plan is None:
         print("Cancelled; no disk changes.")
@@ -1719,8 +1759,8 @@ def main():
     print(f"Secrets profile folders to initialize: {len(profiles)}")
     if not profiles:
         print("No checkout profiles discovered. Add a profile with --profile or create its root-only folder later.")
-    if plan.sizes_mib[0] <= 10 * 1024:
-        print("WARNING: the default installer 10 GiB free-space reserve prevents writes on a cache this small.")
+    if plan.sizes_mib[0] <= 2 * 1024:
+        print("WARNING: the default installer 2 GiB free-space reserve prevents writes on a cache this small.")
         print("Choose a larger cache or explicitly configure EXTERNAL_CACHE_MIN_FREE_GIB in shared.env.")
     if state == "legacy":
         print("The old layout, cached data and any secrets will be removed; no automatic migration.")
@@ -1735,37 +1775,37 @@ def main():
         return 0
     with open("/run/lock/debian-cache-prepare.lock", "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if not approve_unmount(path, identity):
+        if not approve_unmount(path, identity, allow_all_disks=allow_all_disks):
             print("Cancelled; no disk changes.")
             return 0
-        disk = ensure_safe(path, identity, exclusive=True)
+        disk = ensure_safe(path, identity, exclusive=True, allow_all_disks=allow_all_disks)
         require(args.reformat or cache_state(disk) == "new", "Existing Debian cache/secrets layout detected; explicit --reformat is required.")
         require(int(disk["size"]) == plan.disk_bytes and logical_sector_size(disk) == plan.sector_size,
                 "Disk geometry changed since preview.")
         ERASE_STARTED = True
         print("\nCreating GPT and two partitions...")
         run("sfdisk", "--lock=yes", "--wipe", "always", "--wipe-partitions", "always", path, input_text=plan.script)
-        disk = ensure_safe(path, identity, exclusive=True)
+        disk = ensure_safe(path, identity, exclusive=True, allow_all_disks=allow_all_disks)
         parts = read_layout(disk, plan)
         for part in parts:
-            recheck_pair(path, identity, parts, plan=plan)
+            recheck_pair(path, identity, parts, plan=plan, allow_all_disks=allow_all_disks)
             check_exclusive(part.node)
             print(f"\nFormatting {part.node} as Btrfs: {part.label}")
             run("mkfs.btrfs", *options, "--label", part.label, part.node)
             settle()
-        recheck_pair(path, identity, parts, plan=plan)
+        recheck_pair(path, identity, parts, plan=plan, allow_all_disks=allow_all_disks)
         fsuuids = verified_filesystems(parts)
         cache, secrets = parts
         # Initialize secrets first so a ready cache marker is not published
         # until both filesystems have been formatted and secrets initialized.
-        recheck_pair(path, identity, parts, fsuuids, plan)
+        recheck_pair(path, identity, parts, fsuuids, plan, allow_all_disks=allow_all_disks)
         print(f"\nInitializing {SECRETS_LABEL}...")
         initialize_secrets(secrets, fsuuids[SECRETS_LABEL], cache, fsuuids[LABEL], checksum, bgt, profiles)
-        recheck_pair(path, identity, parts, fsuuids, plan)
+        recheck_pair(path, identity, parts, fsuuids, plan, allow_all_disks=allow_all_disks)
         print(f"\nInitializing {LABEL}...")
         initialize(cache.node, cache.partuuid, fsuuids[LABEL], checksum, bgt, personal=bool(args.personal))
         print("\nFinal read-only verification:")
-        verify_pair(path, identity, parts, fsuuids, checksum=checksum, bgt=bgt, plan=plan)
+        verify_pair(path, identity, parts, fsuuids, checksum=checksum, bgt=bgt, plan=plan, allow_all_disks=allow_all_disks)
         print("\nReady:")
         for part in parts:
             print(f"  {part.node} | {part.label} | {part.size_bytes / GIB:.3f} GiB | UUID={fsuuids[part.label]}")

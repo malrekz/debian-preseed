@@ -255,6 +255,10 @@ bootstrap_ensure_repo_env() {
     return 0
   fi
 
+  # Restore persisted INSTALLER_SUITE in the current shell before any command
+  # substitution: calling bootstrap_load_persisted_suite only inside
+  # $(bootstrap_require_seed_base ...) loses the variable when that subshell exits.
+  bootstrap_load_persisted_suite || return $?
   bootstrap_repo_seed_base=$(bootstrap_require_seed_base "$bootstrap_repo_seed_base") || return $?
   bootstrap_repo_env_file=$(bootstrap_repo_env_path) || return $?
   if [ ! -s "$bootstrap_repo_env_file" ]; then
@@ -1038,6 +1042,7 @@ bootstrap_source_common_lib() {
   # private staging checks. Load source.sh in this caller shell before the
   # first module is resolved; bootstrap_fetch_seed_file loads it in a
   # subshell and cannot provide those functions to common-lib.sh.
+  bootstrap_load_persisted_suite || return $?
   bootstrap_load_source_library "${INSTALLER_SOURCE_ROOT:-}" || return $?
   seed_base=$(bootstrap_require_seed_base "$requested_seed_base") || return $?
   bootstrap_persist_seed_source "$seed_base" || return $?
@@ -1058,6 +1063,7 @@ bootstrap_source_common_support_libs() {
   tmp_env_dir=$2
   shift 2
 
+  bootstrap_load_persisted_suite || return $?
   seed_base=$(bootstrap_require_seed_base "$requested_seed_base") || return $?
   bootstrap_persist_seed_source "$seed_base" || return $?
   bootstrap_ensure_repo_env "$seed_base" || return $?
@@ -1098,6 +1104,7 @@ bootstrap_source_common_support_libs() {
 bootstrap_run_preseed_phase() {
   phase=$1
   requested_seed_base=${2:-}
+  bootstrap_load_persisted_suite || return $?
   seed_base=$(bootstrap_require_seed_base "$requested_seed_base") || return $?
   bootstrap_ensure_repo_env "$seed_base" || return $?
 

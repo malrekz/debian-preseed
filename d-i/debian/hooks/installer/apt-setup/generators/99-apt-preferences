@@ -115,6 +115,7 @@ finish_log() {
 trap 'finish_log "$?"' EXIT
 [ -d "$TARGET" ] || fatal 'target directory is missing'
 target_is_mounted || fatal 'target is not mounted during apt setup'
+installer_ensure_context_loaded ""
 installer_assert_class_plan
 install -d -m 0755 "$TARGET_DIR" "$TARGET_APT_CONF_DIR"
 # Media scanning has run, but pkgsel still consumes d-i's temporary APT

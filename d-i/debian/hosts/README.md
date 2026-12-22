@@ -820,8 +820,8 @@ still verifies selected content independently.
 Run from the repository root on the Debian workstation (not in d-i):
 
 ```sh
-sudo python3 tools/prepare-external-drive.py --dry-run
-sudo python3 tools/prepare-external-drive.py
+sudo python3 scripts/prepare-external-drive.py --dry-run
+sudo python3 scripts/prepare-external-drive.py
 ```
 
 Without an operation flag, select a whole external drive with Up/Down and
@@ -853,7 +853,7 @@ operation menu (Reformat + Personal only when intentionally erasing the
 whole drive), or explicitly authorize the trusted cache drive:
 
 ```sh
-sudo python3 tools/prepare-external-drive.py --refresh --personal
+sudo python3 scripts/prepare-external-drive.py --refresh --personal
 ```
 
 The refresh adds any missing deployment namespaces without deleting files.
@@ -877,7 +877,7 @@ Both are single-device Btrfs, using xxhash by default, DUP metadata, CoW and
 checksums. `--no-block-group-tree` supports deliberately older boot kernels.
 The secrets filesystem is **not encrypted**: do not store plaintext credentials
 or confidential Git bundles on it without independently secured storage.
-The installer defaults to a 10 GiB free-space reserve and 85% maximum use;
+The installer defaults to a 2 GiB free-space reserve and 92% maximum use;
 these runtime settings live in `hosts/profiles/shared.env`, not in the advisory
 policy on the prepared drive. Preparation does not manufacture any offline
 readiness receipt, and does not download packages. A subsequent online install

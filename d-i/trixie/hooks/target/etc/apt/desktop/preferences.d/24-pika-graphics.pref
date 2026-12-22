@@ -27,8 +27,12 @@ Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-
 Pin: version *
 Pin-Priority: -1
 
-# Preserve the existing native DRM and Mesa utility preference.
-Package: libdrm-common libdrm2 libdrm-amdgpu1 libdrm-intel1 libdrm-nouveau2 libdrm-radeon1 mesa-utils mesa-utils-bin mesa-utils-extra src:glibc:any src:wayland:any libllvm22 libxml2-16
+# Preserve the existing native Intel/common DRM and Mesa utility preference.
+# Do not pin libdrm-nouveau2/libdrm-radeon1/libdrm-amdgpu1 to -1 because
+# Debian's libdrm-dev and mesa-libgallium hard-depend on those userspace
+# libraries; Nouveau is blacklisted via 50-nouveau-blacklist.conf and X.Org
+# DDX drivers (xserver-xorg-video-*) are denied by x11.pref.
+Package: libdrm-common libdrm2 libdrm-intel1 mesa-utils mesa-utils-bin mesa-utils-extra src:glibc:any src:wayland:any libllvm22 libxml2-16
 Pin: release o=Debian,n=trixie
 Pin-Priority: 990
 

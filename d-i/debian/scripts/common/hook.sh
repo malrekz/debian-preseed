@@ -250,17 +250,32 @@ hook_resolve_install_disk() {
   storage_class=$(hook_selected_storage_class)
   disk_candidates=${INSTALL_DISK_CANDIDATES:-}
   disk_candidates=$(hook_normalize_install_disk_candidates "$disk_candidates")
+  # disk/nvme is the unified bare-metal Btrfs/XFS class covering both NVMe and
+  # internal SATA targets. Prefer NVMe-only candidates first when an eligible
+  # internal NVMe exists (avoiding ambiguity with secondary SATA data drives),
+  # but keep the full normalized candidate set when the only NVMe present is
+  # reserved DEBIAN_CACHE/DEBIAN_SECRETS or external media and the real install
+  # disk is SATA (/dev/sd*).
+  detected_disk=
   if [ "$storage_class" = nvme ] && [ -z "$explicit_install_disk" ]; then
-    disk_candidates=$(hook_nvme_install_disk_candidates "$disk_candidates")
+    nvme_candidates=$(hook_nvme_install_disk_candidates "$disk_candidates")
+    if detected_disk=$(INSTALL_DISK_CANDIDATES="$nvme_candidates" \
+        DEV_INSTALL_DISK="" "$detect_disk_helper" "$host_profile" 2>/dev/null) && [ -n "$detected_disk" ]; then
+      :
+    else
+      detected_disk=
+    fi
   fi
   # A policy default is not an explicit override. Validate every path, including
   # explicit devices and the disk selected by the earlier phase.
-  if detected_disk=$(INSTALL_DISK_CANDIDATES="$disk_candidates" \
-      DEV_INSTALL_DISK="$explicit_install_disk" "$detect_disk_helper" "$host_profile"); then
-    [ -n "$detected_disk" ] || installer_fatal 'disk detector returned an empty selection'
-  else
-    disk_status=$?
-    installer_fatal "install disk selection rejected (status $disk_status); no destructive operation is permitted"
+  if [ -z "$detected_disk" ]; then
+    if detected_disk=$(INSTALL_DISK_CANDIDATES="$disk_candidates" \
+        DEV_INSTALL_DISK="$explicit_install_disk" "$detect_disk_helper" "$host_profile"); then
+      [ -n "$detected_disk" ] || installer_fatal 'disk detector returned an empty selection'
+    else
+      disk_status=$?
+      installer_fatal "install disk selection rejected (status $disk_status); no destructive operation is permitted"
+    fi
   fi
   DEV_INSTALL_DISK=$detected_disk
   export DEV_INSTALL_DISK
