@@ -10,3 +10,4 @@
 
 ## Change closure
 - Reconcile affected authored suite/role inputs and regression sources.
+- **Production code is authoritative:** align all affected tests and fixtures under `d-i/debian/tests/` and `tools/tests/` to the codebase before checkpointing/publication (never weaken production code, APT policy, or security guards to fit stale tests).

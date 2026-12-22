@@ -3,7 +3,8 @@
 # eligible; no release-qualified package requests are needed. Priority 995
 # beats the native suite preference (990) without forcing downgrades.
 # The earlier 30-nvidia.pref optional overlay retains its exact-version
-# precedence, including the reviewed legacy Mesa and Cockatiel packages.
+# precedence for the reviewed Cockatiel driver packages. Mesa/GBM is resolved
+# from Debian Forky by optional/nvidia-legacy.pref, never from Pika Nest.
 # Do not put this file in custom/: that directory is copied at finish-install.
 
 # Keep the requested ALSA development and matching runtime/data together.
@@ -16,10 +17,8 @@ Package: libgstreamer1.0-dev:any libgstreamer1.0-0:any gir1.2-gstreamer-1.0:any 
 Pin: release n=pika,c=nest
 Pin-Priority: 995
 
-# GBM development/runtime and the reviewed Mesa runtime dependency family.
-Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libmesa-stable:any
-Pin: release n=pika,c=nest
-Pin-Priority: 995
+# Mesa/GBM deliberately has no positive Pika exception: the corrected
+# Debian Forky closure is selected by optional/nvidia-legacy.pref.
 
 # Deny every other binary from every component, including future components.
 # Python, base libraries, core OS and unrelated vendor packages must not be

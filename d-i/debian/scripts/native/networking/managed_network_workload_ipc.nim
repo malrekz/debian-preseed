@@ -973,7 +973,7 @@ proc readWorkload*(fd:cint; frame:var WorkloadFrame; rights:var WorkloadRights;
   var raw=newString(maxWorkloadFrame)
   var nRights:cint
   let n=recvRaw(fd,addr raw[0],csize_t(raw.len),addr rights.fds[0],addr nRights,
-    pid,uid,gid,cint(ord(pid!=0)))
+    pid,uid,gid,(if pid!=0: 1.cint else: 0.cint))
   if n<=0:return int(n)
   rights.count=int(nRights)
   try:
@@ -1031,7 +1031,7 @@ proc verifyWorkloadAttachment*(supervisor,init,netfd,hostfd:cint;
   ## host-network exemption. Topology is the pinned generation selection.
   check(group.len in 2..4090 and group[0]=='/' and '\0' notin group and '\n' notin group and
     attachIdentityRaw(supervisor,init,netfd,hostfd,hostdev,hostino,group.cstring,
-      uid,cint(ord(host)),addr result.device,addr result.inode)==1,
+      uid,(if host: 1.cint else: 0.cint),addr result.device,addr result.inode)==1,
     "workload.ipc","blocked sandbox namespace/cgroup identity changed")
 
 proc verifyBlockedInitAttachment*(init,netfd,hostfd:cint;
@@ -1041,7 +1041,7 @@ proc verifyBlockedInitAttachment*(init,netfd,hostfd:cint;
   ## migration into a broker-owned leaf cgroup.
   check(group.len in 2..4090 and group[0]=='/' and '\0' notin group and '\n' notin group and
     initIdentityRaw(init,netfd,hostfd,hostdev,hostino,group.cstring,
-      uid,cint(ord(host)),addr result.device,addr result.inode)==1,
+      uid,(if host: 1.cint else: 0.cint),addr result.device,addr result.inode)==1,
     "workload.ipc","migrated sandbox init namespace/cgroup identity changed")
 
 proc verifiedWorkloadChannel*(fd:cint):bool =

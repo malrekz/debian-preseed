@@ -1498,20 +1498,33 @@ typedef struct {
     int64_t deadline;
 } web_literal;
 
+/* Retain the actual requested allocation capacity even if Lua shrinks it.
+ * Lua's allocator contract forbids shrink failures; retaining capacity also
+ * prevents shrink/regrow cycles from bypassing the memory ceiling. The
+ * header preserves malloc alignment and counts against the ceiling. */
+union web_literal_block { size_t capacity; max_align_t alignment; };
 static void *web_literal_alloc(void *ud, void *ptr, size_t old, size_t size) {
     web_literal *w = ud;
-    /* Lua supplies an object type rather than a size for new allocations. */
-    if (!ptr) old = 0;
-    if (old > w->allocated) return NULL;
+    union web_literal_block *block = ptr ? (union web_literal_block *)ptr - 1 : NULL;
+    size_t capacity = block ? block->capacity : 0;
+    (void)old; /* actual retained capacity, not Lua's logical size, is charged */
     if (!size) {
-        free(ptr);
-        w->allocated -= old;
+        if (block) {
+            w->allocated -= sizeof *block + capacity;
+            free(block);
+        }
         return NULL;
     }
-    if (size > WEB_LITERAL_MEMORY - (w->allocated - old)) return NULL;
-    void *next = realloc(ptr, size);
-    if (next) w->allocated = w->allocated - old + size;
-    return next;
+    if (block && size <= capacity) return ptr;
+    size_t overhead = block ? 0 : sizeof *block;
+    if (overhead > WEB_LITERAL_MEMORY - w->allocated ||
+        size - capacity > WEB_LITERAL_MEMORY - w->allocated - overhead)
+        return NULL;
+    union web_literal_block *next = realloc(block, sizeof *next + size);
+    if (!next) return NULL;
+    next->capacity = size;
+    w->allocated += overhead + size - capacity;
+    return next + 1;
 }
 
 static void web_literal_hook(lua_State *s, lua_Debug *debug) {
@@ -1636,8 +1649,11 @@ int managed_webapp_literal(const char *source, size_t size, unsigned char *outpu
                       .output = output, .deadline = started + 1000 };
     lua_State *s = lua_newstate(web_literal_alloc, &w);
     if (!s) return -1;
-    int rc = luaJIT_setmode(s, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF) ?
-        lua_cpcall(s, web_literal_decode, &w) : -1;
+    if (!luaJIT_setmode(s, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF)) {
+        lua_close(s);
+        return -1;
+    }
+    int rc = lua_cpcall(s, web_literal_decode, &w);
     lua_close(s);
     if (rc || monotonic_ms() < 0 || monotonic_ms() >= w.deadline || !w.used) return -1;
     *used = w.used;

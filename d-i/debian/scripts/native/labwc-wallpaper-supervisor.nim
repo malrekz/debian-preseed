@@ -301,7 +301,9 @@ proc waitMs(deadline: int64): cint =
   cint(min(int64(high(cint)), max(0'i64, deadline - nowMs())))
 
 proc drain(fd: cint, stopping: var bool): bool =
-  for _ in 0..<32:
+  var sigRem = 32
+  while sigRem > 0:
+    dec sigRem
     let number = nextSignal(fd)
     if number < 0: return false
     if number == 0: break

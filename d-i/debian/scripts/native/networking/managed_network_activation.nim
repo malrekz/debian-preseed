@@ -411,6 +411,7 @@ proc validStartupControl(c:StartupQualificationControl; servicePort:uint16):bool
     c.servicePort==servicePort and c.clientPort!=servicePort
 
 proc startupEvidenceMatches(row:ActivationRow):bool =
+  result = false
   let evidence=row.startup
   if evidence.controlPort==0:return evidence==default(StartupQualificationEvidence)
   if row.infrastructure or row.decision!=rdCreate or row.replacement!=0 or
@@ -490,7 +491,7 @@ proc startupEvidenceMatches(row:ActivationRow):bool =
       cookies.incl(c.clientCookie)
       cookies.incl(c.acceptedCookie)
       controlPorts.incl(c.clientPort)
-  (legacyCount==0 or legacyCount==evidence.relays.len) and
+  result = (legacyCount==0 or legacyCount==evidence.relays.len) and
     (listener==0 or listener notin cookies)
 
 proc startupNumber(node:JsonNode; maximum:uint64):uint64 =
@@ -638,6 +639,7 @@ proc allocatedPrivateEndpoint(value:string; family:IpAddressFamily):bool =
     ip[8..14]==default(array[7,uint8]) and ip[15]==2
 
 proc privateFlowEvidenceMatches(row:ActivationRow):bool =
+  result = false
   let e=row.privateFlow
   # Read legacy attempt-only rows so emergency fencing remains possible.
   # They cannot authorize live flow retirement or prove recovery absence.
@@ -675,7 +677,7 @@ proc privateFlowEvidenceMatches(row:ActivationRow):bool =
   if counts!=[1,1,1,1,1,1,1]:return false
   let aSplit=aLink.tag.find(':')
   let eSplit=eLink.tag.find(':')
-  aNs.objectId==e.applicationInode and aNs.device==e.applicationDevice and
+  result = aNs.objectId==e.applicationInode and aNs.device==e.applicationDevice and
     aNs.scope==leaf.objectId and leaf.objectId!=0 and
     aTable.scope==e.applicationInode and aTable.device==e.applicationDevice and
     aTable.objectId==e.applicationTable and
@@ -999,12 +1001,13 @@ proc releasedClaimsMatch(row:ActivationRow; claims:openArray[ResourceClaim]):boo
   ## Released rows have been normalized to exact receipts. A retained
   ## owner keeps its original generation in previous; committedInventory
   ## independently checks that generation against the active ledger.
+  result = false
   if row.phase!=arReleased or row.decision!=rdCreate or row.replacement!=0 or
       row.oldClaims.len!=0 or not digest(row.previous,true):return false
   try:
     let expected=claimInventory(claims)
-    expected==claimInventory(row.newClaims) and expected==claimInventory(row.intents)
-  except CatchableError:false
+    result = expected==claimInventory(row.newClaims) and expected==claimInventory(row.intents)
+  except CatchableError:result = false
 
 proc verifyReleasedInfrastructure*(store:ActivationStore; transaction,generation:string;
                                   ledger:ResourceLedger;
@@ -1013,6 +1016,7 @@ proc verifyReleasedInfrastructure*(store:ActivationStore; transaction,generation
   ## kernel objects before passing their receipts. A current journal
   ## alone cannot qualify an owner. Check the complete live ledger and
   ## every infrastructure row, while allowing active workload rows.
+  result = false
   try:
     let j=readActivationJournal(store)
     if claims.len==0 or j.transaction!=transaction or j.target!=generation or
@@ -1024,16 +1028,17 @@ proc verifyReleasedInfrastructure*(store:ActivationStore; transaction,generation
       if row.reservation in seen or not claims.hasKey(row.reservation) or
           not releasedClaimsMatch(row,claims[row.reservation]):return false
       seen.incl(row.reservation)
-    seen.len==claims.len
-  except CatchableError:false
+    result = seen.len==claims.len
+  except CatchableError:result = false
 
 proc releasedWorkloadClaimsMatch(row:ActivationRow; actual:openArray[ResourceClaim]):bool =
+  result = false
   if row.infrastructure or row.phase!=arReleased or row.decision!=rdCreate or
       row.replacement!=0 or not digest(row.previous,true) or row.oldClaims.len!=0:return false
   try:
-    actual.len==row.intents.len and matchesIntents(row.intents,actual) and
+    result = actual.len==row.intents.len and matchesIntents(row.intents,actual) and
       claimInventory(actual)==claimInventory(row.newClaims)
-  except CatchableError:false
+  except CatchableError:result = false
 
 proc verifyReleasedWorkloads*(store:ActivationStore; transaction,generation:string;
                               ledger:ResourceLedger;
@@ -1041,6 +1046,7 @@ proc verifyReleasedWorkloads*(store:ActivationStore; transaction,generation:stri
   ## Workload creation intents can contain zero object IDs until the
   ## kernel returns its receipts. Compare the complete actual inventory
   ## against the durable final claims and their original intents.
+  result = false
   try:
     let j=readActivationJournal(store)
     if j.transaction!=transaction or j.target!=generation or
@@ -1052,8 +1058,8 @@ proc verifyReleasedWorkloads*(store:ActivationStore; transaction,generation:stri
       if row.reservation in seen or not claims.hasKey(row.reservation) or
           not releasedWorkloadClaimsMatch(row,claims[row.reservation]):return false
       seen.incl(row.reservation)
-    seen.len==claims.len
-  except CatchableError:false
+    result = seen.len==claims.len
+  except CatchableError:result = false
 
 proc beginActivation*(store:ActivationStore; ledger:ResourceLedger; plan:ReloadPlan;
                       revision:CandidateRevision;
@@ -1821,6 +1827,7 @@ proc claimPrivateFlowRetirement*(store:ActivationStore; transaction:string; id:R
   ## The live coordinator has stopped the original cgroups and closed
   ## their independent gates. A consumed attempt stays consumed across
   ## a failed native worker, a lost journal ACK, or a broker restart.
+  result = false
   check(attempted!=ptaNone and (boundary!=pfbApplication or attempted==ptaPayload) and
     verifyPrivateTrafficRetirement(store,transaction,id,generation,owner,claims,attempted,evidence),
     "activation","private flow retirement owner changed")
@@ -1845,6 +1852,7 @@ proc claimRecoveredPrivateFlowRetirement*(store:ActivationStore; journal:var Act
   ## Cold broker recovery uses only a durable traffic attempt and the
   ## independently authenticated physical namespace/table receipts.
   ## The caller must fence and drain every writer before invoking this.
+  result = false
   check(journal.phase==apRecovery and recoveryOwnerJournalCurrent(store,journal),
     "activation","private flow recovery journal changed")
   var state=current(store,journal.transaction)
@@ -1868,7 +1876,7 @@ proc claimRecoveredPrivateFlowRetirement*(store:ActivationStore; journal:var Act
   state.journal.rows[found]=row
   writeJournal(store,state.raw,state.journal)
   journal=state.journal
-  true
+  result = true
 
 proc claimHostZoneRetirement*(store:ActivationStore; transaction:string; ledger:ResourceLedger;
     id:ReservationId; generation:string; owner:ResourceOwner; table,writer:ResourceClaim):bool =

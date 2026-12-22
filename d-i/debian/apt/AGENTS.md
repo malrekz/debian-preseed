@@ -11,3 +11,4 @@
 
 ## Change closure
 - Reconcile affected suite/family, archive and phase/repair consumers and regression source. Detail pin matrices in preseed-apt reference.
+- **Production APT policy is authoritative:** align all affected tests and fixtures under `d-i/debian/tests/` and `tools/tests/` to the codebase before checkpointing/publication without weakening policy or security invariants.

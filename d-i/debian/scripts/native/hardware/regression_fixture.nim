@@ -17,7 +17,7 @@ proc requireRejected(operation:proc() {.closure.}) =
 proc environment():string =
   let env=parseEnvironment(stdin.readAll())
   var obj=newJObject()
-  for key,value in env.pairs: obj[key]= %value
+  for key,value in env.pairs: obj[key] = %value
   $obj
 
 proc plan(family,selected,templates:string):string =
@@ -35,7 +35,7 @@ proc plan(family,selected,templates:string):string =
     """{"custom/battery":{"tooltip":false}}""")
   var assets=newJObject()
   for a in publication.assets:
-    assets[a.destination]= %*{"mode":a.mode,"content":a.content}
+    assets[a.destination] = %*{"mode":a.mode,"content":a.content}
   var links=newJArray()
   for link in publication.links: links.add(%*[link.directory,link.unit])
   $(%*{"assets":assets,"links":links})
@@ -91,7 +91,7 @@ proc devicePolicy(root:string):string =
 proc stateFixture(root:string) =
   var state=openStateDir(root/"state")
   defer: state.close()
-  let value= %*{"schema":"native-hardware-transaction/1","profile": newJNull(),"entries":[]}
+  let value = %*{"schema":"native-hardware-transaction/1","profile": newJNull(),"entries":[]}
   state.writeState("intel.json",value)
   doAssert state.readState("intel.json")==value
   let lock=state.lockState("intel.lock")
@@ -119,10 +119,10 @@ proc intelFixture(root:string) =
     if control.setting=="CPU_GOVERNOR":
       governor=control
       inc found
-      doAssert control.read()== %"powersave"
-      doAssert inventory.governors[id]== @["powersave"]
+      doAssert control.read() == %"powersave"
+      doAssert inventory.governors[id] == @["powersave"]
   doAssert found==1
-  doAssert cpuTemperature(sys,1)== %50.0
+  doAssert cpuTemperature(sys,1) == %50.0
   let path=sys/"devices/system/cpu/cpufreq/policy0/scaling_governor"
   moveFile(path,path & ".original")
   writeFile(path,"performance\n")
@@ -173,7 +173,7 @@ when defined(hardwareRegression):
         inv.api.close()
       doAssert inv.controls.hasKey(power) and inv.controls.len==1
       doAssert inv.temperature==(if mode=="partial-temperature": newJNull() else: %85)
-      doAssert inv.controls[power].read()== %100000
+      doAssert inv.controls[power].read() == %100000
       requireRejected(proc() = discard inv.capabilities[power].resolve(limits,"max"))
       var journal:JsonNode
       var engine=initEngine(inv.controls,Journal(profile:newJNull()),
@@ -181,9 +181,9 @@ when defined(hardwareRegression):
       var plan=initTable[string,Request]()
       plan[power]=inv.capabilities[power].resolve(limits,"min")
       discard engine.apply("silent",plan)
-      doAssert inv.controls[power].read()== %50000 and journal["entries"].len==1
+      doAssert inv.controls[power].read() == %50000 and journal["entries"].len==1
       discard engine.restore()
-      doAssert inv.controls[power].read()== %100000 and checks>1
+      doAssert inv.controls[power].read() == %100000 and checks>1
       return
     wanted.incl(clock)
     var inv=discoverNvidia(verify,limits,wanted,false)
@@ -192,7 +192,7 @@ when defined(hardwareRegression):
     doAssert inv.telemetry.len==0
     let cap=inv.capabilities[clock]
     let request=cap.resolve(limits,"max")
-    doAssert request.candidates== @[%"200,400",%"200,300",%"100,400",%"100,300"]
+    doAssert request.candidates == @[%"200,400",%"200,300",%"100,400",%"100,300"]
     var journal:JsonNode
     var engine=initEngine(inv.controls,Journal(profile:newJNull()),
       proc(value:JsonNode) = journal=value,verify)
@@ -200,13 +200,13 @@ when defined(hardwareRegression):
     plan[clock]=request
     if mode=="adaptive":
       let result=engine.apply("performance",plan)
-      doAssert result.selected[clock]== %"200,300"
-      doAssert inv.controls[clock].read()== %"200,300"
+      doAssert result.selected[clock] == %"200,300"
+      doAssert inv.controls[clock].read() == %"200,300"
       doAssert journal["entries"].len==1
       discard engine.restore()
     else:
       requireRejected(proc() = discard engine.apply("performance",plan))
-    doAssert inv.controls[clock].read()== %"100,300"
+    doAssert inv.controls[clock].read() == %"100,300"
     doAssert journal["entries"].len==0
 
   proc policyFixture(root,mode:string) =
@@ -306,14 +306,14 @@ when isMainModule:
       if args.len==3 and args[0]=="policy":
         policyFixture(args[1],args[2])
         quit(0)
-    if args== @["environment"]: echo environment()
+    if args == @["environment"]: echo environment()
     elif args.len==4 and args[0]=="plan": echo plan(args[1],args[2],args[3])
     elif args.len==3 and args[0]=="smi-path": echo resolveSmiPath(args[1],args[2])
     elif args.len==2 and args[0]=="device-policy": stdout.write(devicePolicy(args[1]))
     elif args.len==2 and args[0]=="state": stateFixture(args[1])
     elif args.len==2 and args[0]=="intel": intelFixture(args[1])
-    elif args== @["rules"]: stdout.write(renderRules("/dev",strictJson(stdin.readAll())))
-    elif args== @["socket"]: socketFixture()
+    elif args == @["rules"]: stdout.write(renderRules("/dev",strictJson(stdin.readAll())))
+    elif args == @["socket"]: socketFixture()
     elif args.len==2 and args[0]=="picker":
       let reply=pickerReply(@["Allowed"],parseInt(args[1]),stdin.readAll())
       echo $(%*{"status":reply.status,"value":reply.value})

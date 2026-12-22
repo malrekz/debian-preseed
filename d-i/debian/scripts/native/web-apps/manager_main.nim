@@ -13,8 +13,8 @@ import control_ipc, manager_control, manager_model
 {.compile: "manager_gtk.c".}
 
 type
-  SubmitCb = proc(generation: int64; operation, payloadJson: cstring): cint {.cdecl.}
-  DrainCb = proc(gui: pointer) {.cdecl.}
+  SubmitCb = proc(generation: int64; operation, payloadJson: cstring): cint {.cdecl, raises: [].}
+  DrainCb = proc(gui: pointer) {.cdecl, raises: [].}
 
 proc eventFdRaw(): cint {.importc: "webapp_manager_eventfd", cdecl.}
 proc notifyRaw(fd: cint): cint {.importc: "webapp_manager_notify", cdecl.}
@@ -31,58 +31,69 @@ const
   maxPendingJobs = 16
   maxPendingReplies = 32
 
-var
-  qLock: Lock
-  jobsCond: Cond
-  repliesSpaceCond: Cond
-  jobQueue: Deque[ManagerJob]
-  replyQueue: Deque[ManagerReply]
-  shuttingDown: bool
+type
+  SharedState = object
+    lock: Lock
+    jobsCond: Cond
+    repliesSpaceCond: Cond
+    jobQueue: Deque[ManagerJob]
+    replyQueue: Deque[ManagerReply]
+    shuttingDown: bool
+  WorkerArg = object
+    fd: cint
+    state: ptr SharedState
 
-proc worker(fd: cint) {.thread.} =
+var
+  gState: ptr SharedState
+
+proc worker(arg: WorkerArg) {.thread.} =
+  let state = arg.state
   while true:
     var job: ManagerJob
-    withLock qLock:
-      while jobQueue.len == 0 and not shuttingDown:
-        wait(jobsCond, qLock)
-      if shuttingDown: break
-      job = jobQueue.popFirst()
+    withLock state.lock:
+      while state.jobQueue.len == 0 and not state.shuttingDown:
+        wait(state.jobsCond, state.lock)
+      if state.shuttingDown: break
+      job = state.jobQueue.popFirst()
     if job.operation == "quit": break
-    let reply = executeManager(job)
+    var reply = executeManager(job)
     var queued = false
-    withLock qLock:
-      while replyQueue.len >= maxPendingReplies and not shuttingDown:
-        wait(repliesSpaceCond, qLock)
-      if not shuttingDown:
-        replyQueue.addLast(reply)
+    withLock state.lock:
+      while state.replyQueue.len >= maxPendingReplies and not state.shuttingDown:
+        wait(state.repliesSpaceCond, state.lock)
+      if not state.shuttingDown:
+        state.replyQueue.addLast(ensureMove(reply))
         queued = true
     if not queued: break
-    if notifyRaw(fd) != 0: return
+    if notifyRaw(arg.fd) != 0: return
 
-proc submit(generation: int64; operation, payloadJson: cstring): cint {.cdecl.} =
-  if operation == nil: return 0
+proc submit(generation: int64; operation, payloadJson: cstring): cint {.cdecl, raises: [].} =
+  if operation == nil or gState == nil: return 0
+  let state = gState
   try:
-    let job = ManagerJob(
+    var job = ManagerJob(
       generation: generation,
       operation: $operation,
       payload: (if payloadJson != nil: $payloadJson else: "{}"),
     )
-    withLock qLock:
-      if shuttingDown or jobQueue.len >= maxPendingJobs:
+    withLock state.lock:
+      if state.shuttingDown or state.jobQueue.len >= maxPendingJobs:
         return 0
-      jobQueue.addLast(job)
-      signal(jobsCond)
+      state.jobQueue.addLast(ensureMove(job))
+      signal(state.jobsCond)
     1
   except CatchableError:
     0
 
-proc drain(gui: pointer) {.cdecl.} =
+proc drain(gui: pointer) {.cdecl, raises: [].} =
+  if gState == nil: return
+  let state = gState
   var batch: seq[ManagerReply]
-  withLock qLock:
-    while replyQueue.len > 0:
-      batch.add(replyQueue.popFirst())
+  withLock state.lock:
+    while state.replyQueue.len > 0:
+      batch.add(state.replyQueue.popFirst())
     if batch.len > 0:
-      broadcast(repliesSpaceCond)
+      broadcast(state.repliesSpaceCond)
   for reply in batch:
     deliverRaw(gui, reply.generation, reply.operation.cstring, reply.jsonText.cstring)
 
@@ -184,25 +195,29 @@ proc main(): int =
   if compFd < 0: return 1
   defer: discard posix.close(compFd)
 
-  initLock(qLock)
-  initCond(jobsCond)
-  initCond(repliesSpaceCond)
-  jobQueue = initDeque[ManagerJob]()
-  replyQueue = initDeque[ManagerReply]()
-  shuttingDown = false
-  var thread: Thread[cint]
-  createThread(thread, worker, compFd)
+  var state = SharedState(
+    jobQueue: initDeque[ManagerJob](),
+    replyQueue: initDeque[ManagerReply](),
+    shuttingDown: false,
+  )
+  initLock(state.lock)
+  initCond(state.jobsCond)
+  initCond(state.repliesSpaceCond)
+  gState = addr state
+  var thread: Thread[WorkerArg]
+  createThread(thread, worker, WorkerArg(fd: compFd, state: addr state))
   defer:
-    withLock qLock:
-      shuttingDown = true
-      jobQueue.clear()
-      replyQueue.clear()
-      broadcast(jobsCond)
-      broadcast(repliesSpaceCond)
+    gState = nil
+    withLock state.lock:
+      state.shuttingDown = true
+      state.jobQueue.clear()
+      state.replyQueue.clear()
+      broadcast(state.jobsCond)
+      broadcast(state.repliesSpaceCond)
     joinThread(thread)
-    deinitCond(repliesSpaceCond)
-    deinitCond(jobsCond)
-    deinitLock(qLock)
+    deinitCond(state.repliesSpaceCond)
+    deinitCond(state.jobsCond)
+    deinitLock(state.lock)
 
   let regRoot = account.home & "/.config/labwc/web-apps"
   let instRoot = instancesDir(account.runtime)

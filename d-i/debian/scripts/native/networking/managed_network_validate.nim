@@ -58,8 +58,9 @@ proc validateInstalled*(): JsonNode =
   result["valid"] = %true
 
 proc selfTest*(): int =
+  result = 1
   if not schema2LiteralSelfTest() or not transportSelfTest() or not firewallSelfTest() or not proxySelfTest() or not vethTuningSelfTest() or not stackSelfTest() or not dnsCatalogSelfTest() or not candidateLiteralSelfTest() or not resourceLedgerSelfTest() or not steeringSelfTest(): return 1
-  0
+  result = 0
 
 proc printGeneration(): int =
   echo $validateInstalled()

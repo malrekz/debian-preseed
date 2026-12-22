@@ -198,7 +198,8 @@ proc lock(path:string; gid:Gid; nonblocking=false):cint =
         closeFd(result)
         return
       if cancelled() or clockMs()>=deadline:reject("model download busy")
-      sleep(50)
+      let delay=min(50'i64,deadline-clockMs())
+      if delay>0:sleep(int(delay))
   except CatchableError:
     closeFd(result)
     raise

@@ -84,7 +84,9 @@ proc reject(reactor:Reactor; index:int; message:string) =
 
 proc acceptClients(reactor:Reactor) =
   if reactor.closing: return
-  for _ in 0..<8:
+  var acceptRem = 8
+  while acceptRem > 0:
+    dec acceptRem
     var uid:uint32
     let fd=acceptPeer(reactor.listener,addr uid)
     if fd == -2: return

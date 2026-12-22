@@ -324,7 +324,7 @@ done:
 /* Concurrent bounded poll() probing of up to 32 instance sockets under ONE shared monotonic deadline.
  * Confirmed-dead ECONNREFUSED sockets matching exact owned lstat (dev, ino) are safely reaped. */
 #define WC_PROBE_BATCH_MAX 32
-static int wc_probe_batch(const char *const *paths, int count, uint32_t expected_uid,
+static int wc_probe_batch(char *const *paths, int count, uint32_t expected_uid,
                           const char *required_label, const char *req, size_t req_len,
                           char *resp_buf, size_t stride, int *resp_lens, int timeout_ms,
                           int reap_dead) {
@@ -455,7 +455,7 @@ static int wc_probe_batch(const char *const *paths, int count, uint32_t expected
 }
 
 /* Shared bounded child runner using pidfd + pidfd_send_signal (zero PID-reuse risk, zero polling). */
-static int wc_run_bounded(const char *const *argv, char *out, size_t cap,
+static int wc_run_bounded(char *const *argv, char *out, size_t cap,
                           size_t *out_len, int timeout_ms, int *exit_code) {
     if (!argv || !argv[0] || !exit_code) return -1;
     *exit_code = -1;
@@ -556,7 +556,7 @@ static int wc_run_bounded(const char *const *argv, char *out, size_t cap,
 }
 
 /* Shared inotify-driven wait until every named socket disappears from dir. Zero polling. */
-static int wc_wait_sockets_retired(const char *dir, const char *const *paths,
+static int wc_wait_sockets_retired(const char *dir, char *const *paths,
                                    int count, int timeout_ms) {
     if (!dir || !paths || count <= 0) return 0;
     int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
@@ -633,10 +633,11 @@ proc runBoundedProcess*(argv: seq[string]; maxOutput = 0;
   result.exitCode = int(code)
 
 proc waitSocketsRetired*(dir: string; paths: seq[string]; timeoutMs = 10_000): bool =
+  result = false
   if paths.len == 0: return true
   let cpaths = allocCStringArray(paths)
   defer: deallocCStringArray(cpaths)
-  waitSocketsRetiredRaw(dir.cstring, cpaths, cint(paths.len), cint(timeoutMs)) == 0
+  result = waitSocketsRetiredRaw(dir.cstring, cpaths, cint(paths.len), cint(timeoutMs)) == 0
 
 proc redactLogLine*(line: string): string =
   ## Shared log redactor: strips URL query strings, fragments, auth headers, cookies, and tokens.
@@ -718,6 +719,7 @@ proc sendControlFrame*(fd: cint; node: JsonNode): bool =
 
 proc recvControlFrame*(fd: cint; node: var JsonNode): int =
   ## Returns 1 on valid JSON frame, 0 on EAGAIN, -1 on EOF/error.
+  result = -1
   var buf = newString(maxControlFrame + 1)
   let n = recvFrameRaw(fd, addr buf[0], csize_t(buf.len))
   if n == -2: return 0
@@ -726,13 +728,14 @@ proc recvControlFrame*(fd: cint; node: var JsonNode): int =
   try:
     node = parseJson(buf)
     if node.kind != JObject: return -1
-    1
+    result = 1
   except CatchableError:
-    -1
+    result = -1
 
 proc recvControlFrameWait*(fd: cint; node: var JsonNode; timeoutMs = 200): int =
   ## Bounded wait for one SOCK_SEQPACKET frame from a freshly accepted peer socket.
   ## Prevents connect-before-send EAGAIN races; returns 1 on valid JSON, -1 on timeout/error.
+  result = -1
   var buf = newString(maxControlFrame + 1)
   let n = recvFrameWaitRaw(fd, addr buf[0], csize_t(buf.len), cint(timeoutMs))
   if n <= 0: return -1
@@ -740,9 +743,9 @@ proc recvControlFrameWait*(fd: cint; node: var JsonNode; timeoutMs = 200): int =
   try:
     node = parseJson(buf)
     if node.kind != JObject: return -1
-    1
+    result = 1
   except CatchableError:
-    -1
+    result = -1
 
 proc sendInstanceCommand*(sockPath: string; uid: uint32; verb: string;
                           extra: JsonNode = nil; timeoutMs = 2000;
@@ -824,7 +827,7 @@ proc queryLiveInstances*(runtimeDir: string; uid: uint32; idFilter = "";
     var respLens = newSeq[cint](batchLen)
     let rc = probeBatchRaw(cpaths, cint(batchLen), uid, label.cstring, req.cstring,
       csize_t(req.len), addr respBuf[0], csize_t(stride), addr respLens[0], 400,
-      cint(ord(reapDeadSockets)))
+      (if reapDeadSockets: 1.cint else: 0.cint))
     deallocCStringArray(cpaths)
     if rc == 0:
       for i in 0..<batchLen:

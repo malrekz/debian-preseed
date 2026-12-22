@@ -1,5 +1,5 @@
 # Private setup regression entrypoint, never installed or staged by the installer.
-import std/json
+import std/[json, strutils, tables]
 
 proc testTable(node:JsonNode):Table[string,string] =
   require(node.kind==JObject,"fixture mapping expected")
@@ -62,7 +62,8 @@ proc fixtureMain():int =
       answer = %* {"status": status, "stdout": $cast[cstring](addr outbuf[0]),
                   "stderr": $cast[cstring](addr errbuf[0])}
     of "lock":
-      let fd=setupLock(testPath(args[0],root).cstring)
+      let lockPath=testPath(args[0],root)
+      let fd=setupLock(lockPath.cstring)
       answer = %(fd>=0)
       if fd>=0:discard posix.close(fd)
     else:

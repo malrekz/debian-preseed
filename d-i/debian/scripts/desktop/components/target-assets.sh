@@ -620,7 +620,8 @@ desktop_stage_target_assets() {
   # the on-demand kwalletd6 compatibility daemon.
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/systemd/user/labwc-kwallet-portal.service __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/systemd/user/labwc-kwallet-portal.service 0644
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/systemd/user/labwc-kwallet-portal.service "${DIR_USR_LOCAL_SHARE}/labwc-app/defaults/labwc-kwallet-portal.service" 0644
-  desktop_stage_role_asset hooks/target/usr/local/libexec/desktop/labwc-hyprpolkit-agent __INSTALLER_PATH_DIR_USR_LOCAL__/libexec/labwc-hyprpolkit-agent 0755 || return 1
+  desktop_stage_role_asset hooks/target/usr/local/libexec/desktop/labwc-polkit-agent __INSTALLER_PATH_DIR_USR_LOCAL__/libexec/labwc-polkit-agent 0755 || return 1
+  desktop_stage_role_asset hooks/target/etc/systemd/desktop/user/labwc-polkit-agent.service "${DIR_SYSTEMD_USER}/labwc-polkit-agent.service" 0644 || return 1
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/systemd/user/labwc-output-watch.service __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/systemd/user/labwc-output-watch.service 0644
   # The DevOps class helper renders and publishes the Codex units, environment
   # policy, and readiness helper before the desktop role runs. Do not copy the
@@ -980,7 +981,7 @@ __INSTALLER_PATH_DIR_USR_BIN__/update-mime-database __INSTALLER_PATH_DIR_USR_SHA
   desktop_stage_role_asset hooks/target/usr/local/share/desktop/applications/show-desktop.desktop.tmpl __INSTALLER_PATH_DIR_USR_LOCAL__/share/applications/show-desktop.desktop 0644
   desktop_normalize_public_desktop_directories
   desktop_stage_role_asset hooks/target/usr/local/share/desktop/applications/labwc-tweaks.desktop.tmpl __INSTALLER_PATH_DIR_USR_LOCAL__/share/applications/labwc-tweaks.desktop 0644
-  desktop_stage_role_asset hooks/target/usr/local/share/desktop/applications/hyprpolkitagent.desktop.tmpl __INSTALLER_PATH_DIR_USR_LOCAL__/share/applications/hyprpolkitagent.desktop 0644
+  desktop_stage_role_asset hooks/target/usr/local/share/desktop/applications/labwc-polkit-agent.desktop.tmpl __INSTALLER_PATH_DIR_USR_LOCAL__/share/applications/labwc-polkit-agent.desktop 0644
   desktop_stage_role_asset hooks/target/usr/local/share/desktop/icons/hicolor/64x64/apps/show-desktop.png __INSTALLER_PATH_DIR_USR_LOCAL__/share/icons/hicolor/64x64/apps/show-desktop.png 0644
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/mako/config.tmpl __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/mako/config 0644
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/satty/config.toml.tmpl __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/satty/config.toml 0644

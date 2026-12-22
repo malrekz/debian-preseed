@@ -876,7 +876,6 @@ installer_systemd_dropin_dir() {
     user/foot-server.socket) printf '%s\n' "$DIR_SYSTEMD_USER_FOOT_SERVER_SOCKET_DROPIN" ;;
     user/gvfs-daemon.service) printf '%s\n' "$DIR_SYSTEMD_USER_GVFS_DAEMON_DROPIN" ;;
     user/gvfs-udisks2-volume-monitor.service) printf '%s\n' "$DIR_SYSTEMD_USER_GVFS_UDISKS2_VOLUME_MONITOR_DROPIN" ;;
-    user/hyprpolkitagent.service) printf '%s\n' "$DIR_SYSTEMD_USER_HYPRPOLKITAGENT_DROPIN" ;;
     user/labwc-bitwarden-.service) printf '%s\n' "$DIR_SYSTEMD_USER_LABWC_BITWARDEN_FAMILY_DROPIN" ;;
     user/labwc-compat-.service) printf '%s\n' "$DIR_SYSTEMD_USER_LABWC_COMPAT_FAMILY_DROPIN" ;;
     user/labwc-devops-.service) printf '%s\n' "$DIR_SYSTEMD_USER_LABWC_DEVOPS_FAMILY_DROPIN" ;;

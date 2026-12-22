@@ -1,6 +1,7 @@
 # The diagnostics executable shares read-only inventory and the protocol
 # grammar with the owner, but has no daemon entrypoint or sysfs write rules.
 {.emit: """
+#include <string.h>
 static int zr_connect_owner(const char *path, int timeout) {
     struct sockaddr_un a;
     struct stat before, after;

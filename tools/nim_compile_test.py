@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Manually compile every installer-owned Nim target on a trusted Debian checkout.
+"""Manually compile every installer-owned Nim target on a trusted Linux amd64 checkout.
 
 The user explicitly invokes this developer convenience command. It may install
 build prerequisites using interactive sudo/APT, but compiles as the invoking
@@ -210,6 +210,7 @@ GENERAL_DIAGNOSTIC = re.compile(
     r'(?P<message>.*)$', re.IGNORECASE)
 C_DIAGNOSTIC_CONTEXT = re.compile(
     r'^(?P<path>.+?): (?P<context>In function .+|At top level):$')
+C_DIAGNOSTIC_SNIPPET = re.compile(r'^\s*\d+\s*\|')
 DIAGNOSTIC_CATEGORY = re.compile(r'(?:^|\s+)\[([A-Za-z][A-Za-z0-9_]*|-W[^\]]+)\]$')
 # These are Nim build progress categories, not source diagnostics. Preserve
 # the original lines in compile.log and do not count them in strict mode.
@@ -224,6 +225,11 @@ AUDIT_WARNING_CATEGORIES = ('-Wmaybe-uninitialized', '-Wdiscarded-qualifiers',
 DIAGNOSTIC_ORIGINS = ('source', 'nim-library', 'nim-generated-c', 'other')
 NIM_CACHE_NAMES = frozenset(('cache-release', 'cache-audit', 'cache-test'))
 NIM_LIBRARY = Path('/usr/lib/nim/lib')
+NIM_STDLIB_BARE_BASENAMES = frozenset(('iterators.nim', 'iterators_1.nim'))
+ACTIONABLE_NIM_C_WARNINGS = frozenset(('-Wbool-compare', '-Wmaybe-uninitialized',
+                                       '-Wunused-but-set-variable'))
+UPSTREAM_NIM_C_WARNINGS = frozenset(('-Wdiscarded-qualifiers', '-Wunused-label',
+                                     '_GNU_SOURCE redefined'))
 
 
 def diagnostic_source(path: str, work: Path, inputs: dict[str, str]) -> str | None:
@@ -238,7 +244,8 @@ def diagnostic_source(path: str, work: Path, inputs: dict[str, str]) -> str | No
     return inputs.get(candidate.as_posix())
 
 
-def diagnostic_origin(path: str | None, source: str | None, work: Path) -> str:
+def diagnostic_origin(path: str | None, source: str | None, work: Path,
+                      phase: str | None = None) -> str:
     if source is not None:
         return 'source'
     if path:
@@ -246,6 +253,10 @@ def diagnostic_origin(path: str | None, source: str | None, work: Path) -> str:
         # Match lexical paths from compiler diagnostics only; never open files
         # named by untrusted diagnostic output. A staged source wins above.
         if candidate.is_absolute() and '..' not in candidate.parts and candidate.is_relative_to(NIM_LIBRARY):
+            return 'nim-library'
+        if (phase in (None, 'c-compiler') and not candidate.is_absolute()
+                and len(candidate.parts) == 1
+                and candidate.name in NIM_STDLIB_BARE_BASENAMES):
             return 'nim-library'
         if candidate.is_absolute():
             try:
@@ -310,7 +321,7 @@ def parse_diagnostics(lines, *, work: Path, inputs: dict[str, str], log: str,
                 current['category'] = '_GNU_SOURCE redefined'
             path = fields.get('path')
             source = diagnostic_source(path, work, inputs) if path else None
-            current['origin'] = diagnostic_origin(path, source, work)
+            current['origin'] = diagnostic_origin(path, source, work, phase=phase)
             current['location_origin'] = current['origin']
             if phase == 'c-compiler':
                 current['root_cause_status'] = 'unverified'
@@ -328,7 +339,7 @@ def parse_diagnostics(lines, *, work: Path, inputs: dict[str, str], log: str,
                         'c-location')
                     # Preserve explicit GCC context, never infer a function
                     # for a different file from potentially interleaved logs.
-                    if c_context is not None and c_context['path'] == path:
+                    if c_context is not None and (isolated_compiler or c_context['path'] == path):
                         current['c_context'] = c_context['context']
                         current['context_confidence'] = ('single-compiler-invocation'
                                                          if isolated_compiler else 'unverified-mixed-log')
@@ -348,6 +359,7 @@ def parse_diagnostics(lines, *, work: Path, inputs: dict[str, str], log: str,
             c_context = None
         elif current is not None and (line.startswith((' ', '\t', 'Expected ', 'Expression:',
                                                         'candidates ', 'ambiguous identifier:'))
+                                      or C_DIAGNOSTIC_SNIPPET.match(line)
                                       or not line):
             current['details'].append(line)
         else:
@@ -558,18 +570,45 @@ def compiler_evidence(work: Path, inputs: dict[str, str], generated: dict | None
         yield evidence, stderr
 
 
+def annotate_eqcopy_colontmp_signature(diagnostics: list[dict], record: dict) -> None:
+    """Classify exact Nim-generated eqcopy temporary diagnostics.
+
+    The signature records provenance for audit reporting and never removes the
+    warning from raw diagnostics or strict-diagnostics accounting.
+    """
+    unit = record.get('unit', {})
+    if unit.get('kind') != 'nim-generated-c':
+        return
+    context_pattern = re.compile(r"In function 'eqcopy__u\d+__[A-Za-z0-9_]+'")
+    message_pattern = re.compile(
+        r"variable 'colontmp_(?:_\d+)?' set but not used "
+        r"\[-Wunused-but-set-variable=?\]")
+    for diagnostic in diagnostics:
+        if (diagnostic.get('severity') == 'warning'
+                and diagnostic.get('phase') == 'c-compiler'
+                and diagnostic.get('category') == '-Wunused-but-set-variable'
+                and context_pattern.fullmatch(diagnostic.get('c_context', ''))
+                and message_pattern.fullmatch(diagnostic.get('message', ''))):
+            diagnostic['root_cause_signature'] = {
+                'id': 'nim-eqcopy-variant-colontmp-unused',
+                'status': 'upstream-nim-codegen-signature',
+            }
+
+
 def annotate_thread_macro_signature(diagnostics: list[dict], record: dict, work: Path) -> None:
     """Recognize the recorded Nim pthread header conflict without waiving it.
 
     A generated filename or macro name alone is not root-cause evidence.
-    Require the exact Help release translation unit, the emitted empty
-    definition and GCC's adjacent previous-definition note from nimbase.h.
-    Treat this as a signature for investigation, not an upstream exemption.
+    Require an exact --threads:on release translation unit (help-gtk or
+    webapp-manager), the emitted empty definition and GCC's adjacent
+    previous-definition note from nimbase.h. Treat this as a signature for
+    investigation, not an upstream exemption.
     """
     unit = record['unit']
     if (record.get('variant') != 'release' or unit.get('kind') != 'nim-generated-c'
             or unit.get('path') not in ('cache-release/@pstd@stypedthreads.nim.c',
-                                        'cache-release/@mapplication.nim.c')):
+                                        'cache-release/@mapplication.nim.c',
+                                        'cache-release/@mmanager_main.nim.c')):
         return
     paths = (unit['path'], str(work / unit['path']))
     for warning, previous in zip(diagnostics, diagnostics[1:]):
@@ -596,6 +635,45 @@ def annotate_thread_macro_signature(diagnostics: list[dict], record: dict, work:
                     'log_line': previous['log_line']},
                 'status': 'upstream-header-conflict-signature',
             }
+
+
+def host_suite_codename(os_release: Path = Path('/etc/os-release')) -> str | None:
+    try:
+        content = os_release.read_text(encoding='utf-8')
+    except OSError:
+        return None
+    for line in content.splitlines():
+        if line.startswith('VERSION_CODENAME='):
+            value = line.split('=', 1)[1].strip().strip('"').strip("'").lower()
+            return value if re.fullmatch(r'[a-z0-9][a-z0-9._-]*', value) else None
+    return None
+
+
+def annotate_abi_floor_mismatch(row: dict, target_suite: str,
+                                host_codename: str | None) -> bool:
+    """Annotate host-suite pkg-config ABI floor failures without waiving them."""
+    if (row.get('status') != 'failed' or not host_codename or not target_suite
+            or host_codename == target_suite):
+        return False
+    pattern = re.compile(
+        r'Native dependency error:\s+(\S+)\s+requires\s+>=\s+([^;\s]+);\s+'
+        r'pkg-config detected\s+([^\s;]+)')
+    matches = []
+    for diagnostic in row.get('diagnostics', []):
+        text = diagnostic.get('message', '')
+        match = pattern.search(text)
+        if match and match.group(3) != 'unavailable':
+            entry = {'package': match.group(1),
+                     'required': match.group(2),
+                     'detected': match.group(3)}
+            if entry not in matches:
+                matches.append(entry)
+    if not matches:
+        return False
+    row['host_suite_codename'] = host_codename
+    row['abi_floor_mismatch'] = True
+    row['abi_floor_details'] = matches
+    return True
 
 
 def collect_diagnostics(row: dict, logs: Path, work: Path,
@@ -631,7 +709,8 @@ def collect_diagnostics(row: dict, logs: Path, work: Path,
             captured = parse_diagnostics(snapshot_lines(stderr), work=work,
                                          inputs=inputs, log=str(stderr),
                                          isolated_compiler=True)
-            if settled and row.get('owner') == 'help-gtk':
+            annotate_eqcopy_colontmp_signature(captured, record)
+            if settled and row.get('owner') in ('help-gtk', 'webapp-manager'):
                 annotate_thread_macro_signature(captured, record, work)
             for diagnostic in captured:
                 diagnostic['compiler_invocation'] = record['id']
@@ -747,19 +826,55 @@ def publish_matrix_report(root: Path, data: dict, *, final=False) -> None:
     expected = len(data.get('expected_owners', [])) + len(data.get('expected_lua_sources', []))
     warning_categories = dict.fromkeys(AUDIT_WARNING_CATEGORIES, 0)
     warning_categories['other'] = 0
+    actionable_summary = {
+        'nim_errors': 0,
+        'nim_warnings': 0,
+        'nim_hints': 0,
+        'authored_c_errors': 0,
+        'authored_c_warnings': 0,
+        'actionable_nim_source_c_warnings': 0,
+        'upstream_nim_codegen_warnings': 0,
+    }
     for diagnostic in setup + [d for row in rows for d in row.get('diagnostics', [])]:
-        if diagnostic.get('severity') != 'warning':
-            continue
+        severity = diagnostic.get('severity')
+        phase = diagnostic.get('phase')
+        origin = diagnostic.get('origin', 'other')
+        location_kind = diagnostic.get('location_kind')
         category = diagnostic.get('category')
         if '_GNU_SOURCE' in diagnostic.get('message', '') and 'redefined' in diagnostic.get('message', ''):
             category = '_GNU_SOURCE redefined'
+        if phase == 'nim':
+            if severity == 'error':
+                actionable_summary['nim_errors'] += 1
+            elif severity == 'warning':
+                actionable_summary['nim_warnings'] += 1
+            elif severity == 'hint':
+                actionable_summary['nim_hints'] += 1
+        elif origin == 'source' and location_kind == 'c-location':
+            if severity == 'error':
+                actionable_summary['authored_c_errors'] += 1
+            elif severity == 'warning':
+                actionable_summary['authored_c_warnings'] += 1
+        if severity != 'warning':
+            continue
         warning_categories[category if category in warning_categories else 'other'] += 1
+        if (diagnostic.get('root_cause_signature', {}).get('id')
+                == 'nim-eqcopy-variant-colontmp-unused'):
+            actionable_summary['upstream_nim_codegen_warnings'] += 1
+        elif (origin == 'source' and location_kind == 'nim-line-map'
+              and category in ACTIONABLE_NIM_C_WARNINGS):
+            actionable_summary['actionable_nim_source_c_warnings'] += 1
+        elif (not (origin == 'source' and location_kind == 'c-location')
+              and (origin in ('nim-library', 'nim-generated-c')
+                   or category in UPSTREAM_NIM_C_WARNINGS)):
+            actionable_summary['upstream_nim_codegen_warnings'] += 1
     data['summary'] = dict(expected=expected, attempted=len(rows),
                            passed=sum(row['status'] == 'passed' for row in rows),
                            failed=sum(row['status'] == 'failed' for row in rows),
                            outcome_unknown=sum(row['status'] == 'outcome-unknown' for row in rows),
                            unattempted=max(0, expected-len(rows)), diagnostics=counts,
-                           diagnostics_by_origin=origins, warning_categories=warning_categories)
+                           diagnostics_by_origin=origins, warning_categories=warning_categories,
+                           actionable_summary=actionable_summary)
     # Binary admission and diagnostic policy are independent outcomes.
     # A successful ELF is not a compilation failure when strict mode rejects
     # a warning. A nonzero compiler exit remains a failure in every mode.
@@ -824,11 +939,12 @@ def publish_matrix_report(root: Path, data: dict, *, final=False) -> None:
 
             emit('Native Nim / LuaJIT compilation report')
             for key in ('status', 'compilation_status', 'diagnostic_status', 'scope',
-                        'suite', 'profile', 'architecture', 'source_fingerprint', 'setup_stage',
-                        'hide_gcc_warnings', 'reason', 'failure_source'):
+                        'suite', 'host_suite_codename', 'profile', 'architecture', 'source_fingerprint',
+                        'setup_stage', 'hide_gcc_warnings', 'reason', 'failure_source'):
                 if key in data:
                     emit(f'{key}: {data[key]}')
             emit('Summary: ' + json.dumps(data['summary'], sort_keys=True))
+            emit('Actionable summary: ' + json.dumps(data['summary']['actionable_summary'], sort_keys=True))
             for tool, version in data.get('toolchain_versions', {}).items():
                 emit(f'Toolchain {tool}: {version}')
             for tool, failure in data.get('toolchain_probe_failures', {}).items():
@@ -846,12 +962,20 @@ def publish_matrix_report(root: Path, data: dict, *, final=False) -> None:
                 emit(f"[{row['status'].upper()}] {row.get('owner', row.get('source'))}")
                 for key in ('target_identity', 'stage', 'elapsed_seconds', 'returncode',
                             'timed_out', 'reason', 'failure_source', 'failure_log', 'logs',
+                            'host_suite_codename', 'abi_floor_mismatch', 'abi_floor_details',
                             'diagnostic_counts', 'diagnostics_by_origin', 'diagnostics_provisional',
                             'compiler_provenance_complete', 'generated_c_retention_complete',
                             'generated_c_retention_required', 'expected_variants',
                             'variant_evidence_complete', 'manual_artifacts', 'manual_artifact_errors'):
                     if key in row:
                         emit(f'  {key}: {row[key]}')
+                if row.get('abi_floor_mismatch'):
+                    details = ', '.join(
+                        f"{d['package']} >= {d['required']} (detected {d['detected']})"
+                        for d in row.get('abi_floor_details', []))
+                    emit(f"  ABI floor note: host suite '{row.get('host_suite_codename')}' is below "
+                         f"target '{data.get('suite')}' ({details}); build in a Debian "
+                         f"{data.get('suite')} environment.")
                 diagnostics = row.get('diagnostics', [])
                 for origin in ('source', 'other', 'nim-generated-c', 'nim-library'):
                     group = [d for d in diagnostics if d.get('origin', 'other') == origin]
@@ -939,7 +1063,7 @@ def dependencies(recipe: bytes, suite: str) -> list[str]:
         raise ValueError('unmapped Debian build dependencies: ' + ', '.join(sorted(missing)))
     packages = CORE_PACKAGES | {package_map[name] for name in names}
     if 'libbpf' in names:
-        packages.update(('clang-21/trixie-backports', 'libelf-dev'))
+        packages.update(('clang-21/trixie-backports' if suite == 'trixie' else 'clang-21', 'libelf-dev'))
     # Match the installer's package-specific backports policy for Nim only.
     packages.add('nim/trixie-backports' if suite == 'trixie' else 'nim')
     return sorted(packages)
@@ -1084,6 +1208,8 @@ def apt_plan_is_noop(plan: str) -> bool:
 def install_dependencies(packages: list[str], refresh: bool) -> None:
     if not Path('/usr/bin/sudo').is_file():
         raise ValueError('sudo is required for dependency installation; install prerequisites manually and use --no-install-deps')
+    if not Path('/usr/bin/apt-get').is_file() or not Path('/usr/bin/dpkg').is_file():
+        raise ValueError('APT/dpkg is required for dependency installation; install prerequisites manually and use --no-install-deps')
     apt = ['/usr/bin/apt-get', '-o', 'Acquire::Retries=2', '-o', 'Acquire::http::Timeout=30',
            '-o', 'Acquire::https::Timeout=30', '-o', 'DPkg::Lock::Timeout=60',
            '-o', 'Acquire::AllowInsecureRepositories=false',
@@ -1346,6 +1472,8 @@ Path('policy-validation.json').write_text(json.dumps({
 
 
 def lua_members(source: dict[str, bytes]) -> list[str]:
+    # Scoped to installer/native LuaJIT consumers; WirePlumber scripts (e.g.
+    # p15s-speaker-profile.lua) execute in WirePlumber's Lua 5.4 runtime.
     webapps_lua = 'hooks/target/etc/labwc/web-apps/'
     managed_net_lua = 'hooks/target/etc/labwc/managed-network/'
     required = {APPLICATION_PROFILES, APPLICATION_POLICY, APPLICATION_GENERATOR,
@@ -1354,13 +1482,15 @@ def lua_members(source: dict[str, bytes]) -> list[str]:
                 webapps_lua + 'defaults.lua', webapps_lua + 'policy.lua',
                 managed_net_lua + 'defaults.lua', managed_net_lua + 'profiles.lua',
                 managed_net_lua + 'backends.lua', managed_net_lua + 'proxies.lua',
-                managed_net_lua + 'limits.lua'}
+                managed_net_lua + 'limits.lua', managed_net_lua + 'firewall.lua.tmpl',
+                managed_net_lua + 'dns.lua.tmpl', managed_net_lua + 'veth.lua.tmpl'}
     if not required.issubset(source):
         raise ValueError('incomplete native Lua/policy inputs: ' + ', '.join(sorted(required - source.keys())))
     return sorted(name for name in source if
                   (name.endswith('.lua') and (name.startswith('scripts/native/') or
                                              name.startswith((MANAGED_LUA, TOMAT_LUA, webapps_lua, managed_net_lua)))) or
-                  (name.startswith(MANAGED_LUA) and name.endswith('.lua.template')))
+                  (name.startswith(MANAGED_LUA) and name.endswith('.lua.template')) or
+                  (name.startswith(managed_net_lua) and name.endswith('.lua.tmpl')))
 
 
 def compile_lua(root: Path, source: dict[str, bytes], renderer: Renderer, timeout: int):
@@ -1423,6 +1553,7 @@ def compile_lua(root: Path, source: dict[str, bytes], renderer: Renderer, timeou
 def run_matrix(root: Path, source: dict, values: dict, fingerprint: str,
                suite: str, profile: str, arch: str, owners: list[str], projection: str,
                packages: list[str], args) -> int:
+    host_codename = host_suite_codename()
     result = {'scope': 'manual host compile-only; no runtime or installer acceptance',
               'suite': suite, 'profile': profile, 'architecture': arch,
               'profile_selection': 'explicit' if args.profile_explicit else 'default-rendering-profile',
@@ -1434,12 +1565,14 @@ def run_matrix(root: Path, source: dict, values: dict, fingerprint: str,
               'verbose': args.verbose, 'hide_gcc_warnings': args.hide_gcc_warnings,
               'compiler_evidence_format': 'per-gcc-invocation-v3',
               'status': 'incomplete', 'setup_stage': 'prerequisites'}
+    if host_codename:
+        result['host_suite_codename'] = host_codename
     publish_matrix_report(root, result)
     if not args.no_install_deps:
         install_dependencies(packages, args.refresh_apt)
     else:
         print('Dependency installation skipped (--no-install-deps); using existing development headers and pkg-config metadata.', flush=True)
-    print('Checking compiler toolchain on this Debian host:', flush=True)
+    print('Checking compiler toolchain on this Linux host:', flush=True)
     result['setup_stage'] = 'toolchain'
     result['toolchain_versions'] = {}
     result['toolchain_probe_failures'] = {}
@@ -1542,6 +1675,7 @@ def run_matrix(root: Path, source: dict, values: dict, fingerprint: str,
             print(f'FAILED {kind}: {error}', file=sys.stderr, flush=True)
         row['elapsed_seconds'] = round(time.monotonic() - started, 3)
         collect_diagnostics(row, logs, work, inputs, expect_retained_c=args.keep_cache)
+        annotate_abi_floor_mismatch(row, suite, host_codename)
         report(logs / 'result.json', row)
         result['results'].append(row)
         publish_matrix_report(root, result)
@@ -1621,7 +1755,7 @@ def run_matrix(root: Path, source: dict, values: dict, fingerprint: str,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--suite', choices=SUITES, help='defaults to the running Debian codename; must match the host')
+    parser.add_argument('--suite', choices=SUITES, help='target suite (defaults to the running codename if forky/trixie, else forky)')
     parser.add_argument('--profile', help='desktop rendering profile, not detected hardware (default: btrfs-de-p15s)')
     parser.add_argument('--owner', action='append', help='compile only this owner; repeat for multiple owners')
     parser.add_argument('--list', action='store_true', help='list discovered owners and dependencies; no APT or compilation')
@@ -1650,12 +1784,19 @@ def main() -> int:
     try:
         if os.getuid() == 0 or os.getuid() != os.geteuid():
             raise ValueError('run as your normal user, not sudo or root')
-        release = platform.freedesktop_os_release()
-        suite = args.suite or release.get('VERSION_CODENAME')
-        if (platform.system() != 'Linux' or platform.machine() != 'x86_64'
-                or release.get('ID') != 'debian' or suite not in SUITES
-                or release.get('VERSION_CODENAME') != suite):
-            raise ValueError('requires a matching Debian Forky or Trixie amd64 host')
+        if platform.system() != 'Linux' or platform.machine() != 'x86_64':
+            raise ValueError('requires a Linux amd64 host')
+        try:
+            release = platform.freedesktop_os_release()
+        except OSError:
+            release = {}
+        host_id = release.get('ID') or 'unknown'
+        host_codename = release.get('VERSION_CODENAME') or 'unknown'
+        suite = args.suite or (host_codename if host_codename in SUITES else 'forky')
+        if not args.no_install_deps and (host_id != 'debian' or host_codename != suite):
+            print(f'Note: host is {host_id} ({host_codename}); target suite is {suite}. '
+                  'Pass --no-install-deps if APT cannot satisfy suite-specific prerequisites.',
+                  flush=True)
         arch = 'amd64'
         os.umask(0o077)
         source, values, fingerprint = load_source(suite, args.profile)

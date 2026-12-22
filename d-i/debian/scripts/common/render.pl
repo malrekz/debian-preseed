@@ -519,7 +519,7 @@ sub render_common_bytes {
     }
     if (($result =~ /__THEME_[A-Z0-9]+(?:_[A-Z0-9]+)*__/
             || has_prefix($member, $options->{target}) && index($result, '__THEME_') >= 0)
-            && has_prefix($member, @{$options}{qw(target desktop firstboot)})) {
+            && has_prefix($member, @{$options}{qw(target desktop firstboot)}, "$options->{scripts}/native")) {
         $result = theme_bytes($result, $themes, $options->{target}, $member eq $options->{'appearance-registry'});
     }
     return $result;

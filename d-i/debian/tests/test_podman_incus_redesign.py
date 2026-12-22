@@ -1374,7 +1374,7 @@ class IntegrationContractTests(unittest.TestCase):
         self.assertIn('devops_processes=$(/usr/bin/python3 -I -B /var/lib/firstboot/lib/service-account-processes.py "$uid")', firstboot)
         self.assertNotIn('ps -U', firstboot)
         for process in ('pipewire', 'wireplumber', 'mako', 'gpg-agent', 'ssh-agent',
-                        'dbus-broker', 'hyprpolkitagen', 'xdg-desktop-por'):
+                        'dbus-broker', 'polkit-mate-aut', 'xdg-desktop-por'):
             self.assertIn(process, firstboot)
         with mock.patch.object(HOST, 'run', return_value='') as run:
             HOST.service_command(['/usr/bin/true'])

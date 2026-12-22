@@ -60,7 +60,7 @@ class LLVMRuntimeSelectionTests(unittest.TestCase):
                 self.assertFalse(GENERIC & packages, f"{suite}/{role} selects generic LLVM aliases")
                 for major, closure in LLVM_CLOSURES.items():
                     suffix = {
-                        "21": "trixie-backports",
+                        "21": "" if suite == "forky" else "trixie-backports",
                         "22": "" if suite == "forky" else "forky",
                         "24": "",  # Package-scoped pin, not a dependency release override.
                     }[major]
@@ -71,16 +71,35 @@ class LLVMRuntimeSelectionTests(unittest.TestCase):
 
     def test_policy_contains_one_archive_for_the_complete_llvm21_closure(self):
         for suite in ("forky", "trixie"):
-            archive = "trixie-backports"
-            origin = "Debian Backports"
+            archive = "forky" if suite == "forky" else "trixie-backports"
+            origin = "Debian" if suite == "forky" else "Debian Backports"
             for family in ("desktop", "server"):
                 path = ROOT / suite / "hooks/target/etc/apt" / family / "preferences.d/20-vendors.pref"
                 text = payload_read_text(path)
                 self.assertIn("libclang-rt-21-dev", text)
                 self.assertNotIn("Pin: origin apt.llvm.org\nPin-Priority: 1001", text)
                 self.assertRegex(text, rf"Package: [^\n]*libclang-rt-21-dev[^\n]*\nPin: release o={origin},n={archive}\nPin-Priority: 1001")
+                if suite == "forky":
+                    self.assertRegex(
+                        text,
+                        r"Package: [^\n]*libllvm21[^\n]*\nPin: release o=Debian Backports,n=trixie-backports\nPin-Priority: -1",
+                    )
+                    legacy_pref = payload_read_text(
+                        ROOT / suite / "hooks/target/etc/apt" / family / "preferences.d/optional/nvidia-legacy.pref"
+                    )
+                    self.assertNotIn("src:wayland:any libllvm21", legacy_pref)
                 self.assertIn("Pin: origin apt.llvm.org\nPin-Priority: -1", text)
                 self.assertIn("Pin: release n=llvm-toolchain", text)
+        base_cfg = payload_read_text(ROOT / "forky/classes/class-select/role/desktop/base.cfg")
+        base_tokens = set()
+        for line in base_cfg.splitlines():
+            if line.startswith("d-i pkgsel/include string "):
+                base_tokens.update(line.split()[3:])
+        for pkg in (
+            "clang-21", "libllvm21", "libclang1-21",
+            "libclang-common-21-dev", "libclang-cpp21", "llvm-21-linker-tools",
+        ):
+            self.assertIn(pkg, base_tokens)
 
     def test_experimental_llvm24_is_binary_pinned_and_source_only_pin_is_absent(self):
         for suite in ("forky", "trixie"):

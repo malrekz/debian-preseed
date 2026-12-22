@@ -58,6 +58,7 @@ proc configWatchPollRaw(fd: cint): cint {.importc: "mn_config_watch_poll", nodec
 proc configWatchCloseRaw(fd: cint) {.importc: "mn_config_watch_close", nodecl.}
 
 type
+  ResourceOwner* = tuple[uid:uint32, identity:string]
   CandidateMember* = enum cmDefaults, cmProfiles, cmBackends, cmProxies,
     cmFirewall, cmDns, cmVeth, cmLimits
   CandidateSources* = array[CandidateMember,string]
@@ -435,7 +436,7 @@ proc selectDnsEndpoint*(candidate:CandidateGeneration; selected:var EffectiveCan
   if host:
     if hostPrivacy:
       check((address==hostPrivacyAddress and selected.transport.profile.ipv4!=frDisabled) or
-        (candidate.dns.applicationIpv6 and ula[0]==0xfd'u8 and address== $ulaDnsAddress(ula) and
+        (candidate.dns.applicationIpv6 and ula[0]==0xfd'u8 and address == $ulaDnsAddress(ula) and
           selected.transport.profile.ipv6!=frDisabled),
         "dns.owner","host privacy resolver family disabled or foreign")
     else:
@@ -669,7 +670,7 @@ proc resolveCandidate*(candidate: CandidateGeneration;
                        identity = "application";
                        scope = prefScopeNamed): EffectiveCandidate =
   ## Pure fixture/owner-selected source. Desktop callers use the pinned lookup.
-  let (selected, _) = projectAppSelector(candidate, defaultsSource, authenticatedOverlay, identity, scope)
+  let (selected, _, _) = projectAppSelector(candidate, defaultsSource, authenticatedOverlay, identity, scope)
   resolveSelection(candidate, selected)
 
 proc resolvePinnedDesktop*(candidate:CandidateGeneration; identity:string):EffectiveCandidate =
@@ -753,7 +754,7 @@ proc compileCandidateOutbound*(candidate:CandidateGeneration; selected:Effective
         grant.address in [hostStubAddress,hostStubAddress6]
       else:
         grant.address==hostPrivacyAddress or
-          (candidate.dns.applicationIpv6 and ula[0]==0xfd'u8 and grant.address== $ulaDnsAddress(ula))
+          (candidate.dns.applicationIpv6 and ula[0]==0xfd'u8 and grant.address == $ulaDnsAddress(ula))
     check(expected[family]=={} and grant.port==port and port in 1..65535 and
       (if family==IpAddressFamily.IPv4:inventory.ipv4Ready and
         selected.transport.profile.ipv4!=frDisabled
@@ -2153,8 +2154,8 @@ proc routedFirewallSelfTest*():bool =
       dns6.flowCeiling!=accelerated6.flowCeiling:return false
   for line in dns6.stage.splitLines:
     if ("cache_candidates" in line or "create set" in line) and selected.dnsAddress in line:return false
-  var dual=only6
-  dual.ipv4Ready=true
+  var dualStack=only6
+  dualStack.ipv4Ready=true
   var both=selected
   both.secondaryDns=WorkloadDnsGrant(address:selected.dnsAddress,port:5300,protocols:{fpTcp,fpUdp})
   both.dnsAddress=c.dns.applicationAddress
@@ -2163,7 +2164,7 @@ proc routedFirewallSelfTest*():bool =
     dualProjection.cells.add(TupleCell(remote:Cidr(address:parseIpAddress(both.dnsAddress),bits:32),
       endpoint:epManagedDns,protocol:protocol,zone:0,
       ports: @[PortInterval(first:53,last:53)]))
-  let dualDns=compileRoutedFirewall(c,both,dualProjection,dual,reservation)
+  let dualDns=compileRoutedFirewall(c,both,dualProjection,dualStack,reservation)
   if dualDns.secondaryDns!=both.secondaryDns or dualDns.flowCeiling!=dns6.flowCeiling or
       "ip daddr 10.0.2.3 tcp dport 53 ct direction original" notin dualDns.stage or
       "ip6 daddr fd12:3456:789a:c000::53 tcp dport 53 ct direction original" notin dualDns.stage:
@@ -2361,7 +2362,9 @@ proc privateStartupBatch*(candidate:CandidateGeneration; selected:EffectiveCandi
     check(group.backend.driver in {dkTproxy,dkTunnel} and
       group.backend.processes in 1..2046 and group.channels!={} and
       group.channels<={channelTcp,channelUdp},"proxy.nft","invalid engine scope plan")
-    for child in 0..<group.backend.processes:
+    var remaining = group.backend.processes
+    while remaining > 0:
+      dec remaining
       check(ordinal<scopes.engines.len and ordinal<2046,"proxy.nft","missing engine scope")
       let scope=scopes.engines[ordinal]
       let role=if group.backend.driver==dkTproxy:"srtproxy" else:"srtunnel"
@@ -2670,7 +2673,7 @@ proc privateStartupPolicySelfTest*():bool =
     var scopedSelection=selected
     scopedSelection.transport.profile.firewall="remote_access"
     let startup=privateStartupProjection(scoped,scopedSelection,projection,true,false)
-    if startup.cells.len!=1 or startup.cells[0].ports!= @[PortInterval(first:3389,last:3389)]:return false
+    if startup.cells.len!=1 or startup.cells[0].ports != @[PortInterval(first:3389,last:3389)]:return false
     scopedSelection.transport.profile.firewall="unknown"
     try:
       discard privateStartupProjection(scoped,scopedSelection,projection,true,false)
@@ -3154,8 +3157,8 @@ proc webappNetworkProjectionJson*(candidate: CandidateGeneration): JsonNode =
     let topo = candidate.transport.topologies[p.namespace]
     let fw = candidate.firewall.policies[p.firewall]
     let proxied = p.channels[channelTcp].enabled and
-      candidate.transport.strategies.hasKey(p.channels[channelTcp].backend) and
-      candidate.transport.strategies[p.channels[channelTcp].backend].driver in {dkTproxy, dkTunnel}
+      candidate.transport.strategies.hasKey(p.channels[channelTcp].strategy) and
+      candidate.transport.strategies[p.channels[channelTcp].strategy].driver in {dkTproxy, dkTunnel}
     profilesObj[name] = %*{
       "enabled": p.enabled,
       "tcp": p.channels[channelTcp].enabled,
@@ -3287,7 +3290,7 @@ proc candidateLiteralSelfTest*(): bool =
   if projectLiteral("return {schema=2, nested={b={{ok=true}}, a={1,2}}}","fixture") !=
       """{"nested":{"a":[1,2],"b":[{"ok":true}]},"schema":2}""": return false
   let node = parseManagedJson(projectLiteral(
-    "return {schema=2,display={window_id=''},network={enabled=true,profile='custom',proxy='profile'}}","fixture",true),immutableFileBytes)
+    "return {schema=2,display={window_id=''},network={enabled=true,profile='custom',proxy='profile'}}","fixture"),immutableFileBytes)
   let selectors = parseSelectors(node,"fixture")
   if selectors.network != "custom" or selectors.disabled or selectors.forbidProxy: return false
   var rejected = false
@@ -3296,7 +3299,7 @@ proc candidateLiteralSelfTest*(): bool =
   if not rejected: return false
   rejected = false
   try: discard parseSelectors(parseManagedJson(projectLiteral(
-    "return {schema=2,network={enabled=true,profile='custom',proxy='profile',backend='host'}}","fixture",true),
+    "return {schema=2,network={enabled=true,profile='custom',proxy='profile',backend='host'}}","fixture"),
     immutableFileBytes),"fixture")
   except ValueError: rejected = true
   if not rejected:return false
@@ -3370,7 +3373,6 @@ proc candidateLiteralSelfTest*(): bool =
   true
 
 type
-  ResourceOwner* = tuple[uid:uint32, identity:string]
   ReservationId* = uint64
   ReservationPhase* = enum rpPreparing,rpActive,rpRetiring,rpQuarantined
   LeasePreparationRole* = enum lpWorkload,lpPrivateProxy
@@ -3459,7 +3461,7 @@ proc claimedEngineCpus(ledger:ResourceLedger):seq[int] =
   # Each graph must retain disjoint process sets for its own worker and
   # queue receipts. Independent leases may deliberately share logical
   # CPUs; the existing worker/process ceilings remain globally additive.
-  for _,record in ledger.records:
+  for record in ledger.records.values:
     var seen=initHashSet[int]()
     for cpus in record.engineCpuSets:
       check(validCpuIds(cpus),"limits.affinity","invalid retained engine CPU set")
@@ -3474,8 +3476,8 @@ proc ledgerResourceSummary*(ledger:ResourceLedger):JsonNode =
   ## measured RSS, live socket/flow counts or current traffic rates.
   var phases:array[ReservationPhase,int]
   var infrastructure:array[ReservationPhase,int]
-  for _,record in ledger.records:inc phases[record.phase]
-  for _,record in ledger.infrastructure:inc infrastructure[record.phase]
+  for record in ledger.records.values:inc phases[record.phase]
+  for record in ledger.infrastructure.values:inc infrastructure[record.phase]
   result= %*{"reserved":resourceBudgetJson(ledger.total),"retained_host_slots":ledger.hostSlots,
     "workload_reservations":ledger.records.len,"infrastructure_reservations":ledger.infrastructure.len}
   result["workload_phases"]=newJObject()
@@ -3505,7 +3507,7 @@ proc fitPrivateWorkers*(ledger:ResourceLedger; candidate:CandidateGeneration;
     let used=ledger.ownerUsage.getOrDefault(owner)[capWorkers]
     workers=min(workers,candidate.transport.perUid[capWorkers]-ledger.uidUsage.getOrDefault(owner.uid)[capWorkers])
     workers=min(workers,selected.transport.classLimits[capWorkers]-used)
-    for _,record in ledger.records:
+    for record in ledger.records.values:
       if record.owner==owner and record.generation!=candidate.digest:
         workers=min(workers,record.admittedCeiling[capWorkers]-used)
   # Reserve fixed groups and one slot per adaptive process first.
@@ -3787,8 +3789,8 @@ proc verifyPoolOccupancy(ledger:ResourceLedger) =
       memory<=high(int64)-bytes,"limits.bpf","invalid map or memory occupancy")
     expected[pool]=used+amount
     if bytes>0:expectedMemory[pool]=memory+bytes
-  for _,record in ledger.records:includeOwner(record.pool,record.budget)
-  for _,record in ledger.infrastructure:
+  for record in ledger.records.values:includeOwner(record.pool,record.budget)
+  for record in ledger.infrastructure.values:
     if record.kind==ikBpfPool:
       check(record.pool==0,"limits.bpf","nested map pool")
     else:includeOwner(record.pool,record.budget)
@@ -3820,7 +3822,7 @@ proc reserveInfrastructure*(ledger:var ResourceLedger; candidate:CandidateGenera
     check(resources[capInstances]==1 and resources[capProcesses]>0,
       "limits.infrastructure","shared service instance and processes must be charged")
     checkPoolEntries(ledger,pool,resources)
-  for _,record in ledger.infrastructure:
+  for record in ledger.infrastructure.values:
     check(record.kind!=kind,
       "limits.infrastructure","duplicate shared owner across generations")
   check(ledger.generationRefs.hasKey(candidate.digest) or
@@ -3913,7 +3915,7 @@ proc confirmInfrastructureRetired*(ledger:var ResourceLedger; id:ReservationId) 
 proc verifyHostSlotInventory(ledger:ResourceLedger; maximum:int):HashSet[int] =
   check(maximum>=0,"veth.host.max_leases","invalid physical slot capacity")
   result=initHashSet[int]()
-  for _,record in ledger.records:
+  for record in ledger.records.values:
     check(record.hostSlots in 0..1,"veth.host","invalid lease slot charge")
     if record.hostSlots==0:
       check(record.hostSlot == -1,"veth.host","non-veth lease owns a slot")
@@ -4030,7 +4032,7 @@ proc verifyLedgerLimits*(ledger: ResourceLedger; candidate: CandidateGeneration;
     "defaults.configuration.max_identities","retained identities exceed candidate")
   check(ledger.generationRefs.len<=candidate.transport.lifecycle.retainedGenerations,
     "defaults.lifecycle.transaction.retained_generations","retained generations exceed candidate")
-  for uid, used in ledger.uidUsage:
+  for used in ledger.uidUsage.values:
     checkReservation(zero,used,candidate.transport.perUid,"limits.per_uid")
   for owner, used in ledger.ownerUsage:
     check(selectedClasses.hasKey(owner),"limits.classes","retained owner missing current class")
@@ -4089,7 +4091,7 @@ proc reserveCandidate*(ledger: var ResourceLedger; candidate: CandidateGeneratio
   # While an old generation is still alive its admitted ceiling also
   # constrains overlapping preparation; it is not a new policy selection.
   # No multiplication by generation, lease, worker or profile is permitted.
-  for _, record in ledger.records:
+  for record in ledger.records.values:
     if record.owner==owner and record.generation!=candidate.digest:
       checkReservation(ownerUsed,resources,record.admittedCeiling,"limits.retained_generation")
   check(ledger.next<high(ReservationId),"limits","reservation identifier exhausted")
@@ -4169,7 +4171,7 @@ proc reserveSharedInstance*(ledger: var ResourceLedger; candidate: CandidateGene
   checkReservation(ledger.total,physical,candidate.transport.globalLimits,"limits.global_limits")
   checkReservation(uidUsed,resources,candidate.transport.perUid,"limits.per_uid")
   checkReservation(ownerUsed,resources,ceiling,"limits.classes." & className)
-  for _, record in ledger.records:
+  for record in ledger.records.values:
     if record.owner==owner and record.generation!=candidate.digest:
       checkReservation(ownerUsed,resources,record.admittedCeiling,"limits.retained_generation")
   check(ledger.next<high(ReservationId),"limits","reservation identifier exhausted")
@@ -4246,7 +4248,7 @@ proc reserveSharedAttachment*(ledger: var ResourceLedger; candidate: CandidateGe
   checkReservation(ledger.total,physical,candidate.transport.globalLimits,"limits.global_limits")
   checkReservation(uidUsed,resources,candidate.transport.perUid,"limits.per_uid")
   checkReservation(ownerUsed,resources,ceiling,"limits.classes." & className)
-  for _, record in ledger.records:
+  for record in ledger.records.values:
     if record.owner==owner and record.generation!=candidate.digest:
       checkReservation(ownerUsed,resources,record.admittedCeiling,"limits.retained_generation")
   check(ledger.next<high(ReservationId),"limits","reservation identifier exhausted")
@@ -5037,24 +5039,26 @@ proc resourceLedgerSelfTest*(): bool =
   let workerPlane=DataPlanePlan(privateProxy:true,workers:1,processes: @[
     EngineProcess(group:0,backend:BackendStrategy(driver:dkTproxy,processes:1,workers:1))])
   var leases:seq[ReservationId]
-  for i in 0..1:
+  var leaseRounds = 2
+  while leaseRounds > 0:
+    dec leaseRounds
     let id=reserveCandidate(ledger,roomy,selected,owner,workerAmount,sharedCpuPool)
     claimLeasePreparation(ledger,id,owner,roomy.digest,lpWorkload,proxyWorkloadCharge)
     let sets=planPrivateEngineCpus(ledger,id,owner,roomy.digest,workerPlane,[65])
-    if sets!= @[@[65]]:return false
+    if sets != @[@[65]]:return false
     claimPrivateProxyPreparation(ledger,id,owner,roomy.digest,workerPlane,[65],sets,workerCharge)
     if not verifyPrivateGraphPreparation(ledger,id,owner,roomy.digest,workerCharge,sets,1):return false
     confirmReservationReady(ledger,id,roomy.digest)
     leases.add(id)
-  if claimedEngineCpus(ledger)!= @[65,65] or ledger.usage[capWorkers]!=2:return false
+  if claimedEngineCpus(ledger) != @[65,65] or ledger.usage[capWorkers]!=2:return false
   refused=false
   try:discard reserveCandidate(ledger,roomy,selected,owner,workerAmount,sharedCpuPool)
   except ValueError:refused=true
   if not refused:return false
   beginReservationRetirement(ledger,leases[0])
-  if claimedEngineCpus(ledger)!= @[65,65] or ledger.usage[capWorkers]!=2:return false
+  if claimedEngineCpus(ledger) != @[65,65] or ledger.usage[capWorkers]!=2:return false
   confirmReservationRetired(ledger,leases[0])
-  if claimedEngineCpus(ledger)!= @[65] or ledger.usage[capWorkers]!=1:return false
+  if claimedEngineCpus(ledger) != @[65] or ledger.usage[capWorkers]!=1:return false
   if not verifyPrivateGraphPreparation(ledger,leases[1],owner,roomy.digest,workerCharge,@[@[65]],1):
     return false
   beginReservationRetirement(ledger,leases[1])

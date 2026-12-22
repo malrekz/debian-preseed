@@ -302,7 +302,9 @@ proc formatStatus(line: string, colors: Palette): string =
 proc nowMs(): int64 = getMonoTime().ticks div 1_000_000
 
 proc stopSignal(fd: cint): cint =
-  for _ in 0..<32:
+  var sigRem = 32
+  while sigRem > 0:
+    dec sigRem
     let number = nextSignal(fd)
     if number < 0: return -1
     if number == 0: break

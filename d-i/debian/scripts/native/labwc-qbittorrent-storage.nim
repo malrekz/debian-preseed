@@ -504,7 +504,7 @@ proc localTorrentPath(argument:string):string =
         inc i
     if result.len==0:reject()
   else:return ""
-  if not validImport(result) or validateUtf8(result)!= -1:reject()
+  if not validImport(result) or validateUtf8(result) != -1:reject()
   for ch in result:
     if ord(ch)<32 or ord(ch)==127:reject()
 
@@ -512,7 +512,7 @@ proc validateLaunchArguments(arguments:openArray[string]):seq[string] =
   if arguments.len>maxLaunchArguments:reject()
   var total=0
   for value in arguments:
-    if value.len notin 1..maxLaunchArgument or validateUtf8(value)!= -1:reject()
+    if value.len notin 1..maxLaunchArgument or validateUtf8(value) != -1:reject()
     for ch in value:
       if ord(ch)<32 or ord(ch)==127 or ch=='|':reject()
     total+=value.len+1
@@ -526,7 +526,7 @@ proc nativeTorrentProfile*(raw:string):string =
   ## The native broker owns transport and address selection. This projection
   ## preserves the trusted application settings while eliminating explicit
   ## HTTP/SOCKS endpoints and the obsolete install-time IPv4/interface pin.
-  if raw.len notin 1..maxConfig or raw.strip().len==0 or validateUtf8(raw)!= -1 or
+  if raw.len notin 1..maxConfig or raw.strip().len==0 or validateUtf8(raw) != -1 or
       '\0' in raw or ("\x5f\x5f" & "INSTALLER_") in raw:reject()
   const rewrites = [
     ("[BitTorrent]","Session\\Interface",""),
@@ -598,7 +598,7 @@ proc prepareLaunch*(root:string; raw:seq[string]; online:bool; channel:cint;
     if configRaw(base,unsafeAddr projected[0],csize_t(projected.len))!=0 or
         currentRaw(base,root.cstring,runtime.cstring,lock)!=0 or exclusiveRaw(base,lock)!=0:reject()
   var response=launchProtocol & "\0"
-  if lock== -2:
+  if lock == -2:
     response.add("F\0")
   else:
     response.add("L\0")

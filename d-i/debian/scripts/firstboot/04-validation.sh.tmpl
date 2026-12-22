@@ -1237,7 +1237,7 @@ validate_desktop_role() {
   fi
   check_command desktop-waybar-battery-cursor sh -c 'grep -q "\"cursor\": true" __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/waybar/modules/battery'
   check_command desktop-waybar-box-hover-css sh -c 'for f in __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/waybar/style-common.css __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/waybar/style/menu.css __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/waybar/style/tomat.css __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/waybar/style/wayscriber.css __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/waybar/style/taskview.css __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/waybar/style/apps.css __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/waybar/style/battery.css __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/waybar/style/system.css __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/waybar/style/notifications.css __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/waybar/style/lock.css __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/waybar/style/power.css; do grep -q "box:hover >" "$f" || exit 1; done'
-  check_command desktop-hyprpolkit-compatibility __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-hyprpolkit-agent --check
+  check_command desktop-polkit-agent-compatibility __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-polkit-agent --check
 
   for desktop_path in \
     __INSTALLER_PATH_DIR_ETC_LABWC__/desktop.conf \
@@ -1363,7 +1363,7 @@ validate_desktop_role() {
     __INSTALLER_PATH_DIR_SYSTEMD_USER_FOOT_SERVER_DROPIN__/10-labwc-session.conf \
     __INSTALLER_PATH_DIR_SYSTEMD_USER_FOOT_SERVER_SOCKET_DROPIN__/10-labwc-session.conf \
     __INSTALLER_PATH_DIR_SYSTEMD_USER_MAKO_DROPIN__/10-labwc-session.conf \
-    __INSTALLER_PATH_DIR_SYSTEMD_USER_HYPRPOLKITAGENT_DROPIN__/10-labwc-session.conf \
+    __INSTALLER_PATH_DIR_SYSTEMD_USER__/labwc-polkit-agent.service \
     __INSTALLER_PATH_DIR_SYSTEMD_USER_FILTER_CHAIN_DROPIN__/10-labwc-session.conf \
     __INSTALLER_PATH_DIR_SYSTEMD_USER_WAYSCRIBER_DROPIN__/10-labwc-session.conf \
     __INSTALLER_PATH_DIR_SYSTEMD_USER_XDG_DESKTOP_PORTAL_DROPIN__/10-labwc-session.conf \
@@ -1822,7 +1822,7 @@ validate_desktop_role() {
         [ ! -L "__INSTALLER_PATH_DIR_SYSTEMD_SYSTEM__/user-${uid}.slice.d/50-podman-devops.conf" ]
         ! systemctl is-active --quiet "user@${uid}.service"
         devops_processes=$(__INSTALLER_PATH_DIR_USR_BIN__/python3 -I -B __INSTALLER_PATH_DIR_FIRSTBOOT_LIB__/service-account-processes.py "$uid")
-        ! printf "%s\n" "$devops_processes" | grep -Eq "^(pipewire|pipewire-pulse|wireplumber|mako|gpg-agent|ssh-agent|dbus-broker|dbus-daemon|hyprpolkitagen|xdg-desktop-por)$"
+        ! printf "%s\n" "$devops_processes" | grep -Eq "^(pipewire|pipewire-pulse|wireplumber|mako|gpg-agent|ssh-agent|dbus-broker|dbus-daemon|polkit-mate-aut|xdg-desktop-por)$"
         for runtime_user_state in bus systemd
         do
           [ ! -e "__INSTALLER_PATH_DIR_RUN_USER__/${uid}/${runtime_user_state}" ]
@@ -1968,7 +1968,7 @@ validate_desktop_role() {
     filter-chain.service \
     foot-server.service \
     foot-server.socket \
-    hyprpolkitagent.service \
+    labwc-polkit-agent.service \
     mako.service \
     pipewire.service \
     pipewire-pulse.service \
@@ -2100,7 +2100,7 @@ validate_desktop_role() {
       .config/systemd/user/labwc-session.target.wants/mako.service \
       .config/systemd/user/labwc-session.target.wants/filter-chain.service \
       .config/systemd/user/labwc-session.target.wants/wayscriber.service \
-      .config/systemd/user/labwc-session.target.wants/hyprpolkitagent.service \
+      .config/systemd/user/labwc-session.target.wants/labwc-polkit-agent.service \
       .config/systemd/user/labwc-session.target.wants/xdg-desktop-portal.service \
       .config/systemd/user/labwc-session.target.wants/xdg-desktop-portal-gtk.service \
       .config/systemd/user/labwc-session.target.wants/xdg-desktop-portal-wlr.service \
@@ -2162,7 +2162,7 @@ validate_desktop_role() {
       filter-chain.service \
       foot-server.service \
       foot-server.socket \
-      hyprpolkitagent.service \
+      labwc-polkit-agent.service \
       mako.service \
       pipewire.service \
       pipewire-pulse.service \
@@ -2515,7 +2515,7 @@ validate_desktop_role() {
      ! grep -q '^Wants=graphical-session.target$' __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/systemd/user/labwc-session.target 2>__INSTALLER_PATH_DIR_DEV__/null &&
      ! grep -q '^After=graphical-session.target$' __INSTALLER_PATH_DIR_ETC_SKEL_DESKTOP_CONFIG__/systemd/user/labwc-session.target 2>__INSTALLER_PATH_DIR_DEV__/null &&
      grep -q '^ConditionEnvironment=LABWC_SESSION_OWNER=desktop$' __INSTALLER_PATH_DIR_SYSTEMD_USER_XDG_DESKTOP_PORTAL_DROPIN__/10-labwc-session.conf 2>__INSTALLER_PATH_DIR_DEV__/null &&
-     grep -q '^ConditionEnvironment=LABWC_SESSION_OWNER=desktop$' __INSTALLER_PATH_DIR_SYSTEMD_USER_HYPRPOLKITAGENT_DROPIN__/10-labwc-session.conf 2>__INSTALLER_PATH_DIR_DEV__/null &&
+     grep -q '^ConditionEnvironment=LABWC_SESSION_OWNER=desktop$' __INSTALLER_PATH_DIR_SYSTEMD_USER__/labwc-polkit-agent.service 2>__INSTALLER_PATH_DIR_DEV__/null &&
      grep -Fq 'if environment.get("LABWC_SESSION_OWNER") != "desktop":' __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-autostart 2>__INSTALLER_PATH_DIR_DEV__/null; then
     record "PASS desktop-session-owner-gating"
   else

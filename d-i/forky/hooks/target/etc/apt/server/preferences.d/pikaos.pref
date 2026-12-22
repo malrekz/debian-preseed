@@ -1,30 +1,13 @@
 # Managed before pkgsel and retained on the target. Pika is not a general
-# Debian package provider. Only the exact Nest binary packages below are
-# eligible; no release-qualified package requests are needed. Priority 995
-# beats the native suite preference (990) without forcing downgrades.
-# The earlier 30-nvidia.pref optional overlay retains its exact-version
-# precedence, including the reviewed legacy Mesa and Cockatiel packages.
+# Debian package provider: ALSA, GStreamer, and Mesa resolve 100% from native
+# Debian Forky. Only the explicitly reviewed optional/nvidia-legacy.pref 580
+# driver pins may select packages from Pika.
 # Do not put this file in custom/: that directory is copied at finish-install.
 
-# Keep the requested ALSA development and matching runtime/data together.
-Package: libasound2-dev:any libasound2-data:any libasound2t64:any
-Pin: release n=pika,c=nest
-Pin-Priority: 995
-
-# GStreamer development, introspection and version-coupled runtime binaries.
-Package: libgstreamer1.0-dev:any libgstreamer1.0-0:any gir1.2-gstreamer-1.0:any libgstreamer-plugins-base1.0-dev:any gir1.2-gst-plugins-base-1.0:any libgstreamer-plugins-base1.0-0:any libgstreamer-gl1.0-0:any gstreamer1.0-plugins-base:any
-Pin: release n=pika,c=nest
-Pin-Priority: 995
-
-# GBM development/runtime and the reviewed Mesa runtime dependency family.
-Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libmesa-stable:any
-Pin: release n=pika,c=nest
-Pin-Priority: 995
-
-# Deny every other binary from every component, including future components.
-# Python, base libraries, core OS and unrelated vendor packages must not be
-# selected from Pika. Existing package-specific optional driver exceptions
-# take precedence; other Cockatiel packages remain ineligible.
+# Deny every binary from every component, including future components.
+# Python, ALSA, GStreamer, Mesa, base libraries, core OS and unrelated vendor
+# packages must not be selected from Pika. Package-specific optional driver
+# exceptions take precedence; other Cockatiel packages remain ineligible.
 Package: *
 Pin: release n=pika
 Pin-Priority: -1

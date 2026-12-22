@@ -60,24 +60,27 @@ type
     clearAck: uint64
     exitStatus: int
 
-proc dispatch(u: var Ui; event, value: string)
-proc requestPage(u: var Ui; page: PageRef; kind = visitNew; cursor = -1)
-proc persist(u: var Ui)
-proc finishClose(u: var Ui; failed: bool)
-proc maybeQuit(u: var Ui)
-proc beginClose(u: var Ui)
-proc startSave(u: var Ui)
-proc scheduleSave(u: var Ui; delay: int)
-proc renderSimple(u: var Ui)
-proc refreshActions(u: var Ui)
-proc browse(u: var Ui)
-proc handleContent(u: var Ui; msg: Message)
-proc handleState(u: var Ui; msg: Message)
-proc stateTick(ctx: pointer): cint {.cdecl.}
-proc contentTick(ctx: pointer): cint {.cdecl.}
-proc contentFailed(u: var Ui)
+proc dispatch(u: var Ui; event, value: string) {.raises: [CatchableError].}
+proc requestPage(u: var Ui; page: PageRef; kind = visitNew; cursor = -1) {.raises: [CatchableError].}
+proc persist(u: var Ui) {.raises: [CatchableError].}
+proc finishClose(u: var Ui; failed: bool) {.raises: [].}
+proc maybeQuit(u: var Ui) {.raises: [].}
+proc beginClose(u: var Ui) {.raises: [CatchableError].}
+proc startSave(u: var Ui) {.raises: [].}
+proc scheduleSave(u: var Ui; delay: int) {.raises: [].}
+proc renderSimple(u: var Ui) {.raises: [CatchableError].}
+proc refreshActions(u: var Ui) {.raises: [].}
+proc browse(u: var Ui) {.raises: [].}
+proc handleContent(u: var Ui; msg: Message) {.raises: [CatchableError].}
+proc handleState(u: var Ui; msg: Message) {.raises: [CatchableError].}
+proc stateTick(ctx: pointer): cint {.cdecl, raises: [].}
+proc contentTick(ctx: pointer): cint {.cdecl, raises: [].}
+proc contentFailed(u: var Ui) {.raises: [].}
 
 template owner(ctx: pointer): untyped = cast[ptr Ui](ctx)[]
+
+proc cbool(value: bool): cint {.inline.} =
+  if value: 1.cint else: 0.cint
 
 proc cancel(source: var cuint) =
   if source != 0:
@@ -95,9 +98,9 @@ proc categoryTitle(u: Ui; id: string): string =
   "Guides"
 
 proc action(u: Ui; name: string; enabled: bool) =
-  help_action_enable(u.app, name.cstring, cint(enabled and not u.closing))
+  help_action_enable(u.app, name.cstring, cbool(enabled and not u.closing))
 
-proc refreshActions(u: var Ui) =
+proc refreshActions(u: var Ui) {.raises: [].} =
   let usable = u.metadataReady
   let guide = u.viewValid and u.articleReady and not u.transientError and
     u.nav.current.kind == guidePage
@@ -116,7 +119,7 @@ proc refreshActions(u: var Ui) =
   u.action("shortcuts", true)
   u.action("about", true)
   u.action("quit", true)
-  help_shell_bookmark(u.shell, cint(guide and u.nav.current.id in u.prefs.bookmarks))
+  help_shell_bookmark(u.shell, cbool(guide and u.nav.current.id in u.prefs.bookmarks))
 
 proc clearFind(u: var Ui; restoreFocus = false) =
   u.findActive = false
@@ -131,7 +134,7 @@ proc clearFind(u: var Ui; restoreFocus = false) =
   cancel(u.findDeadline)
   help_shell_clear_selection(u.shell)
   help_shell_find_count(u.shell, "")
-  help_shell_show_find(u.shell, 0, cint(restoreFocus))
+  help_shell_show_find(u.shell, 0, cbool(restoreFocus))
 
 proc captureScroll(u: var Ui) =
   if u.viewValid and not u.transientError and help_shell_scroll_pending(u.shell) == 0:
@@ -196,11 +199,13 @@ proc searchRows(u: var Ui; caption: string) =
   u.libraryRowsReady = false
   help_shell_sidebar_clear(u.shell, caption.cstring)
 
-proc browse(u: var Ui) =
-  let expanded = if u.nav.current.kind == categoryPage: u.nav.current.id
-    elif u.nav.current.kind == guidePage and u.nav.current.id in u.positions:
-      u.topic(u.nav.current.id).category
-    else: ""
+proc browse(u: var Ui) {.raises: [].} =
+  var expanded = ""
+  if u.nav.current.kind == categoryPage:
+    expanded = u.nav.current.id
+  elif u.nav.current.kind == guidePage:
+    u.positions.withValue(u.nav.current.id, idx):
+      expanded = u.catalog.topics[idx[]].category
   # Catalog and theme metadata are immutable for this generation. Keep the
   # same sidebar widgets (including keyboard focus and scroll) while only
   # the selected article changes. A search result list invalidates this cache.
@@ -230,7 +235,7 @@ proc browse(u: var Ui) =
 proc restoreScroll(u: var Ui) =
   help_shell_restore_scroll(u.shell, u.savedScroll())
 
-proc renderSimple(u: var Ui) =
+proc renderSimple(u: var Ui) {.raises: [CatchableError].} =
   case u.nav.current.kind
   of homePage:
     help_shell_page(u.shell, "Help", "Offline library")
@@ -260,8 +265,8 @@ proc renderSimple(u: var Ui) =
     let title = if bookmarks: "Bookmarks" else: "Recent guides"
     let items = if bookmarks: u.prefs.bookmarks else: u.prefs.recents
     help_shell_page(u.shell, title.cstring, "Your library")
-    help_shell_heading(u.shell, title.cstring,
-      (if items.len == 0: "Nothing here yet." else: "Return to a guide you have saved or read.").cstring, 1)
+    let subtitle = if items.len == 0: "Nothing here yet." else: "Return to a guide you have saved or read."
+    help_shell_heading(u.shell, title.cstring, subtitle.cstring, 1)
     for id in items: u.addTopicCard(id)
   else: return
   u.viewValid = true
@@ -291,7 +296,7 @@ proc lineMarkup(line: seq[InlineRun]): string =
       let target = if run.kind == inlineTopic: "help:" & run.target else: run.target
       result.add("<a href=\"" & escapeMarkup(target) & "\">" & text & "</a>")
 
-proc renderTick(ctx: pointer): cint {.cdecl.} =
+proc renderTick(ctx: pointer): cint {.cdecl, raises: [].} =
   var u = addr owner(ctx)
   try:
     if u[].closing or u[].nav.current.kind != guidePage:
@@ -314,7 +319,7 @@ proc renderTick(ctx: pointer): cint {.cdecl.} =
         else: "paragraph"
       let marker = if part.kind == bulletList: u[].theme.listMarker else: ""
       let text = if part.kind == code: line[0].text else: lineMarkup(line)
-      help_shell_line(u[].shell, text.cstring, kind.cstring, marker.cstring, cint(part.kind != code))
+      help_shell_line(u[].shell, text.cstring, kind.cstring, marker.cstring, cbool(part.kind != code))
       inc u[].renderLine
       inc lines
     if u[].renderPart < u[].document.blocks.len: return 1
@@ -383,23 +388,23 @@ proc contentExpired(u: var Ui; kind: WorkKind) =
   except CatchableError:
     if not u.closing and u.contentAlive: u.contentFailed()
 
-proc indexDeadlineTick(ctx: pointer): cint {.cdecl.} =
+proc indexDeadlineTick(ctx: pointer): cint {.cdecl, raises: [].} =
   owner(ctx).contentExpired(workIndexReady)
   0
 
-proc articleDeadlineTick(ctx: pointer): cint {.cdecl.} =
+proc articleDeadlineTick(ctx: pointer): cint {.cdecl, raises: [].} =
   owner(ctx).contentExpired(workArticle)
   0
 
-proc queryDeadlineTick(ctx: pointer): cint {.cdecl.} =
+proc queryDeadlineTick(ctx: pointer): cint {.cdecl, raises: [].} =
   owner(ctx).contentExpired(workQuery)
   0
 
-proc findDeadlineTick(ctx: pointer): cint {.cdecl.} =
+proc findDeadlineTick(ctx: pointer): cint {.cdecl, raises: [].} =
   owner(ctx).contentExpired(workFind)
   0
 
-proc requestPage(u: var Ui; page: PageRef; kind = visitNew; cursor = -1) =
+proc requestPage(u: var Ui; page: PageRef; kind = visitNew; cursor = -1) {.raises: [CatchableError].} =
   if u.closing: return
   if not u.metadataReady:
     if page.kind == guidePage and validTopic(page.id): u.pendingTopic = page.id
@@ -467,7 +472,7 @@ proc submitQuery(u: var Ui) =
     return
   u.queryPending = true
 
-proc queryTick(ctx: pointer): cint {.cdecl.} =
+proc queryTick(ctx: pointer): cint {.cdecl, raises: [].} =
   try:
     owner(ctx).querySource = 0
     owner(ctx).submitQuery()
@@ -521,8 +526,9 @@ proc nextMatch(u: var Ui; delta: int) =
     u.matchCursor = (u.matchCursor + delta + u.matches.len) mod u.matches.len
   let hit = u.matches[u.matchCursor]
   help_shell_select(u.shell, cint(hit.line), cint(hit.first), cint(hit.last))
-  help_shell_find_count(u.shell, ($(u.matchCursor+1) & " / " & $u.matches.len &
-    (if u.matchesTruncated: "+" else: "")).cstring)
+  let countLabel = $(u.matchCursor + 1) & " / " & $u.matches.len &
+    (if u.matchesTruncated: "+" else: "")
+  help_shell_find_count(u.shell, countLabel.cstring)
 
 proc submitFind(u: var Ui) =
   if u.closing or not u.findActive or not u.articleReady or not u.findPending: return
@@ -537,7 +543,7 @@ proc submitFind(u: var Ui) =
       not u.contentLane.submit(Message(kind: workFind, generation: u.findGeneration, bytes: body)):
     u.contentFailed()
 
-proc findTick(ctx: pointer): cint {.cdecl.} =
+proc findTick(ctx: pointer): cint {.cdecl, raises: [].} =
   try:
     owner(ctx).findSource = 0
     owner(ctx).submitFind()
@@ -609,7 +615,7 @@ proc acknowledge(u: var Ui) =
     u.clearAck = 0
     u.toast("Reading history cleared.")
 
-proc saveTick(ctx: pointer): cint {.cdecl.} =
+proc saveTick(ctx: pointer): cint {.cdecl, raises: [].} =
   try:
     owner(ctx).saveSource = 0
     owner(ctx).startSave()
@@ -618,7 +624,7 @@ proc saveTick(ctx: pointer): cint {.cdecl.} =
     if owner(ctx).closing: owner(ctx).finishClose(true)
   0
 
-proc scheduleSave(u: var Ui; delay: int) =
+proc scheduleSave(u: var Ui; delay: int) {.raises: [].} =
   cancel(u.saveSource)
   if u.writable and not u.writer.settled:
     u.saveSource = help_timeout(cuint(max(1, delay)), saveTick, addr u)
@@ -628,7 +634,7 @@ proc scheduleSave(u: var Ui; delay: int) =
       u.readOnly("Reading preferences could not be scheduled for saving.")
       if u.closing: u.finishClose(true)
 
-proc persist(u: var Ui) =
+proc persist(u: var Ui) {.raises: [CatchableError].} =
   if not u.writable or u.closing: return
   u.prefs.history = u.nav.history
   try:
@@ -647,7 +653,7 @@ proc persist(u: var Ui) =
   except DataError:
     u.readOnly("Reading preferences could not be saved.")
 
-proc saveAcknowledgementTick(ctx: pointer): cint {.cdecl.} =
+proc saveAcknowledgementTick(ctx: pointer): cint {.cdecl, raises: [].} =
   var u = addr owner(ctx)
   u[].saveDeadline = 0
   if u[].draining or not u[].writer.writing: return 0
@@ -664,7 +670,7 @@ proc saveAcknowledgementTick(ctx: pointer): cint {.cdecl.} =
     u[].stateFailure()
   0
 
-proc startSave(u: var Ui) =
+proc startSave(u: var Ui) {.raises: [].} =
   if not u.writable: return
   var job: Snapshot
   var expected: string
@@ -691,7 +697,7 @@ proc startSave(u: var Ui) =
     u.readOnly("Reading preferences could not be saved.")
     if u.closing: u.finishClose(true)
 
-proc closeTick(ctx: pointer): cint {.cdecl.} =
+proc closeTick(ctx: pointer): cint {.cdecl, raises: [].} =
   owner(ctx).closeSource = 0
   owner(ctx).finishClose(true)
   0
@@ -700,13 +706,13 @@ proc workersDone(u: var Ui): bool =
   (not u.contentStarted or u.contentLane.done) and
     (not u.stateStarted or u.stateLane.done)
 
-proc maybeQuit(u: var Ui) =
+proc maybeQuit(u: var Ui) {.raises: [].} =
   if not u.draining or u.finished or not u.workersDone(): return
   u.finished = true
   cancel(u.drainSource)
   help_application_quit(u.app)
 
-proc drainTick(ctx: pointer): cint {.cdecl.} =
+proc drainTick(ctx: pointer): cint {.cdecl, raises: [].} =
   var u = addr owner(ctx)
   u[].drainSource = 0
   if not u[].finished:
@@ -715,15 +721,17 @@ proc drainTick(ctx: pointer): cint {.cdecl.} =
     else:
       u[].exitStatus = 1
       u[].finished = true
-      stderr.writeLine("labwc-help: worker shutdown deadline exceeded")
+      try: stderr.writeLine("labwc-help: worker shutdown deadline exceeded")
+      except IOError: discard
       help_application_quit(u[].app)
   0
 
-proc finishClose(u: var Ui; failed: bool) =
+proc finishClose(u: var Ui; failed: bool) {.raises: [].} =
   if u.finished: return
   if failed and u.exitStatus == 0:
     u.exitStatus = 1
-    stderr.writeLine("labwc-help: final reading state not confirmed durable")
+    try: stderr.writeLine("labwc-help: final reading state not confirmed durable")
+    except IOError: discard
   if u.draining:
     u.maybeQuit()
     return
@@ -757,7 +765,7 @@ proc finishClose(u: var Ui; failed: bool) =
       u.finished = true
       help_application_quit(u.app)
 
-proc beginClose(u: var Ui) =
+proc beginClose(u: var Ui) {.raises: [CatchableError].} =
   if u.closing: return
   u.captureScroll()
   if u.writable:
@@ -786,7 +794,7 @@ proc beginClose(u: var Ui) =
   elif u.writable: u.startSave()
   # A disabled writer may still have one submitted transaction to drain.
 
-proc stateAdmissionTick(ctx: pointer): cint {.cdecl.} =
+proc stateAdmissionTick(ctx: pointer): cint {.cdecl, raises: [].} =
   var u = addr owner(ctx)
   u[].stateDeadline = 0
   if not u[].closing and not u[].stateLoaded:
@@ -833,7 +841,7 @@ proc beginState(u: var Ui) =
     u.stateLane.stop()
     u.readOnly("Private preferences are unavailable; using temporary settings.")
 
-proc handleState(u: var Ui; msg: Message) =
+proc handleState(u: var Ui; msg: Message) {.raises: [CatchableError].} =
   if u.stateTransportFailed: return
   case msg.kind
   of workStateRead:
@@ -858,7 +866,7 @@ proc handleState(u: var Ui; msg: Message) =
     u.writable = true
     help_shell_scheme(u.shell, u.prefs.appearance.cstring)
     help_shell_zoom(u.shell, cint(u.prefs.textSize))
-    help_shell_restore_geometry(u.shell, cint(u.prefs.width), cint(u.prefs.height), cint(u.prefs.maximized))
+    help_shell_restore_geometry(u.shell, cint(u.prefs.width), cint(u.prefs.height), cbool(u.prefs.maximized))
     if u.userIntent:
       # A deep link may arrive before the first session visit has been
       # committed. Keep the saved cursor as the recovery destination while
@@ -931,7 +939,7 @@ proc handleState(u: var Ui; msg: Message) =
   of workFailure: u.stateFailure()
   else: invalid("unexpected state lane message")
 
-proc stateTick(ctx: pointer): cint {.cdecl.} =
+proc stateTick(ctx: pointer): cint {.cdecl, raises: [].} =
   var u = addr owner(ctx)
   try:
     u[].stateLane.ack()
@@ -949,7 +957,7 @@ proc stateTick(ctx: pointer): cint {.cdecl.} =
     u[].stateFailure()
   1
 
-proc contentFailed(u: var Ui) =
+proc contentFailed(u: var Ui) {.raises: [].} =
   # Fatal projection/worker failure is terminal for this generation. Stop
   # work and never apply any further queued content messages to GTK.
   cancel(u.metadataDeadline)
@@ -981,7 +989,7 @@ proc contentFailed(u: var Ui) =
     u.toast("The content worker is unavailable.")
   u.refreshActions()
 
-proc handleContent(u: var Ui; msg: Message) =
+proc handleContent(u: var Ui; msg: Message) {.raises: [CatchableError].} =
   if u.closing or not u.contentAlive: return
   case msg.kind
   of workInitialize:
@@ -1072,7 +1080,7 @@ proc handleContent(u: var Ui; msg: Message) =
   of workFailure: u.contentFailed()
   else: discard
 
-proc contentTick(ctx: pointer): cint {.cdecl.} =
+proc contentTick(ctx: pointer): cint {.cdecl, raises: [].} =
   var u = addr owner(ctx)
   try:
     u[].contentLane.ack()
@@ -1087,7 +1095,7 @@ proc contentTick(ctx: pointer): cint {.cdecl.} =
     if not u[].closing: u[].contentFailed()
   1
 
-proc metadataAdmissionTick(ctx: pointer): cint {.cdecl.} =
+proc metadataAdmissionTick(ctx: pointer): cint {.cdecl, raises: [].} =
   var u = addr owner(ctx)
   u[].metadataDeadline = 0
   if not u[].closing and not u[].metadataReady:
@@ -1102,7 +1110,7 @@ proc metadataAdmissionTick(ctx: pointer): cint {.cdecl.} =
       u[].contentFailed()
   0
 
-proc terminationTick(ctx: pointer): cint {.cdecl.} =
+proc terminationTick(ctx: pointer): cint {.cdecl, raises: [].} =
   try: owner(ctx).beginClose()
   except CatchableError: owner(ctx).finishClose(true)
   1
@@ -1173,7 +1181,7 @@ proc zoom(u: var Ui; value: int) =
   help_shell_zoom(u.shell, cint(u.prefs.textSize))
   u.persist()
 
-proc dispatch(u: var Ui; event, value: string) =
+proc dispatch(u: var Ui; event, value: string) {.raises: [CatchableError].} =
   if u.closing: return
   if event == "activate":
     u.ensureShell()
@@ -1294,7 +1302,7 @@ proc dispatch(u: var Ui; event, value: string) =
       u.toast("Address copied. Help does not open websites.")
   else: discard
 
-proc eventCallback(ctx: pointer; event, value: cstring) {.cdecl.} =
+proc eventCallback(ctx: pointer; event, value: cstring) {.cdecl, raises: [].} =
   try:
     if event == nil or value == nil: return
     # Widget callback strings are borrowed only during dispatch.
@@ -1304,7 +1312,7 @@ proc eventCallback(ctx: pointer; event, value: cstring) {.cdecl.} =
     if owner(ctx).closing: owner(ctx).finishClose(true)
     elif owner(ctx).shell != nil: owner(ctx).toast("The requested action is unavailable.")
 
-proc commandCallback(ctx: pointer; argc: cint; argv: cstringArray): cint {.cdecl.} =
+proc commandCallback(ctx: pointer; argc: cint; argv: cstringArray): cint {.cdecl, raises: [].} =
   try:
     if argc < 1 or argc > 3 or owner(ctx).closing: return 1
     var args: seq[string]

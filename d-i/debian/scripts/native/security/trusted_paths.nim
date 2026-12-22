@@ -18,6 +18,13 @@ static int mv_owner_uid(const char *anchor, uint32_t *out) {
     *out = (uint32_t)uid;
     return 0;
 }
+static int mv_owner_ids(const char *anchor, uint32_t *out_uid, uint32_t *out_gid) {
+    uid_t uid; gid_t gid;
+    if (installer_native_system_owner(anchor,&uid,&gid)) return -1;
+    *out_uid = (uint32_t)uid;
+    *out_gid = (uint32_t)gid;
+    return 0;
+}
 static int mv_read_owned(const char *path, uid_t uid, int exact_mode, char *out, size_t cap) {
     int fd = open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
     if (fd < 0) return errno == ENOENT ? -2 : -1;
@@ -93,7 +100,12 @@ proc readPrivateFile*(path: string; maximum: int): string =
 
 proc ownerUidRaw(anchor: cstring; owner: ptr uint32): cint
   {.importc: "mv_owner_uid", nodecl.}
+proc systemOwnerRaw(anchor: cstring; uid, gid: ptr uint32): cint
+  {.importc: "mv_owner_ids", nodecl.}
 
 proc systemOwnerUid*(anchor: string): uint32 =
   if anchor.len == 0 or '\0' in anchor or ownerUidRaw(anchor.cstring, addr result) != 0:
     raise newException(ValueError, "unsafe system owner anchor")
+
+proc systemOwnerIds*(anchor: cstring; uid, gid: var uint32): bool =
+  anchor != nil and anchor[0] != '\0' and systemOwnerRaw(anchor, addr uid, addr gid) == 0

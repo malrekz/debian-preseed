@@ -54,7 +54,7 @@ proc saved(operation:string) =
     discard perform(@["--native-action","empty"])
     return
   var labels:seq[string]
-  for label,_ in profiles:labels.add(label)
+  for label in profiles.keys:labels.add(label)
   labels.sort()
   let prompt=if operation=="connect":"Saved connection" elif operation=="edit":"Edit saved connection" else:"Delete saved connection"
   let label=choose(prompt,labels)

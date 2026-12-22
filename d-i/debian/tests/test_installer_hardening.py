@@ -1224,9 +1224,18 @@ class StorageSafetyTests(unittest.TestCase):
         end = source.index('\nhook_resolve_install_disk()', start)
         self.assertNotIn('hook_preload_installer_udeb fdisk-udeb', source[start:end])
         self.assertEqual(source[start:end].count('sfdisk fdisk-udeb'), 2)
+        self.assertEqual(source[start:end].count('hook_ensure_util_linux_blkid'), 2)
+        resolve_body = source.split('hook_resolve_install_disk() {', 1)[1].split('\n}', 1)[0]
+        self.assertIn('hook_ensure_util_linux_blkid', resolve_body)
         for owner in ('hook_ensure_installer_command', 'hook_preload_installer_command'):
             body = source.split(owner + '() {', 1)[1].split('\n}', 1)[0]
             self.assertLess(body.index('command -v "$cmd"'), body.index('anna-install "$udeb"'))
+        blkid_helper = source.split('hook_ensure_util_linux_blkid() {', 1)[1].split('\n}', 1)[0]
+        self.assertLess(blkid_helper.index('hook_blkid_supports_lowlevel_export'),
+                        blkid_helper.index('anna-install util-linux-udeb'))
+        cap_helper = source.split('hook_blkid_supports_lowlevel_export() {', 1)[1].split('\n}', 1)[0]
+        self.assertIn('blkid -p -o export /dev/null', cap_helper)
+        self.assertIn('busybox', cap_helper)
 
     def test_comma_separated_class_candidates_are_normalized_before_glob_matching(self):
         source = payload_read_text(ROOT / 'scripts/common/hook.sh')
@@ -1348,6 +1357,108 @@ class StorageSafetyTests(unittest.TestCase):
         dev = self.disk('sda')
         result = self.run_disk('blkid() { return 8; }\n' + f'disk_canonical {Q(str(dev))}')
         self.assertNotEqual(result.returncode, 0)
+
+    def test_ambivalent_blkid_exit_8_allows_non_reserved_and_rejects_reserved(self):
+        dev = self.disk('nvme0n1')
+        allowed = self.run_disk(
+            'blkid() { if [ "$1" = -p ]; then return 8; fi; printf "LABEL=oldroot\\n"; }\n'
+            + f'disk_canonical {Q(str(dev))}')
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertEqual(allowed.stdout.strip(), str(dev))
+        for reserved in ('DEBIAN_CACHE', 'debian_cache_flex', 'DEBIAN_SECRETS', 'DEBIAN_SECRETS_OLD'):
+            with self.subTest(label=reserved):
+                rejected = self.run_disk(
+                    'blkid() { if [ "$1" = -p ]; then return 8; fi; printf "LABEL=' + reserved + '\\n"; }\n'
+                    + f'disk_canonical {Q(str(dev))}')
+                self.assertNotEqual(rejected.returncode, 0)
+
+    def test_external_bus_removable_zero_disks_excluded_without_ambiguity(self):
+        internal = self.disk('nvme0n1', removable='0')
+        bus_root = self.root / 'buses'
+        for bus_name in ('usb', 'thunderbolt', 'pci'):
+            (bus_root / bus_name).mkdir(parents=True)
+        for idx, (bus_name, attr, val) in enumerate((
+            ('usb', None, None),
+            ('thunderbolt', None, None),
+            ('pci', 'removable', 'removable'),
+            ('pci', 'external_facing', '1'),
+        )):
+            with self.subTest(bus=bus_name, attr=attr):
+                ext_parent = self.root / f'ext-parent-{idx}'
+                ext_parent.mkdir()
+                (ext_parent / 'subsystem').symlink_to(bus_root / bus_name)
+                if attr:
+                    (ext_parent / attr).write_text(val + '\n')
+                ext_name = f'sd{chr(ord("a") + idx)}'
+                ext_dev = self.root / 'dev' / ext_name
+                ext_dev.touch()
+                ext_sys = ext_parent / ext_name
+                (ext_sys / 'queue').mkdir(parents=True)
+                for key, value in [('removable', '0'), ('ro', '0'), ('size', '100000000'),
+                                   ('dev', f'8:{idx * 16}'), ('diskseq', str(100 + idx)),
+                                   ('queue/logical_block_size', '512')]:
+                    (ext_sys / key).write_text(value + '\n')
+                (self.root / 'sys' / ext_name).symlink_to(ext_sys, target_is_directory=True)
+                part = ext_sys / f'{ext_name}1'
+                part.mkdir()
+                (part / 'partition').write_text('1\n')
+                (part / 'uevent').write_text('PARTNAME=DEBIAN_CACHE\n')
+                (self.root / 'sys' / f'{ext_name}1').symlink_to(part, target_is_directory=True)
+                (self.root / 'dev' / f'{ext_name}1').touch()
+                candidates = f'{ext_dev} {internal}'
+                result = self.run_disk(
+                    f'INSTALL_DISK_CANDIDATES={Q(candidates)}; detect_disk_select')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), str(internal))
+                self.assertNotIn('ambiguous', result.stderr)
+                self.assertIn('excluded external-bus disk', result.stderr)
+                explicit = self.run_disk(
+                    f'DEV_INSTALL_DISK={Q(str(ext_dev))}; INSTALL_DISK_CANDIDATES={Q(candidates)}; detect_disk_select')
+                self.assertNotEqual(explicit.returncode, 0)
+
+    def test_busybox_blkid_triggers_util_linux_udeb_and_fallback_detection(self):
+        hook_source = payload_read_text(ROOT / 'scripts/common/hook.sh')
+        funcs = hook_source.split('\nhook_prepare_installer_path\n', 1)[0] + '\n'
+        funcs += hook_source.split('\nhook_target_is_mounted()', 1)[1].split('\nhook_preload_partition_tooling()', 1)[0]
+        # Isolate hook_blkid_supports_lowlevel_export and hook_ensure_util_linux_blkid.
+        blkid_block = (
+            hook_source[hook_source.index('hook_blkid_supports_lowlevel_export() {'):
+                        hook_source.index('\nhook_preload_partition_tooling()')]
+        )
+        bindir = self.root / 'bb-bin'
+        bindir.mkdir()
+        busybox_stub = bindir / 'busybox'
+        busybox_stub.write_text('#!/bin/sh\n[ "$1" = -p ] && exit 1\nprintf \'/dev/sda1: LABEL="DEBIAN_CACHE"\\n\'\n')
+        busybox_stub.chmod(0o755)
+        (bindir / 'blkid').symlink_to(busybox_stub)
+        marker = self.root / 'anna-called'
+        code = (
+            'hook_prepare_installer_path() { :; }\n'
+            'installer_info() { :; }\n'
+            'installer_fatal() { printf "%s\\n" "$*" >&2; exit 1; }\n'
+            f'anna-install() {{ printf "%s\\n" "$*" >{Q(str(marker))}; '
+            f'rm -f {Q(str(bindir / "blkid"))}; '
+            f'printf "#!/bin/sh\\nexit 2\\n" >{Q(str(bindir / "blkid"))}; '
+            f'chmod 0755 {Q(str(bindir / "blkid"))}; }}\n'
+            + blkid_block + '\nhook_ensure_util_linux_blkid\n'
+        )
+        result = shell(f'PATH={Q(str(bindir))}:$PATH\n' + code)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(marker.read_text().strip(), 'util-linux-udeb')
+        # Recreate busybox symlink and confirm detect-disk still rejects DEBIAN_CACHE via fallback parser.
+        (bindir / 'blkid').unlink()
+        (bindir / 'blkid').symlink_to(busybox_stub)
+        dev = self.disk('sda')
+        part = self.root / 'sys/sda/sda1'
+        part.mkdir()
+        (part / 'partition').write_text('1\n')
+        (self.root / 'sys/sda1').symlink_to(part, target_is_directory=True)
+        (self.root / 'dev/sda1').touch()
+        bb_result = shell(
+            f'PATH={Q(str(bindir))}:$PATH\n'
+            + self.prefix.replace('\nblkid() { return 2; }\n', '\n')
+            + f'disk_canonical {Q(str(dev))}')
+        self.assertNotEqual(bb_result.returncode, 0)
 
     def test_removable_installer_is_rejected_even_when_explicit(self):
         dev = self.disk('sda', '1'); result = self.run_disk(f'disk_canonical {Q(str(dev))}')
@@ -1699,6 +1810,44 @@ repair_kernel fixture
         result=shell(source+'arch_raw() { printf aarch64; }\narch_class')
         self.assertNotEqual(result.returncode,0)
         self.assertEqual(result.stdout,'')
+
+    def test_class_auto_excludes_external_bus_and_reserved_disks(self):
+        source = payload_read_text(ROOT / 'scripts/preseed/class-auto.sh').rsplit('case "${1:-report}" in', 1)[0]
+        with tempfile.TemporaryDirectory(prefix='class-auto-disk-') as tmp:
+            root = Path(tmp)
+            block_root = root / 'block'
+            pci_root = root / 'pci'
+            bus_usb = root / 'bus/usb'
+            block_root.mkdir()
+            pci_root.mkdir()
+            bus_usb.mkdir(parents=True)
+            usb_parent = root / 'usb-enclosure'
+            usb_parent.mkdir()
+            (usb_parent / 'subsystem').symlink_to(bus_usb)
+            ext_nvme = usb_parent / 'nvme0n1'
+            ext_nvme.mkdir()
+            (block_root / 'nvme0n1').symlink_to(ext_nvme, target_is_directory=True)
+            reserved_sd = root / 'reserved-sda'
+            reserved_sd.mkdir()
+            (reserved_sd / 'removable').write_text('0\n')
+            part = reserved_sd / 'sda1'
+            part.mkdir()
+            (part / 'partition').write_text('1\n')
+            (part / 'uevent').write_text('PARTNAME=DEBIAN_CACHE\n')
+            (block_root / 'sda').symlink_to(reserved_sd, target_is_directory=True)
+            env = {**os.environ, 'CLASS_AUTO_SYS_BLOCK_ROOT': str(block_root),
+                   'CLASS_AUTO_SYS_PCI_DEVICES_ROOT': str(pci_root),
+                   'CLASS_AUTO_SKIP_MODULE_PROBE': '1',
+                   'CLASS_AUTO_VM_TYPE_OVERRIDE': 'none'}
+            none_result = shell(source + '\ndisk_class\n', env=env)
+            self.assertNotEqual(none_result.returncode, 0)
+            internal_sd = root / 'internal-sdb'
+            internal_sd.mkdir()
+            (internal_sd / 'removable').write_text('0\n')
+            (block_root / 'sdb').symlink_to(internal_sd, target_is_directory=True)
+            found_result = shell(source + '\ndisk_nvme || printf no-nvme\ndisk_fixed_baremetal && printf fixed\n', env=env)
+            self.assertEqual(found_result.returncode, 0, found_result.stderr)
+            self.assertEqual(found_result.stdout, 'no-nvmefixed')
 
 
 if __name__ == '__main__': unittest.main()

@@ -53,5 +53,5 @@ source-syntax:
       ci_apt -qq update
       ci_apt -qq -y --no-install-recommends install git python3 python3-yaml busybox shellcheck luajit
   script:
-    - /usr/bin/python3 -I -B .agents/skills/preseed-tools/scripts/source_check.py --all
-    - /usr/bin/python3 -I -B .agents/skills/preseed-tools/scripts/skill_check.py --all
+    - /usr/bin/python3 -I -B tools/source_check.py --all
+    - /usr/bin/python3 -I -B tools/skill_check.py --all

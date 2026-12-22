@@ -46,7 +46,7 @@ type
     generation,transaction:string
     reservation:uint64
     ready,retired,probeCopy:bool
-  SecretSink* = proc(data: pointer; length: int): bool {.closure.}
+  SecretSink* = proc(data: pointer; length: int): bool {.closure, raises: [CatchableError].}
   AuthFragment* = enum afProxy, afHev
   AuthProbeKind* = enum apkCorrect, apkWrongPassword, apkNoAuth
   AuthProbeResult* = enum aprNeedWrite, aprNeedRead, aprPassed, aprFailed
@@ -255,20 +255,10 @@ proc selectedSocks5*(catalog: ProxyCatalog): ProxyService =
 proc selectedAdminHttp*(catalog: ProxyCatalog): tuple[present: bool, service: ProxyService] =
   ## Optional independently scoped local admin HTTP/HTTPS CONNECT service.
   ## Never granted automatically because a workload uses a proxy profile.
-  for _, service in catalog.services:
+  for service in catalog.services.values:
     if service.enabled and service.protocol == ppHttp:
       check(not result.present, "proxies.services", "multiple enabled admin HTTP services")
       result = (present: true, service: service)
-
-proc renderAdminHttpConfig*(catalog: ProxyCatalog; service: ProxyService; authLine: string): string =
-  ## Local admin HTTP/HTTPS CONNECT tunnel only (no TLS termination).
-  check(service.enabled and service.protocol == ppHttp and service.port in 1..65535 and
-    authLine.startsWith("users ") and '\n' notin authLine,
-    "proxies.admin_http", "invalid admin HTTP service configuration")
-  result = renderTimeouts(catalog)
-  result.add("auth strong\n" & authLine & "\n")
-  result.add("allow * * * 80,443 HTTP,HTTPS\ndeny *\n")
-  result.add("proxy -n -a -i127.0.0.1 -p" & $service.port & "\n")
 
 proc renderTimeouts*(catalog: ProxyCatalog): string =
   ## 3proxy timeouts directive, not HEV millisecond timeouts.
@@ -278,6 +268,17 @@ proc renderTimeouts*(catalog: ProxyCatalog): string =
     check(value in 1..86400, "proxies.defaults.timeouts", "invalid value")
     result.add(" " & $value)
   result.add("\n")
+
+proc renderAdminHttpConfig*(catalog: ProxyCatalog; service: ProxyService; authLine: string): string =
+  ## Local admin HTTP/HTTPS CONNECT tunnel only (no TLS termination).
+  result = ""
+  check(service.enabled and service.protocol == ppHttp and service.port in 1..65535 and
+    authLine.startsWith("users ") and '\n' notin authLine,
+    "proxies.admin_http", "invalid admin HTTP service configuration")
+  result = renderTimeouts(catalog)
+  result.add("auth strong\n" & authLine & "\n")
+  result.add("allow * * * 80,443 HTTP,HTTPS\ndeny *\n")
+  result.add("proxy -n -a -i127.0.0.1 -p" & $service.port & "\n")
 
 {.emit: """
 #include <arpa/inet.h>
@@ -850,7 +851,7 @@ proc cancel*(probe: var AuthProbe) =
   probe.pair = nil
   probe.offset = 0
 
-proc writeEndpoint(address:IpAddress; port:int; dest:var openArray[uint8]; start:int):int
+proc writeEndpoint(address:IpAddress; port:int; dest:var openArray[uint8]; start:int):int {.raises: [].}
 
 proc prepareNegativeCommand(probe:var AuthProbe; address:IpAddress; port:int;
                             udp:bool):bool =
@@ -1033,7 +1034,7 @@ proc probeUdpIoRaw(fd,sending:cint; port:cuint; data:pointer; size:csize_t):cint
 proc probeControlQuietRaw(fd:cint):cint {.importc:"mn_probe_control_quiet",nodecl.}
 proc probeNonceRaw(data:pointer; size:csize_t):cint {.importc:"mn_probe_nonce",nodecl.}
 
-proc writeEndpoint(address:IpAddress; port:int; dest:var openArray[uint8]; start:int):int =
+proc writeEndpoint(address:IpAddress; port:int; dest:var openArray[uint8]; start:int):int {.raises: [].} =
   if port notin 0..65535 or start<0 or dest.len-start<19:return 0
   var count:int
   if address.family==IpAddressFamily.IPv4:
@@ -1189,6 +1190,7 @@ proc flowLive(p:SocksFlowProbe):bool =
   true
 
 proc verifySocksFlowCompletion*(p:SocksFlowProbe):bool =
+  result = false
   ## A positive nonce exchange is not a permanent association receipt.
   ## Confirm both borrowed descriptors and the actual unconnected UDP
   ## binding after the exchange and again after revoking its kernel grant.
@@ -1198,7 +1200,7 @@ proc verifySocksFlowCompletion*(p:SocksFlowProbe):bool =
     var port:uint16
     if probeUdpRaw(p.datagram,p.namespaceCookie,addr cookie,addr port)!=0 or
         cookie!=p.datagramCookie or port!=p.datagramPort:return false
-  true
+  result = true
 
 proc stepSocksFlowProbe*(p:var SocksFlowProbe):SocksFlowResult =
   ## One nonblocking transfer per readiness event. While awaiting UDP, the
@@ -1356,6 +1358,7 @@ proc authProbeSelfTest(): bool =
 proc proxySelfTest*(): bool =
   ## Deterministic non-secret fixtures and private memory lifecycle only:
   ## no kernel entropy, filesystem, service startup or network traffic.
+  result = false
   if not authProbeSelfTest() or not socksFlowSelfTest(): return false
   let bounds = ParserBounds(maxDepth: 20, maxStringBytes: 4096, maxBackends: 32, maxProfiles: 64)
   let cfg = parseJson("""{"schema":2,"driver":"3proxy","service":"private",
@@ -1486,4 +1489,4 @@ proc proxySelfTest*(): bool =
       rejectsAuthReply([5'u8, 1'u8]): return false
   retire(pair)
   if isReady(pair) or withAuthFragment(pair, service, afProxy, compare("never")): return false
-  pair.secret==nil and pair.retired and probe.secret==nil
+  result = pair.secret==nil and pair.retired and probe.secret==nil

@@ -149,13 +149,17 @@ EOF_INITRAMFS_GUARD
 # before the DKMS postinst, particularly on minimal/server roles. Resolve the
 # already-authenticated, qualified requests from the frozen class plan.
 nvidia_legacy_toolchain_requests() {
-  awk -F '\t' '
+  expected_suffix=
+  if [ "${INSTALLER_SUITE:-}" = trixie ]; then
+    expected_suffix='/trixie-backports'
+  fi
+  awk -F '\t' -v suffix="$expected_suffix" '
     BEGIN {required["clang-21"]=1; required["llvm-21"]=1;
            required["lld-21"]=1; required["libllvm21"]=1}
     $1=="package" {
       split($2, identity, /[\/:=]/)
       if (identity[1] in required) {
-        if ($2 != identity[1] "/trixie-backports" || seen[identity[1]]++) {
+        if ($2 != identity[1] suffix || seen[identity[1]]++) {
           bad=1
         } else {
           print $2
@@ -171,7 +175,7 @@ nvidia_legacy_prepare_toolchain() (
   set -eu
   set -f
   nvidia_toolchain=$(nvidia_legacy_toolchain_requests) ||
-    nvidia_legacy_prepkgsel_fatal "frozen NVIDIA legacy plan lacks the exact LLVM 21 toolchain from trixie-backports"
+    nvidia_legacy_prepkgsel_fatal "frozen NVIDIA legacy plan lacks the exact LLVM 21 toolchain for ${INSTALLER_SUITE:-unknown}"
   set -- $nvidia_toolchain
   [ "$#" -eq 4 ] ||
     nvidia_legacy_prepkgsel_fatal "invalid LLVM 21 toolchain request set"

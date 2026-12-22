@@ -44,7 +44,7 @@ proc providerPlan*(catalog: Catalog; raw, identity: string): ProviderPlan =
   let variants = node["variants"]
   if variants.kind != JObject or variants.len != catalog.variantIndex.len:
     invalid("installed variant inventory differs from catalog")
-  for name, _ in variants.pairs:
+  for name in variants.keys:
     if not catalog.variantIndex.hasKey(name): invalid("unknown installed variant")
   var directories: seq[string]
   if not theme.identity.id.startsWith("adwaita-"):

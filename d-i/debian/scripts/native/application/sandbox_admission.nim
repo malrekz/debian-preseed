@@ -3,10 +3,8 @@
 ## This final, pure check consumes no filesystem or IPC and grants no rights.
 import std/strutils
 from std/unicode import validateUtf8
-import native_app_capabilities, native_app_plan, native_family_arguments, native_descriptors
+import native_app_capabilities, native_app_plan, native_family_arguments
 import native_help_contract
-
-const proxySession = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-proxy-session"
 
 proc reject() {.noreturn.} =
   raise newException(ValueError, "named sandbox payload rejected")
@@ -37,7 +35,7 @@ proc admitDedicatedTorrent(mode: LaunchMode; app, networkId, networkFlag: string
   const imported="__INSTALLER_PATH_DIR_HOME__/user/imports/"
   var total=0
   for argument in payload[1..^1]:
-    if argument.len notin 1..8192 or validateUtf8(argument)!= -1 or '|' in argument:reject()
+    if argument.len notin 1..8192 or validateUtf8(argument) != -1 or '|' in argument:reject()
     for ch in argument:
       if ord(ch)<32 or ord(ch)==127:reject()
     total+=argument.len+1

@@ -2,9 +2,9 @@
 ## and the lifecycle. No privileged operations, path overrides or payload exec.
 when not defined(linux) or not defined(amd64):
   {.error: "unsupported managed lease target".}
-import std/[os, posix, json]
+import std/[os, posix, json, strutils]
 import native_deadlines, native_descriptors, native_seqpacket
-import native_trusted_paths, native_resolver, managed_network_workload_ipc
+import managed_network_workload_ipc
 
 {.emit: """
 #include <fcntl.h>

@@ -754,7 +754,9 @@ proc authExchange(fd:cint; cookie:uint64; context:ProxyProbeContext;
       target.address,target.port,target.channel==channelUdp)
   else:
     auth=beginAuthProbe(fd,cookie,context.service,context.pair,kind,context.deadline)
-  for step in 0..<512:
+  var remaining = 512
+  while remaining > 0:
+    dec remaining
     case probeResult(auth)
     of aprPassed:return true
     of aprFailed:return false
@@ -831,7 +833,9 @@ proc flowExchange(control:cint; cookie,listenerCookie:uint64; context:ProxyProbe
   defer:
     if relayIndex>=0 and probeRelayTransitionRaw(context.receipt,cuint(relayIndex),2,3)==0:
       discard eventSignalRaw(3)
-  for step in 0..<512:
+  var remaining = 512
+  while remaining > 0:
+    dec remaining
     case flowResult(flow)
     of sfrPassed:
       if not verifySocksFlowCompletion(flow):return false
@@ -875,14 +879,16 @@ proc flowExchange(control:cint; cookie,listenerCookie:uint64; context:ProxyProbe
     discard stepSocksFlowProbe(flow)
   false
 
-proc proxyProbeOperation(raw:pointer):cint {.cdecl.} =
+proc proxyProbeOperation(raw:pointer):cint {.cdecl, raises: [].} =
   ## One child for all method/authentication and actual payload checks.
   ## All protocol sockets are opened after entry into the pinned E
   ## namespace and the dedicated probe cgroup. No inherited socket can
   ## bypass that cgroup's independent enforcement.
   if raw==nil:return -1
   let context=cast[ptr ProxyProbeContext](raw)[]
-  defer:retire(context.pair)
+  defer:
+    try: retire(context.pair)
+    except CatchableError: discard
   if context.receipt==nil or probeReceiptReadRaw(context.receipt)!=0 or
       not adoptProbeCredentials(context.pair):return -1
   try:
@@ -961,7 +967,7 @@ proc privateGraphCharge(plane:DataPlanePlan; proxyAllocation,probeAllocation:Ser
     "proxy.owner","proxy or readiness resource partition is incomplete")
   # The ledger has already deducted the physical namespace/link floor,
   # shared BPF memory and the authenticated workload's preparation charge.
-  result=partitionServiceResources(@[proxyAllocation,probeAllocation] & @engineAllocations,budget)
+  result=partitionServiceResources(@[proxyAllocation,probeAllocation] & engineAllocations,budget)
   # Each leaf retains three distinct FDs (parent, leaf, events) in
   # addition to the child/launch descriptors in ServiceAllocation.
   let leafFds=3*int64(engineAllocations.len+2)
@@ -1133,7 +1139,7 @@ proc preparePrivateProxy*(ledger:var ResourceLedger; reservation:ReservationId;
     catalog:candidate.proxy,qualificationPolicy:selected.transport.profile.firewall,
     firewall:candidate.firewall,acl:acl,plane:plane,ingressBatch:ingressBatch,tunnelAllocation:tunnel,effectiveMtu:effectiveMtu,
     proxyAllocation:proxyAllocation,probeAllocation:probeAllocation,
-    engineAllocations: @engineAllocations,graphCharge:charge,engines:newSeq[ServiceProcess](plane.processes.len),
+    engineAllocations: engineAllocations,graphCharge:charge,engines:newSeq[ServiceProcess](plane.processes.len),
     engineIdentities:newSeq[PrivateServiceIdentity](plane.processes.len),
     cgroups:initHashSet[uint64](),targets:targets,deadline:deadline,
     maxConfig:candidate.transport.bounds.maxFileBytes,
@@ -1144,15 +1150,16 @@ proc preparePrivateProxy*(ledger:var ResourceLedger; reservation:ReservationId;
     egressMark:candidate.veth.routing.marks[rrEgress])
 
 proc verifyPrivateGraphResources*(instance:PrivateProxyOwner; ledger:ResourceLedger):bool =
+  result = false
   if instance==nil:return false
   try:
     var cpus:seq[seq[int]]
     for allocation in instance.engineAllocations:cpus.add(allocation.cpus)
     let actual=privateGraphCharge(instance.plane,instance.proxyAllocation,instance.probeAllocation,
       instance.engineAllocations,instance.graphCharge)
-    actual==instance.graphCharge and verifyPrivateGraphPreparation(ledger,instance.reservation,
+    result = actual==instance.graphCharge and verifyPrivateGraphPreparation(ledger,instance.reservation,
       instance.owner,instance.generation,actual,cpus,instance.plane.workers)
-  except ValueError:false
+  except ValueError:result = false
 
 proc plan*(instance:PrivateProxyOwner):DataPlanePlan = instance.plane
 
@@ -1287,6 +1294,7 @@ proc privateBpfPin(pin:ServicePin):BpfOwnerPin =
 
 proc verifyPrivateGraphBpfResources*(instance:PrivateProxyOwner; ledger:ResourceLedger;
                                      pool:BpfPool):bool =
+  result = false
   if instance==nil or not instance.leavesStaged or not instance.bpfStaged or
       instance.bpfOwners.len!=instance.leaves.len or
       not verifyPrivateGraphResources(instance,ledger):return false
@@ -1309,13 +1317,14 @@ proc verifyPrivateGraphBpfResources*(instance:PrivateProxyOwner; ledger:Resource
         instance.generation,instance.reservation,allocation.nofile)
       checkReservation(usage,overhead,ceiling,"proxy.owner.private_bpf")
       for kind in ResourceKind:usage[kind]+=overhead[kind]
-    usage==instance.bpfCharge
-  except ValueError:false
+    result = usage==instance.bpfCharge
+  except ValueError:result = false
 
 proc privateBpfLeafClaims(instance:PrivateProxyOwner; pool:BpfPool; index:int;
                           opened:bool):seq[ResourceClaim] =
   # This is exact kernel ownership/gate readback, not a substitute for
   # the independently compiled service-role policy or E nft fence.
+  result = @[]
   let leaf=leafClaim(instance,index)
   let pin=privateBpfPin(instance.leaves[index].pin)
   let receipt=exactBpfOwner(pool,pin,instance.generation,instance.reservation)
@@ -1767,7 +1776,9 @@ proc verifyPrivateProxyListeners*(instance:PrivateProxyOwner; ns:cint; deadline:
   if proxyCookie==0 or inspectIpv4ServiceSocket("127.0.0.1",6,proxyPort,
       instance.proxyIdentity.uid,instance.proxyIdentity.cgroup.inode,true,deadline,proxyCookie)!=0:return false
   var identities=newSeq[array[2,seq[uint64]]](instance.engines.len)
-  for attempt in 0..1:
+  var remaining = 2
+  while remaining > 0:
+    dec remaining
     for i,engine in instance.plane.processes:
       if engine.backend.driver!=dkTproxy:continue
       for j in 0..1:
@@ -1810,6 +1821,7 @@ proc privateProxyMtu*(instance:PrivateProxyOwner):int =
   instance.effectiveMtu
 
 proc observeEngines*(instance:PrivateProxyOwner; deadline:int64):ServiceExecState =
+  result = seFailed
   if instance==nil or instance.phase notin {piEnginesStarting,piAwaitingPath}:return seFailed
   if instance.phase==piAwaitingPath:
     if verifyPrivateProxyServices(instance,deadline):return seExecuted
@@ -1867,14 +1879,15 @@ proc privateStartupAccountsMatch*(instance:PrivateProxyOwner; proxyUid,probeUid,
     instance.accounts[parTproxy].uid==tproxyUid and instance.accounts[parTunnel].uid==tunnelUid
 
 proc verifyPrivateStartupBpfState*(instance:PrivateProxyOwner; pool:BpfPool):bool =
+  result = false
   if instance==nil or not instance.bpfStaged:return false
   try:
     for i,leaf in instance.leaves:
       let opened=leaf.pin.inode in instance.cgroups and
         (i!=1 or instance.phase==piProxyProbing)
       discard privateBpfLeafClaims(instance,pool,i,opened)
-    true
-  except CatchableError:false
+    result = true
+  except CatchableError:result = false
 
 proc privateProbeNotification*(instance:PrivateProxyOwner):cint =
   if instance==nil or instance.phase!=piProxyProbing: -1.cint

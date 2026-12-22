@@ -259,7 +259,7 @@ proc hoverBlock(doc: CssDocument; raw: string; p: Palette): string =
   var selectors: seq[string]
   var generated: seq[tuple[name, source: string]]
   var gradients = initTable[string, string]()
-  for _, rule in rules.pairs:
+  for rule in rules.values:
     if rule.keyframe: continue
     for group in selectorInfo(rule.selector):
       if (group.final * Interactive) == {} or disabledState in group.final: continue

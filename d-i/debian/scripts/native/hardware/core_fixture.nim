@@ -35,6 +35,9 @@ proc transactions() =
   proc makeControl(id:string):Control =
     Control(id:id,identity:"fixture-" & id,setting:id,domains: @["coupled"],
       read:proc():JsonNode = hardware[id],
+      validate:proc(value:JsonNode) =
+        if value.kind != JInt or value.getInt() notin 0..40:
+          raise newException(TuningError,"invalid bound"),
       write:proc(value:JsonNode) =
         doAssert durable.kind == JObject and durable["entries"].len == 2
         for e in durable["entries"].items: doAssert e["pending"].getBool()
@@ -45,10 +48,7 @@ proc transactions() =
         if id == "a" and failRestore and value == %10:
           raise newException(TuningError,"restore failed")
         hardware[id] = value
-        inc writes,
-      validate:proc(value:JsonNode) =
-        if value.kind != JInt or value.getInt() notin 0..40:
-          raise newException(TuningError,"invalid bound"))
+        inc writes)
   controls["a"] = makeControl("a")
   controls["b"] = makeControl("b")
   var engine = initEngine(controls,Journal(profile: newJNull()),
@@ -91,7 +91,7 @@ proc transactions() =
   doAssert yielded.yielded.len == 2 and hardware["a"] == %28 and hardware["b"] == %21
 
 proc exclusiveTransactions() =
-  var value= %10
+  var value = %10
   var durable:JsonNode
   var locks,releases=0
   var failScalar=true
@@ -99,19 +99,19 @@ proc exclusiveTransactions() =
   var controls=initTable[string,Control]()
   let scalarReader:Reader=proc():JsonNode = value
   let scalarWriter:Writer=proc(node:JsonNode) =
-    if failScalar and node== %20: raise newException(TuningError,"scalar rejected")
+    if failScalar and node == %20: raise newException(TuningError,"scalar rejected")
     value=node
   let scalarValidator:Validator=proc(node:JsonNode) = discard
   let lockWriter:Writer=proc(node:JsonNode) =
     inc locks
     var armed=false
     for entry in durable["entries"].items:
-      if entry["id"]== %"lock":
+      if entry["id"] == %"lock":
         armed=entry["requested"]==node and entry["pending"].getBool()
     doAssert armed
     if uncertain: raise newException(UnknownMutation,"child still running")
   let releaseWriter:Writer=proc(node:JsonNode) =
-    doAssert node== %exclusiveBaseline
+    doAssert node == %exclusiveBaseline
     inc releases
   let lockCap=Capability(setting:"GPU_LOCK_MHZ",exclusive:true,lockFrequencies: @[100'i64,200'i64])
   let permission=Limits(exclusiveClockControl:true)
@@ -139,11 +139,11 @@ proc exclusiveTransactions() =
   uncertain=false
   engine=initEngine(controls,loadJournal(durable),sink,proc()=discard)
   discard engine.restore()
-  doAssert releases==1 and value== %10 and durable["entries"].len==0
+  doAssert releases==1 and value == %10 and durable["entries"].len==0
   discard engine.apply("high",plan)
   doAssert engine.health().len==0 and locks==2
   for entry in engine.journal.entries:
-    if entry.id=="lock": doAssert entry.last== %unverifiedReceipt
+    if entry.id=="lock": doAssert entry.last == %unverifiedReceipt
   discard engine.restore()
   doAssert releases==2
   var denied=false
@@ -338,12 +338,12 @@ proc nativeSchemaFixture() =
   runtime.loadRuntime(current,true)
   var previous=copy(current)
   previous.delete("schema")
-  previous["version"]= %2
+  previous["version"] = %2
   var rejected=false
   try: runtime.loadRuntime(previous,true)
   except TuningError: rejected=true
   doAssert rejected
-  let nodes= %*[["/dev/nvidia0",1,2,3]]
+  let nodes = %*[["/dev/nvidia0",1,2,3]]
   doAssert sameNodes(nodes,nodes)
   doAssert not sameNodes(nodes,%*[["/dev/nvidia0",1,4,3]])
 
@@ -352,7 +352,7 @@ proc menuFixture() =
   var calls:seq[Call]
   var steps:seq[tuple[status:int,value:string]]
   var saved,notified:int
-  var vendors= @[%"intel",%"nvidia"]
+  var vendors = @[%"intel",%"nvidia"]
   let effects=MenuEffects(
     choose:proc(entries:seq[string]; prompt:string):tuple[status:int,value:string] =
       doAssert steps.len>0
@@ -366,10 +366,10 @@ proc menuFixture() =
         return %*{"vendors":vendors,"power_profiles_api":true,"policy_owner":{"claimed":false}}
       if action==Action.report: return %*{"status":{},"hardware":{}}
       %*{"faults":{},"applied":{},"automatic":false,"autostart":false},
-    notify:proc(message:string; error:bool) = inc notified,
     save:proc(value:JsonNode):tuple[jsonPath,textPath:string] =
       inc saved
-      ("/fixture/report.json","/fixture/report.txt"))
+      ("/fixture/report.json","/fixture/report.txt"),
+    notify:proc(message:string; error:bool) = inc notified)
   proc run(values:seq[tuple[status:int,value:string]]; expected:int) =
     steps=values
     calls.setLen(0)
@@ -382,13 +382,13 @@ proc menuFixture() =
   for vendor in Vendor:
     for profile in [performance,Profile.high,balanced,silent]:
       let label="Set " & profileName(profile).capitalizeAscii() & " Profile [" & ($vendor).capitalizeAscii() & "]"
-      var values= @[(0,top[0]),(0,label)]
+      var values = @[(0,top[0]),(0,label)]
       if vendor==intel: values.add((0,confirm))
       run(values,0)
       doAssert calls.len==2 and calls[^1]==(Action.manual,vendor,profile,vendor==intel)
   for (label,action) in [(top[2],Action.autoStart),(top[3],Action.autoStop),(top[4],Action.bootEnable),
                          (top[5],Action.bootDisable),(top[6],Action.reset)]:
-    var values= @[(0,label)]
+    var values = @[(0,label)]
     if action==Action.autoStart: values.add((0,confirm))
     if action==Action.bootEnable: values.add((0,"Confirm: enable custom tuning at boot"))
     run(values,0)
@@ -406,14 +406,14 @@ proc menuFixture() =
   doAssert calls.len==1 and notified==1
   run(@[(0,"Back")],0)
   doAssert calls.len==1
-  vendors= @[%"nvidia"]
+  vendors = @[%"nvidia"]
   run(@[(0,top[2])],0)
   doAssert calls.len==2 and not calls[^1].confirmed
   for status in [1,2,3,125,143]:
-    doAssert pickerReply(@["Allowed"],status,"Allowed\n")== (if status==1: (0,"") else: (status,""))
-  doAssert pickerReply(@["Allowed"],0,"Allowed\n")== (0,"Allowed")
-  doAssert pickerReply(@["Allowed"],0,"Allowed; id\n")== (2,"")
-  doAssert pickerReply(@["Allowed"],0,"Allowed\nAllowed\n")== (2,"")
+    doAssert pickerReply(@["Allowed"],status,"Allowed\n") == (if status==1: (0,"") else: (status,""))
+  doAssert pickerReply(@["Allowed"],0,"Allowed\n") == (0,"Allowed")
+  doAssert pickerReply(@["Allowed"],0,"Allowed; id\n") == (2,"")
+  doAssert pickerReply(@["Allowed"],0,"Allowed\nAllowed\n") == (2,"")
 
 when isMainModule:
   menuFixture()

@@ -26,12 +26,12 @@ proc chromiumArguments*(app: string; mode: LaunchMode; graphics: EffectiveGraphi
   case mode
   of modeLaunch:
     features = @["UseOzonePlatform"]
-    disabled = @policy.launchDisable
+    disabled = policy.launchDisable
     if software:
       disabled.add(["AcceleratedVideoDecoder", "AcceleratedVideoDecodeLinuxGL", "AcceleratedVideoEncoder"])
   of modeIntel, modeNvidia:
-    features = if mode == modeIntel: @policy.intelFeatures else: @policy.nvidiaFeatures
-    disabled = if mode == modeIntel: @policy.intelDisable else: @policy.nvidiaDisable
+    features = if mode == modeIntel: policy.intelFeatures else: policy.nvidiaFeatures
+    disabled = if mode == modeIntel: policy.intelDisable else: policy.nvidiaDisable
     if software:
       features = filterOut(features, videoDecodeFeatures)
       features = filterOut(features, videoEncodeFeatures)

@@ -163,7 +163,7 @@ proc validLeaf(value:string):bool =
     if ch notin {'a'..'z','A'..'Z','0'..'9','_','-','.'}:return false
   true
 proc validLabel(value:string):bool =
-  if value.len notin 1..1024 or validateUtf8(value)!= -1:return false
+  if value.len notin 1..1024 or validateUtf8(value) != -1:return false
   for ch in value:
     if ord(ch)<32 or ord(ch)==127:return false
   true
@@ -198,7 +198,7 @@ proc readFileBounded(dir:cint; name:string; limit=maxFile; privateFile=true; opt
   result.setLen(int(n))
 proc publish(dir:cint; name,raw:string; compressed=false) =
   if not validLeaf(name) or raw.len>(if compressed:maxBundle else:maxFile):reject("diagnostic output exceeds bound")
-  if dsPublish(dir,name.cstring,raw.cstring,csize_t(raw.len),cint(compressed))!=0:reject("diagnostic publication failed")
+  if dsPublish(dir,name.cstring,raw.cstring,csize_t(raw.len),(if compressed: 1.cint else: 0.cint))!=0:reject("diagnostic publication failed")
 proc writeJson(dir:cint; name:string; data:JsonNode) = publish(dir,name,$data & "\n")
 proc readJson(dir:cint; name:string; limit=maxFile):JsonNode =
   strictJson(readFileBounded(dir,name,limit),dataLimits)
@@ -206,7 +206,7 @@ proc safeText(raw:string; limit:int):string =
   # Preserve valid UTF-8 and replace malformed bytes without accepting an
   # invalid JSON string. Never print these bytes directly to a terminal.
   result=raw[0..<min(raw.len,limit)]
-  if validateUtf8(result)!= -1:
+  if validateUtf8(result) != -1:
     for ch in result.mitems:
       if ord(ch)>=128:ch='?'
 proc cleanEnv(account:DesktopAccount):seq[string] =
@@ -544,8 +544,10 @@ proc collect(account:DesktopAccount; session:string; env:seq[string]; cancel:cin
   defer:closeOwned(lock)
   try:
     let request=readJson(dir,"request.json",4096);let baseline=readJson(dir,"baseline.json",32768)
+    let now=epochTime()
+    let expiresAt=request{"expires_at"}.getFloat()
     if request{"schema"}.getInt()!=1 or request{"session"}.getStr()!=session or request{"profile"}.getStr() notin profiles or
-        request{"expires_at"}.getFloat()<epochTime():reject()
+        expiresAt != expiresAt or expiresAt < now or expiresAt > now+300.0:reject()
     var snapshots=newJArray();var evidence=initOrderedTable[string,JsonNode]()
     var ids:seq[string];var status= %*{"state":"collecting","session":session}
     let deadline=deadlineAfter(120000)
@@ -634,14 +636,14 @@ proc view(account:DesktopAccount; session:string; cancel:cint) =
 proc selfTest():bool =
   if not validSession("0123456789abcdef01234567") or validSession("../other") or validLeaf("../request.json"):return false
   if toplevelRecords("org.example.Editor: Title: More")[0]["title"].getStr()!="Title: More":return false
-  if protocolIds("xdg_toplevel@3.set_app_id(\"org.example.Editor\")")!= @["org.example.Editor"]:return false
+  if protocolIds("xdg_toplevel@3.set_app_id(\"org.example.Editor\")") != @["org.example.Editor"]:return false
   let layout=dmabufLayouts("zwp_linux_buffer_params_v1@12.add(fd 5, 0, 0, 7680, 0, 0)\nzwp_linux_buffer_params_v1@12.create_immed(new id wl_buffer@13, 1920, 1080, 0x34325258, 0)")
   if layout["layouts"].len!=1 or layout["layouts"][0]["fourcc_ascii"].getStr()!="XR24":return false
   var archive="";tarMember(archive,"fixture.json","{}")
   archive.len==1024 and archive[156]=='0' and sha256Hex("abc")=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 try:
   let args=commandLineParams()
-  if args== @["--installer-self-test"]:quit(if selfTest():0 else:1)
+  if args == @["--installer-self-test"]:quit(if selfTest():0 else:1)
   if args.len<2 or not validSession(args[1]):reject()
   let account=discoverDesktopAccount();assertSessionOpen(account)
   var cancel=cancellationFd()
@@ -650,8 +652,8 @@ try:
     let env=cleanEnv(account)
     if args[0]=="start" and args.len==5 and args[2] in profiles and validLabel(args[3]) and validLabel(args[4]):
       start(account,args[1],args[2],args[3],args[4],env,cancel)
-    elif args== @["collect",args[1]]:collect(account,args[1],env,cancel)
-    elif args== @["view",args[1]]:view(account,args[1],cancel)
+    elif args == @["collect",args[1]]:collect(account,args[1],env,cancel)
+    elif args == @["view",args[1]]:view(account,args[1],cancel)
     else:reject()
   finally:closeOwned(cancel)
 except CatchableError:

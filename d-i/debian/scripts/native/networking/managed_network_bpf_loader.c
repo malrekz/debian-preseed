@@ -551,9 +551,7 @@ int mn_bpf_set_live_relay(struct mn_bpf *p,uint64_t id,const uint8_t scope[8],
 {
     if(!p||!id||!scope||!cookie||p->maps[4]<3)return -1;
     struct mn_socket_id row={0};
-    union bpf_attr a={.map_fd=(uint32_t)p->maps[4],.key=(uint64_t)(uintptr_t)&cookie,
-                      .value=(uint64_t)(uintptr_t)&row};
-    if(sys_bpf(BPF_MAP_LOOKUP_ELEM,&a,sizeof(a))!=0)return -1;
+    if(bpf_map_lookup_elem(p->maps[4],&cookie,&row)!=0)return -1;
     if(row.cgroup!=id||memcmp(row.scope,scope,8)!=0||
        row.family!=AF_INET||row.protocol!=IPPROTO_UDP)return -1;
     if(enable) {
@@ -565,9 +563,7 @@ int mn_bpf_set_live_relay(struct mn_bpf *p,uint64_t id,const uint8_t scope[8],
         if(!expected||row.listener_receipt!=expected)return -1;
         row.listener_receipt=0;
     }
-    union bpf_attr u={.map_fd=(uint32_t)p->maps[4],.key=(uint64_t)(uintptr_t)&cookie,
-                      .value=(uint64_t)(uintptr_t)&row,.flags=BPF_EXIST};
-    return sys_bpf(BPF_MAP_UPDATE_ELEM,&u,sizeof(u))==0?0:-1;
+    return bpf_map_update_elem(p->maps[4],&cookie,&row,BPF_EXIST)==0?0:-1;
 }
 int mn_bpf_socket_scope_selftest(void)
 {

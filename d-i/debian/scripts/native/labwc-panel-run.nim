@@ -265,7 +265,9 @@ proc teardown(pid: Pid, sigfd: cint, status: var cint,
     if ready < 0:
       sleep(25) # Broken event channel: bounded cleanup only.
     else:
-      for _ in 0..<32:
+      var sigRem = 32
+      while sigRem > 0:
+        dec sigRem
         if nextSignal(sigfd) <= 0: break
 
 proc supervise(command: seq[string]): tuple[ok: bool, status: cint] =
@@ -343,7 +345,9 @@ proc supervise(command: seq[string]): tuple[ok: bool, status: cint] =
     let events = waitEvents(sigfd, r0, r1, w0, w1, timeout)
     if events < 0: return (false, status)
     if (events and 1) != 0:
-      for _ in 0..<32:
+      var sigRem = 32
+      while sigRem > 0:
+        dec sigRem
         let number = nextSignal(sigfd)
         if number < 0: return (false, status)
         if number == 0: break

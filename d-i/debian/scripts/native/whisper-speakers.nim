@@ -101,7 +101,8 @@ proc selectSpeakers*(account:DesktopAccount) =
         change(account,@["set-default-sink",sink.name])
         stderr.writeLine("labwc audio: selected internal speakers for this login")
         return
-    sleep(500)
+    let delay=min(500'i64,deadline-clockMs())
+    if delay>0:sleep(int(delay))
   stderr.writeLine("labwc audio: no available internal speaker; retained available output")
 
 proc speakersSelfTest*():bool =

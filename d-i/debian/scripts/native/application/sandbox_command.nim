@@ -13,6 +13,10 @@ const
   devRoot = "__INSTALLER_PATH_DIR_DEV__"
   runRoot = "__INSTALLER_PATH_DIR_RUN__"
   brokerRoot = runRoot & "/app-veth"
+  managedPath* = "__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__:__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin"
+
+proc managedEnvironment*(): seq[string] =
+  @["PATH=" & managedPath, "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "TZ=UTC"]
 type SandboxOption = enum
   soUnshareAll, soNewSession, soDieWithParent, soClearenv, soUid, soGid,
   soCapDrop, soProc, soDev, soChdir, soInfoFd, soBlockFd,

@@ -12,6 +12,7 @@ require_test_isolation()
 
 import ast
 import hashlib
+import importlib.util
 import json
 import os
 import shlex
@@ -129,9 +130,9 @@ class ManualNativeContract(unittest.TestCase):
         recipe = (SEED / plan.RECIPE).read_bytes()
         forky = set(nim_compile_test.dependencies(recipe, 'forky'))
         trixie = set(nim_compile_test.dependencies(recipe, 'trixie'))
-        self.assertEqual(forky - trixie, {'nim', 'libwpewebkit-2.0-dev',
+        self.assertEqual(forky - trixie, {'nim', 'clang-21', 'libwpewebkit-2.0-dev',
                                           'libpng-dev', 'libjpeg62-turbo-dev', 'libwebp-dev'})
-        self.assertEqual(trixie - forky, {'nim/trixie-backports'})
+        self.assertEqual(trixie - forky, {'nim/trixie-backports', 'clang-21/trixie-backports'})
         self.assertTrue({'build-essential', 'gcc', 'pkg-config', 'luajit',
                          'libluajit-5.1-dev', 'libgtk-4-dev',
                          'libgtk4-layer-shell-dev', 'libglib2.0-dev',
@@ -263,6 +264,57 @@ class ManualNativeContract(unittest.TestCase):
                 self.assertEqual(result.stdout, b'')
             finally:
                 root.chmod(0o700)
+
+    def test_manual_renderer_expands_native_theme_tokens_and_rejects_unknown(self):
+        uid, gid = os.geteuid(), os.getegid()
+        identity = {}
+        parent = nim_compile_test.ROOT
+        if uid == 0:
+            uid = gid = 65534
+            identity = dict(user=uid, group=gid, extra_groups=[])
+            parent = Path('/workspace')
+        with tempfile.TemporaryDirectory(prefix='manual-render-theme-', dir=parent) as directory:
+            checkout = Path(directory)
+            root = checkout
+            directories = [checkout]
+            for part in ('.build', 'validation', 'nim-run', 'run-fixture', 'render-input'):
+                root = root / part
+                root.mkdir(mode=0o700)
+                directories.append(root)
+            payload = {
+                'render.pl': (SEED / nim_compile_test.RENDERER).read_bytes(),
+                'input': b'const icon = "__THEME_FUZZEL_MENU_DEFAULT_ICON_NAME__"\n'
+                         b'const bin = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__"\n',
+                'paths.map': b'PATH_DIR_USR_LOCAL_BIN=/usr/local/bin\n',
+                'logging.map': b'',
+                'themes.map': b'FUZZEL_MENU_DEFAULT_ICON_NAME=applications-other\n',
+            }
+            for leaf, data in payload.items():
+                target = root / leaf
+                target.write_bytes(data)
+                target.chmod(0o600)
+            if identity:
+                for path in directories + [root / leaf for leaf in payload]:
+                    os.chown(path, uid, gid)
+            command = ['/usr/bin/perl', '-f', str(root / 'render.pl'),
+                       '--native-compile-input', str(root), 'scripts/native/main_menu_contract.nim']
+
+            def render():
+                return subprocess.run(command, cwd=root,
+                                      env=nim_compile_test.private_environment(root),
+                                      capture_output=True, timeout=30, **identity)
+
+            result = render()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout,
+                             b'const icon = "applications-other"\n'
+                             b'const bin = "/usr/local/bin"\n')
+            (root / 'input').write_bytes(b'const bad = "__THEME_UNKNOWN__"\n')
+            if identity:
+                os.chown(root / 'input', uid, gid)
+            result = render()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b'')
 
     def test_shared_recipe_render_failure_stops_before_owner_attempts(self):
         from types import SimpleNamespace
@@ -433,6 +485,72 @@ class ManualNativeContract(unittest.TestCase):
         self.assertNotIn('c_context', rows[4])
         self.assertEqual(rows[0]['source'], 'scripts/native/example.nim')
 
+    def test_isolated_compiler_retains_c_context_across_line_switch(self):
+        work = Path('/fixture/owners/example')
+        generated = str(work / 'cache-release/@mexample.nim.c')
+        lines = [
+            generated + ": In function 'eqcopy__u15__example':\n",
+            str(work / 'source.nim') + ':7:45: warning: variable \'colontmp_1\' set but not used [-Wunused-but-set-variable=]\n',
+        ]
+        isolated = nim_compile_test.parse_diagnostics(
+            lines, work=work, inputs={}, log='compile.log', isolated_compiler=True)
+        self.assertEqual(isolated[0]['c_context'], "In function 'eqcopy__u15__example'")
+        mixed = nim_compile_test.parse_diagnostics(
+            lines, work=work, inputs={}, log='compile.log', isolated_compiler=False)
+        self.assertNotIn('c_context', mixed[0])
+
+    def test_eqcopy_colontmp_signature_is_classified_without_waiving(self):
+        work = Path('/fixture/owners/example')
+        generated = str(work / 'cache-release/@mexample.nim.c')
+        lines = [
+            generated + ": In function 'eqcopy__u15__example':\n",
+            str(work / 'source.nim') + ':7:45: warning: variable \'colontmp_1\' set but not used [-Wunused-but-set-variable=]\n',
+        ]
+        diagnostics = nim_compile_test.parse_diagnostics(
+            lines, work=work, inputs={}, log='compile.log', isolated_compiler=True)
+        record = {'unit': {'kind': 'nim-generated-c'}}
+        nim_compile_test.annotate_eqcopy_colontmp_signature(diagnostics, record)
+        self.assertEqual(
+            diagnostics[0]['root_cause_signature']['id'],
+            'nim-eqcopy-variant-colontmp-unused')
+        data = {
+            'expected_owners': ['example'], 'results': [{
+                'owner': 'example', 'status': 'passed',
+                'diagnostics': diagnostics,
+                'diagnostics_by_origin': nim_compile_test.diagnostics_by_origin(diagnostics),
+                'diagnostic_counts': {'error': 0, 'warning': 1, 'hint': 0, 'note': 0},
+            }],
+        }
+        with tempfile.TemporaryDirectory(prefix='manual-eqcopy-report-') as directory:
+            root = Path(directory)
+            nim_compile_test.publish_matrix_report(root, data)
+            self.assertEqual(
+                data['summary']['actionable_summary']['upstream_nim_codegen_warnings'], 1)
+            self.assertEqual(data['summary']['actionable_summary']['actionable_nim_source_c_warnings'], 0)
+
+    def test_isolated_compiler_retains_c_context_across_5digit_gcc_snippet(self):
+        work = Path('/fixture/owners/example')
+        source = str(work / 'source.nim')
+        lines = [
+            source + ": In function 'eqcopy__u54__source':\n",
+            source + ":11466:61: warning: passing argument 2 of 'nimCopyMem' discards 'const' qualifier from pointer target type [-Wdiscarded-qualifiers]\n",
+            "11466 |         try:discard privateNftCommand(ns)\n",
+            "      |                                          ^\n",
+            source + ":11249:45: warning: variable 'colontmp__5' set but not used [-Wunused-but-set-variable=]\n",
+            "11249 |   if not canReconcileRoutedStage(staged):\n",
+            "      |                                         ^\n",
+        ]
+        diagnostics = nim_compile_test.parse_diagnostics(
+            lines, work=work, inputs={'source.nim': 'scripts/native/example.nim'},
+            log='stderr.log', isolated_compiler=True)
+        record = {'unit': {'kind': 'nim-generated-c'}}
+        nim_compile_test.annotate_eqcopy_colontmp_signature(diagnostics, record)
+        self.assertEqual(len(diagnostics), 2)
+        self.assertEqual(diagnostics[1]['c_context'], "In function 'eqcopy__u54__source'")
+        self.assertEqual(
+            diagnostics[1]['root_cause_signature']['id'],
+            'nim-eqcopy-variant-colontmp-unused')
+
     def test_manual_gcc_driver_keeps_diagnostics_for_generated_and_authored_c(self):
         # Exercise only a private fake compiler; no host compiler or target
         # executable is launched. The enclosing test isolation gate applies.
@@ -552,6 +670,96 @@ class ManualNativeContract(unittest.TestCase):
                         self.assertEqual(data['diagnostic_status'], 'issues')
                         self.assertIn('nim-thread-gnu-source-redefinition',
                                       (work / 'report.txt').read_text(encoding='utf-8'))
+
+    def test_thread_macro_signature_matches_webapp_manager_release_unit(self):
+        with tempfile.TemporaryDirectory(prefix='manual-thread-macro-webapp-') as directory:
+            work = Path(directory)
+            unit = 'cache-release/@mmanager_main.nim.c'
+            record = work / 'gcc-invocations' / 'invocation.abcdef01'
+            record.mkdir(parents=True)
+            argv = ['/usr/bin/gcc', '-c', unit, '-Wall', '-fmax-errors=0']
+            (record / 'argv.nul').write_bytes(b'\0'.join(x.encode() for x in argv) + b'\0')
+            (record / 'exit.status').write_text('0\n', encoding='ascii')
+            (record / 'variant').write_text('release\n', encoding='ascii')
+            header = ('/usr/lib/nim/lib/nimbase.h:80:11: note: '
+                      'this is the location of the previous definition\n'
+                      '   80 | #  define _GNU_SOURCE 1\n')
+            warning = (f"{work / unit}:168:9: warning: '_GNU_SOURCE' redefined\n"
+                       '  168 | #define _GNU_SOURCE\n')
+            (record / 'stderr.log').write_text(warning + header, encoding='utf-8')
+            row = {'owner': 'webapp-manager', 'status': 'passed'}
+            nim_compile_test.collect_diagnostics(row, work, work, {})
+            item = row['diagnostics'][0]
+            self.assertEqual(item['severity'], 'warning')
+            self.assertEqual(item['root_cause_signature']['id'],
+                             'nim-thread-gnu-source-redefinition')
+            # Reject other owners and non-release variants even with identical excerpts.
+            for owner, variant in (('example', 'release'), ('webapp-manager', 'audit')):
+                with self.subTest(owner=owner, variant=variant):
+                    (record / 'variant').write_text(variant + '\n', encoding='ascii')
+                    other = {'owner': owner, 'status': 'passed'}
+                    nim_compile_test.collect_diagnostics(other, work, work, {})
+                    self.assertNotIn('root_cause_signature', other['diagnostics'][0])
+
+    def test_abi_floor_mismatch_annotates_without_waiving_failure(self):
+        with tempfile.TemporaryDirectory(prefix='manual-abi-floor-') as directory:
+            root = Path(directory)
+            os_release = root / 'os-release'
+            os_release.write_text('ID=debian\nVERSION_CODENAME="trixie"\n', encoding='utf-8')
+            codename = nim_compile_test.host_suite_codename(os_release)
+            self.assertEqual(codename, 'trixie')
+            self.assertIsNone(nim_compile_test.host_suite_codename(root / 'missing'))
+            cases = (
+                ('webapp-runtime', 'wpe-webkit-2.0', '2.54', '2.48.3'),
+                ('calendar-ui', 'gtk4', '4.20', '4.18.6'),
+            )
+            results = []
+            for owner, pkg, required, detected in cases:
+                row = {
+                    'owner': owner,
+                    'status': 'failed',
+                    'diagnostic_counts': {'error': 1, 'warning': 0, 'hint': 0, 'note': 0},
+                    'diagnostics': [{
+                        'severity': 'error',
+                        'phase': 'build-tool',
+                        'origin': 'source',
+                        'log': str(root / f'{owner}.log'),
+                        'log_line': 1,
+                        'message': (f'ValueError: Native dependency error: {pkg} requires >= '
+                                    f'{required}; pkg-config detected {detected}'),
+                        'details': [],
+                    }],
+                }
+                self.assertTrue(nim_compile_test.annotate_abi_floor_mismatch(row, 'forky', codename))
+                self.assertEqual(row['status'], 'failed')
+                self.assertEqual(row['host_suite_codename'], 'trixie')
+                self.assertTrue(row['abi_floor_mismatch'])
+                self.assertEqual(row['abi_floor_details'],
+                                 [{'package': pkg, 'required': required, 'detected': detected}])
+                results.append(row)
+            # Same-suite hosts and missing (unavailable) packages are never flagged as ABI mismatch.
+            same_suite = dict(results[0])
+            same_suite.pop('abi_floor_mismatch', None)
+            same_suite.pop('abi_floor_details', None)
+            same_suite.pop('host_suite_codename', None)
+            self.assertFalse(nim_compile_test.annotate_abi_floor_mismatch(same_suite, 'forky', 'forky'))
+            unavailable = {
+                'owner': 'example',
+                'status': 'failed',
+                'diagnostics': [{
+                    'severity': 'error',
+                    'message': 'ValueError: Native dependency error: foo requires >= 1.0; pkg-config detected unavailable',
+                }],
+            }
+            self.assertFalse(nim_compile_test.annotate_abi_floor_mismatch(unavailable, 'forky', 'trixie'))
+            data = {'status': 'failed', 'suite': 'forky', 'host_suite_codename': 'trixie',
+                    'expected_owners': [r['owner'] for r in results], 'results': results}
+            nim_compile_test.publish_matrix_report(root, data, final=True)
+            self.assertEqual(data['compilation_status'], 'failed')
+            report_text = (root / 'report.txt').read_text(encoding='utf-8')
+            self.assertIn('host_suite_codename: trixie', report_text)
+            self.assertIn('abi_floor_mismatch: True', report_text)
+            self.assertIn('build in a Debian forky environment', report_text)
 
     def test_retained_generated_sources_and_incomplete_invocations(self):
         with tempfile.TemporaryDirectory(prefix='manual-c-retention-') as directory:
@@ -674,21 +882,88 @@ class ManualNativeContract(unittest.TestCase):
         self.assertTrue(nim_compile_test.console_diagnostic_visible(nim_warning, True))
 
     def test_literal_policy_is_inventoried_separately_from_runtime_lua(self):
+        webapps_lua = 'hooks/target/etc/labwc/web-apps/'
+        managed_net_lua = 'hooks/target/etc/labwc/managed-network/'
+        schema2_managed_net = (
+            managed_net_lua + 'defaults.lua',
+            managed_net_lua + 'profiles.lua',
+            managed_net_lua + 'backends.lua',
+            managed_net_lua + 'proxies.lua',
+            managed_net_lua + 'limits.lua',
+            managed_net_lua + 'firewall.lua.tmpl',
+            managed_net_lua + 'dns.lua.tmpl',
+            managed_net_lua + 'veth.lua.tmpl',
+        )
         required = {name: b'fixture' for name in (
             nim_compile_test.APPLICATION_PROFILES, nim_compile_test.APPLICATION_POLICY,
             nim_compile_test.APPLICATION_GENERATOR, nim_compile_test.MANAGED_LUA + 'defaults.lua',
             nim_compile_test.MANAGED_LUA + 'applications.lua',
-            nim_compile_test.TOMAT_LUA + 'tomat.lua', nim_compile_test.TOMAT_LUA + 'overlay.lua')}
+            nim_compile_test.TOMAT_LUA + 'tomat.lua', nim_compile_test.TOMAT_LUA + 'overlay.lua',
+            webapps_lua + 'defaults.lua', webapps_lua + 'policy.lua',
+            *schema2_managed_net)}
         template = nim_compile_test.MANAGED_LUA + 'applications.d/app.lua.template'
         required[template] = b'return {}'
         members = nim_compile_test.lua_members(required)
         self.assertIn(nim_compile_test.APPLICATION_PROFILES, members)
         self.assertIn(template, members)
+        for member in schema2_managed_net:
+            self.assertIn(member, members)
         self.assertNotIn(nim_compile_test.APPLICATION_GENERATOR, members)
         self.assertNotIn(nim_compile_test.APPLICATION_POLICY, members)
+        del required[managed_net_lua + 'firewall.lua.tmpl']
+        with self.assertRaisesRegex(ValueError, 'incomplete native Lua/policy inputs'):
+            nim_compile_test.lua_members(required)
+        required[managed_net_lua + 'firewall.lua.tmpl'] = b'fixture'
         del required[nim_compile_test.APPLICATION_POLICY]
         with self.assertRaisesRegex(ValueError, 'incomplete native Lua/policy inputs'):
             nim_compile_test.lua_members(required)
+
+    def test_stdlib_bare_basename_origin_and_actionable_summary(self):
+        work = Path('/fixture/owners/terminal')
+        inputs = {'source.nim': 'scripts/native/terminal.nim',
+                  'bridge.c': 'scripts/native/bridge.c'}
+        lines = [
+            'source.nim(1, 1) Warning: unused import [UnusedImport]\n',
+            'source.nim:10:2: warning: unused [-Wunused-but-set-variable]\n',
+            'source.nim:11:2: warning: const [-Wdiscarded-qualifiers]\n',
+            'bridge.c:4:1: warning: unused param [-Wunused-parameter]\n',
+            'iterators.nim:309:7: warning: unused [-Wunused-but-set-variable]\n',
+            'unmapped.c:7:1: warning: review me [-Wmaybe-uninitialized]\n',
+        ]
+        rows = nim_compile_test.parse_diagnostics(lines, work=work, inputs=inputs, log='compile.log')
+        self.assertEqual([r['origin'] for r in rows],
+                         ['source', 'source', 'source', 'source', 'nim-library', 'other'])
+        with tempfile.TemporaryDirectory(prefix='manual-actionable-') as directory:
+            root = Path(directory)
+            data = {'status': 'failed', 'expected_owners': ['terminal'],
+                    'results': [{'owner': 'terminal', 'status': 'passed',
+                                 'diagnostic_counts': {'error': 0, 'warning': 6, 'hint': 0, 'note': 0},
+                                 'diagnostics': rows}]}
+            nim_compile_test.publish_matrix_report(root, data, final=True)
+            summary = data['summary']['actionable_summary']
+            self.assertEqual(summary['nim_warnings'], 1)
+            self.assertEqual(summary['authored_c_warnings'], 1)
+            self.assertEqual(summary['actionable_nim_source_c_warnings'], 1)
+            self.assertEqual(summary['upstream_nim_codegen_warnings'], 2)
+            self.assertIn('Actionable summary:', (root / 'report.txt').read_text(encoding='utf-8'))
+
+    def test_build_waybar_dedupe_compiler_flags_preserves_pairs_and_link_order(self):
+        spec = importlib.util.spec_from_file_location('build_waybar_dedupe', SEED / plan.RECIPE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        cflags = ['-I/usr/include/glib-2.0', '-isystem', '/usr/include/mit-krb5',
+                  '-pthread', '-I/usr/include/glib-2.0', '-isystem', '/usr/include/mit-krb5',
+                  '-D_REENTRANT', '-D_REENTRANT']
+        self.assertEqual(module.dedupe_compiler_flags(cflags),
+                         ['-I/usr/include/glib-2.0', '-isystem', '/usr/include/mit-krb5',
+                          '-pthread', '-D_REENTRANT'])
+        libs = ['-lgtk4-layer-shell', '-lgtk-4', '-lglib-2.0',
+                '-lwayland-client', '-lgtk-4', '-lglib-2.0', '-lwayland-client']
+        deduped_libs = module.dedupe_compiler_flags(libs)
+        self.assertEqual(deduped_libs,
+                         ['-lgtk4-layer-shell', '-lgtk-4', '-lglib-2.0', '-lwayland-client'])
+        self.assertLess(deduped_libs.index('-lgtk4-layer-shell'), deduped_libs.index('-lgtk-4'))
+        self.assertLess(deduped_libs.index('-lgtk4-layer-shell'), deduped_libs.index('-lwayland-client'))
 
     def test_matrix_distinguishes_strict_diagnostic_failure_from_compile_failure(self):
         with tempfile.TemporaryDirectory(prefix='manual-diagnostic-status-') as directory:

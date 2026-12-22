@@ -27,6 +27,9 @@ import managed_network_activation, managed_network_admin, managed_network_bootst
 import managed_network_workload_ipc
 import sha256_identity
 
+func cbool(v: bool): cint {.inline.} =
+  if v: 1.cint else: 0.cint
+
 proc require(condition:bool; message:string) =
   if not condition:raise newException(ValueError,"managed-network broker: " & message)
 
@@ -9917,7 +9920,7 @@ type
     index,otherIndex:cint
     ipv4Ready, ipv6Ready, verifyOnly: bool
     deadline: int64
-  LinkWorkerOperation = proc(ns: cint; context: pointer): cint {.cdecl.}
+  LinkWorkerOperation = proc(ns: cint; context: pointer): cint {.cdecl, raises: [].}
 
 proc namespaceCurrentRaw(ns: cint): cint {.importc: "mb_namespace_current", nodecl.}
 proc linkTuningWorkerRaw(ns, client: cint; operation: LinkWorkerOperation;
@@ -10014,11 +10017,15 @@ proc privateRouteRaw(ns:cint; route:ptr NativePrivateRoute; name,tag:cstring;
   {.importc:"mb_private_route_apply",nodecl.}
 proc privateRouteSelfTestRaw():cint {.importc:"mb_private_route_self_test",nodecl.}
 
-proc privateRouteOperation(ns:cint; context:pointer):cint {.cdecl.} =
-  let c=cast[ptr PrivateRouteContext](context)
-  if c==nil or c.receipt==nil:return -1
-  let r=c.receipt
-  privateRouteRaw(ns,addr r.route,r.name.cstring,r.tag.cstring,c.mode,r.attempted,c.deadline)
+proc privateRouteOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
+  result = -1
+  try:
+    let c=cast[ptr PrivateRouteContext](context)
+    if c==nil or c.receipt==nil:return result
+    let r=c.receipt
+    result = privateRouteRaw(ns,addr r.route,r.name.cstring,r.tag.cstring,c.mode,r.attempted,c.deadline)
+  except CatchableError:
+    result = -1
 
 proc reconcilePrivateRoute(r:PrivateRouteReceipt; client,mode:cint; deadline:int64):cint =
   ## One authenticated E namespace, exact table/rule selectors and link
@@ -10058,6 +10065,7 @@ proc verifyPrivateRoute(r:PrivateRouteReceipt; client:cint; deadline:int64):bool
   r!=nil and r.ready and not r.retired and reconcilePrivateRoute(r,client,1,deadline)==0
 
 proc retirePrivateRoute(r:PrivateRouteReceipt; deadline:int64):bool =
+  result = false
   if r==nil or r.retired:return true
   if r.attempted==nil:return false
   if reconcilePrivateRoute(r,-1,2,deadline)!=0:return false
@@ -10065,7 +10073,7 @@ proc retirePrivateRoute(r:PrivateRouteReceipt; deadline:int64):bool =
   r.attempted=nil
   r.ready=false
   r.retired=true
-  true
+  result = true
 
 proc privatePolicyRouteTag(routing:PrivateRouting; role:RoutingRole; ipv6:bool):string =
   # A route has no persistent kernel object handle. Bind the exact
@@ -10322,14 +10330,18 @@ type RouterIpv4Operation = object
   verifyOnly,dual:bool
   deadline:int64
 
-proc routerIpv4Operation(ns:cint; context:pointer):cint {.cdecl.} =
-  if context==nil:return -1
-  let c=cast[ptr RouterIpv4Operation](context)
-  routerIpv4Raw(ns,c.hostDevice,c.hostInode,c.routerDevice,c.routerInode,
-    c.app.cstring,c.appTag.cstring,c.appIndex,c.appPeer,
-    c.uplink.cstring,c.uplinkTag.cstring,c.upIndex,c.upPeer,
-    c.appSource.cstring,c.appGateway.cstring,c.upSource.cstring,c.upGateway.cstring,
-    c.mtu,cint(ord(c.verifyOnly)),cint(ord(c.verifyOnly and c.dual)),c.deadline)
+proc routerIpv4Operation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
+  result = -1
+  try:
+    if context==nil:return result
+    let c=cast[ptr RouterIpv4Operation](context)
+    result = routerIpv4Raw(ns,c.hostDevice,c.hostInode,c.routerDevice,c.routerInode,
+      c.app.cstring,c.appTag.cstring,c.appIndex,c.appPeer,
+      c.uplink.cstring,c.uplinkTag.cstring,c.upIndex,c.upPeer,
+      c.appSource.cstring,c.appGateway.cstring,c.upSource.cstring,c.upGateway.cstring,
+      c.mtu,cbool(c.verifyOnly),cbool(c.verifyOnly and c.dual),c.deadline)
+  except CatchableError:
+    result = -1
 
 proc reconcileRouterIpv4(router:PrivateRouterPin; client:cint;
                          facts:var RouterIpv4Operation; verifyOnly:bool; deadline:int64):cint =
@@ -10382,7 +10394,7 @@ proc privateControls(stack: PrivateStack; flow: schemaFirewall.FlowtablePolicy;
     result.tracking.add((name:"nf_flowtable_tcp_timeout",value: $flow.tcpTimeoutSeconds))
     result.tracking.add((name:"nf_flowtable_udp_timeout",value: $flow.udpTimeoutSeconds))
 
-proc privateControlOperation(ns: cint; context: pointer): cint {.cdecl.} =
+proc privateControlOperation(ns: cint; context: pointer): cint {.cdecl, raises: [].} =
   if context == nil: return -1
   let c = cast[ptr PrivateControlContext](context)
   var ip = -1.cint
@@ -10534,7 +10546,7 @@ proc reconcileSteering(ns:cint; name,tag:string; index:cint; plan:SteeringPlan;
   require(device>=3 and peer>0,"owned namespace-specific sysfs view unavailable")
   defer:closeOwned(device)
   let rfs = $plan.rfsEntries
-  let apply=cint(ord(not verifyOnly))
+  let apply=cbool(not verifyOnly)
   for q,mask in plan.rps:
     require(queueValueRaw(ns,device,name.cstring,tag.cstring,index,peer,cuint(q),0,
       mask.cstring,apply,deadline)==0,"owned RPS map rejected")
@@ -10556,7 +10568,7 @@ proc reconcileQdisc(ns:cint; name,tag:string; index:cint; tuning:LinkTuning;
                     verifyOnly:bool; deadline:int64) =
   var values = qdiscValues(tuning)
   require(reconcileQdiscRaw(ns,name.cstring,tag.cstring,index,cint(ord(tuning.qdisc)),
-    cuint(tuning.queues.tx),addr values[0],cint(ord(not verifyOnly)),deadline)==0,
+    cuint(tuning.queues.tx),addr values[0],cbool(not verifyOnly),deadline)==0,
     "owned qdisc graph or native option readback rejected")
 
 proc verifyTunedLink(ns: cint; name,tag: string; index: cint;
@@ -10586,7 +10598,7 @@ proc tuneDownLink(ns: cint; name,tag: string; tuning: LinkTuning; steering: Stee
   verifyTunedLink(ns,name,tag,index,tuning,steering,mtu,ipv4Ready,ipv6Ready,deadline)
   index
 
-proc peerLinkOperation(ns: cint; context: pointer): cint {.cdecl.} =
+proc peerLinkOperation(ns: cint; context: pointer): cint {.cdecl, raises: [].} =
   # The broker is single-threaded. This callback runs in a forked private
   # namespace worker and observes only a copy of the owner's input; it
   # cannot modify the parent's generation or grant traffic.
@@ -10613,7 +10625,7 @@ proc reconcileNapiRaw(ns:cint; name,tag:cstring; index:cint; rx,tx,threads:cuint
   {.importc:"mb_reconcile_napi",nodecl.}
 proc napiSelfTestRaw():cint {.importc:"mb_napi_self_test",nodecl.}
 
-proc validNapiIrqSuspend(n: NapiTuning): bool =
+proc validNapiIrqSuspend(n: NapiRequests): bool =
   n.irqSuspendNs == 0 or (n.irqSuspendNs in 1..10000000 and n.deferHardIrqs > 0 and n.groFlushNs > 0)
 
 proc reconcileNapi(ns:cint; name,tag:string; index:cint; tuning:LinkTuning;
@@ -10625,14 +10637,14 @@ proc reconcileNapi(ns:cint; name,tag:string; index:cint; tuning:LinkTuning;
     uint32(n.deferHardIrqs),effectiveSuspend]
   let budget=if n.threaded: tuning.queues.rx else: 0
   require(reconcileNapiRaw(ns,name.cstring,tag.cstring,index,cuint(tuning.queues.rx),
-    cuint(tuning.queues.tx),cuint(budget),addr values[0],cint(ord(not verifyOnly)),deadline)==0,
+    cuint(tuning.queues.tx),cuint(budget),addr values[0],cbool(not verifyOnly),deadline)==0,
     "active queue/NAPI identity, control or thread-budget readback rejected")
 
 type ActivePeerTuning = object
   down: PeerLinkTuning
   verifyOnly: bool
 
-proc activePeerOperation(ns:cint; context:pointer):cint {.cdecl.} =
+proc activePeerOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
   if context==nil: return -1
   let c=cast[ptr ActivePeerTuning](context)
   try:
@@ -10754,15 +10766,19 @@ type PrivatePairCleanup = object
   index,peer:cint
   deadline:int64
 
-proc privatePairCleanupOperation(ns:cint; context:pointer):cint {.cdecl.} =
-  if context==nil or namespaceCurrentRaw(ns)!=1:return -1
-  let c=cast[ptr PrivatePairCleanup](context)
-  var other=0.cint
-  let actual=ownedPairIndexRaw(c.name.cstring,c.tag.cstring,addr other,c.deadline)
-  if actual<0 or (actual>0 and ((c.index>0 and actual!=c.index) or
-      (c.peer>0 and other!=c.peer))):return -1
-  if actual>0 and deleteVethRaw(c.name.cstring,c.tag.cstring,c.deadline)!=0:return -1
-  if ownedIndexRaw(c.name.cstring,c.tag.cstring,c.deadline)==0:0 else: -1
+proc privatePairCleanupOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
+  result = -1
+  try:
+    if context==nil or namespaceCurrentRaw(ns)!=1:return result
+    let c=cast[ptr PrivatePairCleanup](context)
+    var other=0.cint
+    let actual=ownedPairIndexRaw(c.name.cstring,c.tag.cstring,addr other,c.deadline)
+    if actual<0 or (actual>0 and ((c.index>0 and actual!=c.index) or
+        (c.peer>0 and other!=c.peer))):return result
+    if actual>0 and deleteVethRaw(c.name.cstring,c.tag.cstring,c.deadline)!=0:return result
+    result = (if ownedIndexRaw(c.name.cstring,c.tag.cstring,c.deadline)==0: 0.cint else: -1.cint)
+  except CatchableError:
+    result = -1
 
 proc pairEndpointAbsent(pin:ServicePin; name,tag:string; index:cint; deadline:int64):bool =
   # A name lookup alone misses renamed or provisionally marked objects.
@@ -10947,7 +10963,7 @@ proc flowtableContractRaw(table:cstring; counters:cint; identity:ptr uint64;
 proc flowtableHookSelfTestRaw():cint {.importc:"mb_flowtable_hook_self_test",nodecl.}
 
 proc privateFlowtableContract(batch:schemaGeneration.RoutedFirewallBatch; handle:var uint64; deadline:int64):cint =
-  flowtableContractRaw(batch.table.cstring,cint(ord(batch.cacheCounters)),addr handle,
+  flowtableContractRaw(batch.table.cstring,cbool(batch.cacheCounters),addr handle,
     batch.ingress.appName.cstring,batch.ingress.uplinkName.cstring,int32(batch.cachePriority),deadline)
 proc nftSharedReceiptRaw():ptr RoutedNftShared {.importc:"mb_nft_shared_receipt",nodecl.}
 proc nftReleaseReceiptRaw(p:ptr RoutedNftShared) {.importc:"mb_nft_release_receipt",nodecl.}
@@ -10990,7 +11006,7 @@ proc privateNftCommand(ns:cint; command:string; json:bool; deadline:int64):strin
   require(command.len in 1..65536 and '\0' notin command,"invalid private nft batch")
   result=newString(if json:1048576 else:16384)
   let n=privateNftRaw(ns,command.cstring,cast[cstring](addr result[0]),
-    csize_t(result.len),cint(ord(json)),deadline)
+    csize_t(result.len),cbool(json),deadline)
   require(n>=0 and int(n)<=result.len,"private nft kernel transaction rejected")
   result.setLen(int(n))
 
@@ -11385,7 +11401,7 @@ proc routedFingerprintSelfTest():bool =
     routedFingerprint(before,true)==routedFingerprint(retired,false) and
     routedFingerprint(before,false)!=routedFingerprint(retired,false)
 
-proc routedNftOperation(ns:cint; context:pointer):cint {.cdecl.} =
+proc routedNftOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
   let work=cast[ptr RoutedNftWork](context)
   try:
     let r=work.receipt
@@ -11436,7 +11452,7 @@ proc routedNftOperation(ns:cint; context:pointer):cint {.cdecl.} =
         work.shared.retiredSnapshot=routedFingerprint(raw,true)
         require(namedTableRaw(batch.table.cstring,batch.marker.cstring,addr current,work.deadline)==1 and
           current==work.shared.handle,"private nft late table identity changed")
-        work.shared.cachePresent=cint(ord(cache))
+        work.shared.cachePresent=cbool(cache)
         return 0
       require(before==1 and current!=0 and current==r.handle and r.stageSnapshotKnown,
         "private nft cleanup ownership changed")
@@ -11574,7 +11590,7 @@ proc routedNftOperation(ns:cint; context:pointer):cint {.cdecl.} =
       let v4=if batch.ingress.ipv4Ready: $batch.ingress.routerIpv4 else:""
       let v6=if batch.ingress.ipv6Ready: $batch.ingress.routerIpv6 else:""
       require(batch.startupOnly and not cache and startupRouterFlowsRaw(ns,r.routerDevice,r.routerInode,
-        v4.cstring,v6.cstring,addr r.startupPolicy,cint(ord(work.retireFlows)),work.deadline)==0,
+        v4.cstring,v6.cstring,addr r.startupPolicy,cbool(work.retireFlows),work.deadline)==0,
         "private startup conntrack retirement not proven")
     if work.operation==rnRetireCache and cache:
       discard privateNftCommand(ns,routedCacheRetirementCommand(batch,r.cacheHandle),false,work.deadline)
@@ -11595,8 +11611,8 @@ proc routedNftOperation(ns:cint; context:pointer):cint {.cdecl.} =
       let router4=if batch.ingress.ipv4Ready: $batch.ingress.routerIpv4 else: ""
       let router6=if batch.ingress.ipv6Ready: $batch.ingress.routerIpv6 else: ""
       require(not cache and retireRouterFlowsRaw(ns,ipv4.cstring,ipv6.cstring,
-        router4.cstring,router6.cstring,cint(ord(work.retireFlows)),
-        cint(ord(r.serviceTrafficAttempted and not r.flowTrafficAttempted)),
+        router4.cstring,router6.cstring,cbool(work.retireFlows),
+        cbool(r.serviceTrafficAttempted and not r.flowTrafficAttempted),
         (if r.serviceTrafficAttempted:r.startupPolicy.controlPort else:0'u16),work.deadline)==0,
         "private router flow retirement not proven")
     if work.operation==rnDelete:
@@ -11616,7 +11632,7 @@ proc routedNftOperation(ns:cint; context:pointer):cint {.cdecl.} =
     else:
       require(namedTableRaw(batch.table.cstring,batch.marker.cstring,addr current,work.deadline)==1 and
         current==work.shared.handle,"private nft final table identity changed")
-    work.shared.cachePresent=cint(ord(cache))
+    work.shared.cachePresent=cbool(cache)
     0
   except CatchableError:
     -1
@@ -11724,9 +11740,9 @@ proc reconcileRoutedNft(hostNs,routerNs,client:cint; receipt:var RoutedNftReceip
     if receipt.pendingStage!=shared:nftReleaseReceiptRaw(shared)
   shared.handle=receipt.handle
   shared.cacheHandle=receipt.cacheHandle
-  shared.cachePresent=cint(ord(receipt.cachePresent))
-  shared.deleteAttempted=cint(ord(receipt.tableRetirementAttempted))
-  shared.creationIssued=cint(ord(receipt.creationIssued))
+  shared.cachePresent=cbool(receipt.cachePresent)
+  shared.deleteAttempted=cbool(receipt.tableRetirementAttempted)
+  shared.creationIssued=cbool(receipt.creationIssued)
   let lateStage=operation==rnClose and not receipt.stageSnapshotKnown
   let retireFlows=if operation==rnStartupDrain:
       claimFlowRetirementAttempt(receipt.startupTrafficAttempted,receipt.startupRetirementAttempted)
@@ -11789,7 +11805,7 @@ type StartupRelayNftWork = object
   authorize:bool
   deadline:int64
 
-proc startupRelayNftOperation(ns:cint; context:pointer):cint {.cdecl.} =
+proc startupRelayNftOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
   if context==nil or namespaceCurrentRaw(ns)!=1:return -1
   let work=cast[ptr StartupRelayNftWork](context)
   let r=work.receipt
@@ -11862,10 +11878,14 @@ type PrivateListenerInventoryContext = object
   device,inode:uint64
   deadline:int64
 
-proc privateEmptyListenerOperation(ns:cint; context:pointer):cint {.cdecl.} =
-  if context==nil or namespaceCurrentRaw(ns)!=1:return -1
-  let c=cast[ptr PrivateListenerInventoryContext](context)
-  if privateInternetSocketsEmpty(ServicePin(fd:ns,device:c.device,inode:c.inode),c.deadline):0 else: -1
+proc privateEmptyListenerOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
+  result = -1
+  try:
+    if context==nil or namespaceCurrentRaw(ns)!=1:return result
+    let c=cast[ptr PrivateListenerInventoryContext](context)
+    result = (if privateInternetSocketsEmpty(ServicePin(fd:ns,device:c.device,inode:c.inode),c.deadline): 0.cint else: -1.cint)
+  except CatchableError:
+    result = -1
 
 proc stagePrivateIngressNft(store:ActivationStore; transaction:string; ledger:var ResourceLedger;
                            candidate:CandidateGeneration; selected:EffectiveCandidate;
@@ -11878,6 +11898,7 @@ proc stagePrivateIngressNft(store:ActivationStore; transaction:string; ledger:va
                            accounts:PrivateServiceAccounts; budget:ResourceBudget;
                            instance:var PrivateProxyOwner; parent:ServicePin;
                            allocation:PrivateServiceAllocations; effectiveMtu:int):cint =
+  result = -1
   ## Install the closed E interception/startup owner while both veth pairs
   ## are still down. No service is launched and no marked route exists.
   require(verifyPrivateRouter(router) and candidate.digest==router.generation and
@@ -11934,7 +11955,7 @@ proc stagePrivateIngressNft(store:ActivationStore; transaction:string; ledger:va
     liveAdmissionReceipts(store,transaction,router.reservation,ledger,[
       ResourceClaim(kind:ckNftTable,role:tableIntent.role,tag:tableIntent.tag,
         scope:router.network.inode,device:router.network.device,objectId:receipt.handle)])
-  status
+  result = status
 
 proc stagePrivatePolicyRoutes(store:ActivationStore; transaction:string; ledger:ResourceLedger;
                               resourceOwner:ResourceOwner; receipt:var RoutedNftReceipt;
@@ -12461,8 +12482,10 @@ proc hostInventory(candidate:schemaGeneration.CandidateGeneration; inputs:var Bo
     # family policy. Keep every configured tuple reserved even if denied.
     let familyAllowed=dnsUpstreamFamilyAllowed(candidate.dns,server.address.family) and
       (if server.address.family==IpAddressFamily.IPv6:result.ipv6Ready else:result.ipv4Ready)
-    let route=if familyAllowed:dnsRouteRaw(($server.address).cstring,uint32(server.port),inputs.accounts[0].uid,deadline)
-              else:0.cint
+    var route = 0.cint
+    if familyAllowed:
+      let addressText = $server.address
+      route = dnsRouteRaw(addressText.cstring,uint32(server.port),inputs.accounts[0].uid,deadline)
     require(route>=0,"DNS upstream route lookup uncertain")
     endpoint.ownerAuthorized=route==1
     if endpoint.ownerAuthorized:inc reachable
@@ -13375,7 +13398,7 @@ proc signaledWorkloads(polls:openArray[TPollfd]; ranges:openArray[WorkloadPollRa
   ## Snapshot the affected owners before any serial retirement mutates
   ## the live inventory. Descending indices allow exact later deletion.
   ## A failed preparation must revoke even when it has no lifetime FD.
-  check(failedAdmission>= -1 and failedAdmission<ranges.len,
+  check(failedAdmission >= -1 and failedAdmission<ranges.len,
     "workload.supervision","invalid failed admission index")
   if ranges.len==0:return
   for i in countdown(ranges.high,0):
@@ -13396,18 +13419,18 @@ proc signaledWorkloadsSelfTest():bool =
     (first:3,last:5),(first:5,last:6)]
   polls[0].revents=cshort(POLLIN) # unrelated admin/route/service watch
   if signaledWorkloads(polls,ranges).len!=0:return false
-  if signaledWorkloads(polls,ranges,1)!= @[1]:return false
+  if signaledWorkloads(polls,ranges,1) != @[1]:return false
   polls[1].revents=cshort(POLLHUP)
   polls[2].revents=cshort(POLLIN) # same owner's second FD
   polls[5].revents=cshort(POLLERR)
-  if signaledWorkloads(polls,ranges)!= @[3,0]:return false
+  if signaledWorkloads(polls,ranges) != @[3,0]:return false
   polls[3].revents=cshort(POLLIN)
-  if signaledWorkloads(polls,ranges)!= @[3,2,0]:return false
+  if signaledWorkloads(polls,ranges) != @[3,2,0]:return false
   polls[1].revents=0
   polls[2].revents=0
-  if signaledWorkloads(polls,ranges)!= @[3,2]:return false
-  if signaledWorkloads(polls,ranges,1)!= @[3,2,1]:return false
-  signaledWorkloads(polls,ranges,3)== @[3,2]
+  if signaledWorkloads(polls,ranges) != @[3,2]:return false
+  if signaledWorkloads(polls,ranges,1) != @[3,2,1]:return false
+  signaledWorkloads(polls,ranges,3) == @[3,2]
 
 proc workloadPolls(w:NativeWorkload):seq[TPollfd] =
   if w==nil or w.retired:return
@@ -13461,6 +13484,7 @@ proc quietBoundaryPolls(polls:var seq[TPollfd]; deadline:int64):bool =
     stoppingRaw()==0 and routeInvalidatedRaw()==0 and remainingMillis(deadline)>0
 
 proc admissionBoundarySelfTest():bool =
+  result = false
   var fds:array[2,cint]
   if pipe(fds)!=0:return false
   defer:
@@ -13481,7 +13505,7 @@ proc admissionBoundarySelfTest():bool =
   if posix.write(fds[1],addr byteValue,1)!=1:return false
   # Readiness is not consumed by cancellation; the retirement path
   # must still observe it when it takes its own fresh poll snapshot.
-  not quietBoundaryPolls(polls,deadline) and (polls[0].revents and cshort(POLLIN))!=0 and
+  result = not quietBoundaryPolls(polls,deadline) and (polls[0].revents and cshort(POLLIN))!=0 and
     not quietBoundaryPolls(polls,deadline)
 
 proc refreshWorkerAdmissionBoundary(pending:NativeWorkload; live:openArray[NativeWorkload];
@@ -13680,8 +13704,8 @@ proc exclusiveHostDnsAffectedSelfTest():bool =
   let live= @[NativeWorkload(selected:host),NativeWorkload(selected:direct),
     NativeWorkload(selected:noDns),NativeWorkload(selected:host,retired:true),
     NativeWorkload(selected:host)]
-  exclusiveHostDnsAffected(live,[])== @[4,0] and
-    exclusiveHostDnsAffected(live,[4,1])== @[0] and exclusiveHostDnsAffected(live,[0,4]).len==0
+  exclusiveHostDnsAffected(live,[]) == @[4,0] and
+    exclusiveHostDnsAffected(live,[4,1]) == @[0] and exclusiveHostDnsAffected(live,[0,4]).len==0
 
 proc emergencyRevokeWorkloads(state:NativeBootstrap; retiring:openArray[NativeWorkload];
                               deadline:int64):bool =
@@ -13741,18 +13765,22 @@ type PrivateNoIpv4Operation = object
   verifyOnly:bool
   deadline:int64
 
-proc privateNoIpv4Operation(ns:cint; context:pointer):cint {.cdecl.} =
-  if context==nil:return -1
-  let c=cast[ptr PrivateNoIpv4Operation](context)
-  privateWithoutIpv4Raw(ns,c.pin.device,c.pin.inode,c.host.device,c.host.inode,
-    c.name.cstring,c.tag.cstring,c.index,c.peer,c.second.cstring,c.secondTag.cstring,
-    c.secondIndex,c.secondPeer,c.mtu,cint(ord(c.verifyOnly)),c.deadline)
+proc privateNoIpv4Operation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
+  result = -1
+  try:
+    if context==nil:return result
+    let c=cast[ptr PrivateNoIpv4Operation](context)
+    result = privateWithoutIpv4Raw(ns,c.pin.device,c.pin.inode,c.host.device,c.host.inode,
+      c.name.cstring,c.tag.cstring,c.index,c.peer,c.second.cstring,c.secondTag.cstring,
+      c.secondIndex,c.secondPeer,c.mtu,cbool(c.verifyOnly),c.deadline)
+  except CatchableError:
+    result = -1
 
 proc prepareDirectHostLink(w:NativeWorkload; deadline:int64):cint =
   if w.directLink.ipv4Ready:
     directHostIpv4Raw(w.directHost.fd,w.directHostName.cstring,w.directLink.hostTag.cstring,
       cint(w.directLink.hostIndex),cint(w.directLink.peerIndex),w.directSource.cstring,w.directGateway.cstring,
-      cint(w.directMtu),cint(ord(selectedIpv4Dns(w.selected))),0,0,deadline)
+      cint(w.directMtu),cbool(selectedIpv4Dns(w.selected)),0,0,deadline)
   else:
     check(w.directLink.ipv6Ready and not selectedIpv4Dns(w.selected),
       "workload.direct","unqualified IPv6-only host link")
@@ -13776,12 +13804,16 @@ type DirectGuestOperation = object
   verifyOnly,dual,podman:bool
   deadline:int64
 
-proc directGuestOperation(ns:cint; context:pointer):cint {.cdecl.} =
-  if context==nil:return -1
-  let c=cast[ptr DirectGuestOperation](context)
-  directGuestIpv4Raw(ns,c.name.cstring,c.tag.cstring,c.index,c.peer,
-    c.source.cstring,c.gateway.cstring,c.mtu,cint(ord(c.verifyOnly)),cint(ord(c.verifyOnly and c.dual)),
-    cint(ord(c.podman)),c.deadline)
+proc directGuestOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
+  result = -1
+  try:
+    if context==nil:return result
+    let c=cast[ptr DirectGuestOperation](context)
+    result = directGuestIpv4Raw(ns,c.name.cstring,c.tag.cstring,c.index,c.peer,
+      c.source.cstring,c.gateway.cstring,c.mtu,cbool(c.verifyOnly),cbool(c.verifyOnly and c.dual),
+      cbool(c.podman),c.deadline)
+  except CatchableError:
+    result = -1
 
 type SharedRouterAppOperation = object
   name,tag,source,gateway:string
@@ -13789,12 +13821,16 @@ type SharedRouterAppOperation = object
   verifyOnly,dual:bool
   deadline:int64
 
-proc sharedRouterAppOperation(ns:cint; context:pointer):cint {.cdecl.} =
-  if context==nil:return -1
-  let c=cast[ptr SharedRouterAppOperation](context)
-  directHostIpv4Raw(ns,c.name.cstring,c.tag.cstring,c.index,c.peer,
-    c.source.cstring,c.gateway.cstring,c.mtu,0,cint(ord(c.verifyOnly)),
-    cint(ord(c.verifyOnly and c.dual)),c.deadline)
+proc sharedRouterAppOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
+  result = -1
+  try:
+    if context==nil:return result
+    let c=cast[ptr SharedRouterAppOperation](context)
+    result = directHostIpv4Raw(ns,c.name.cstring,c.tag.cstring,c.index,c.peer,
+      c.source.cstring,c.gateway.cstring,c.mtu,0,cbool(c.verifyOnly),
+      cbool(c.verifyOnly and c.dual),c.deadline)
+  except CatchableError:
+    result = -1
 
 proc reconcileSharedRouterApp(w:NativeWorkload; verifyOnly:bool; deadline:int64):cint =
   if not w.directLink.ipv4Ready:
@@ -13834,13 +13870,17 @@ type PrivateV6Operation = object
   router,defaultRoute,verifyOnly,configureNamespace:bool
   deadline:int64
 
-proc privateV6Operation(ns:cint; context:pointer):cint {.cdecl.} =
-  if context==nil:return -1
-  let c=cast[ptr PrivateV6Operation](context)
-  if c.configureNamespace and privateV6ControlRaw(ns,c.pin.device,c.pin.inode,
-      c.host.device,c.host.inode,cint(ord(c.router)),cint(ord(c.verifyOnly)),c.deadline)!=0:return -1
-  v6LinkRaw(ns,c.name.cstring,c.tag.cstring,c.index,c.peer,c.local.cstring,c.remote.cstring,
-    cint(ord(c.router)),cint(ord(c.defaultRoute)),cint(ord(c.verifyOnly)),c.deadline)
+proc privateV6Operation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
+  result = -1
+  try:
+    if context==nil:return result
+    let c=cast[ptr PrivateV6Operation](context)
+    if c.configureNamespace and privateV6ControlRaw(ns,c.pin.device,c.pin.inode,
+        c.host.device,c.host.inode,cbool(c.router),cbool(c.verifyOnly),c.deadline)!=0:return result
+    result = v6LinkRaw(ns,c.name.cstring,c.tag.cstring,c.index,c.peer,c.local.cstring,c.remote.cstring,
+      cbool(c.router),cbool(c.defaultRoute),cbool(c.verifyOnly),c.deadline)
+  except CatchableError:
+    result = -1
 
 proc reconcileWorkloadV6(w:NativeWorkload; verifyOnly:bool; deadline:int64):bool =
   if not w.directLink.ipv6Ready:return true
@@ -13852,7 +13892,7 @@ proc reconcileWorkloadV6(w:NativeWorkload; verifyOnly:bool; deadline:int64):bool
   let ei=cint(w.directLink.peerIndex)
   if not attachingShared:
     if v6LinkRaw(w.directHost.fd,w.directHostName.cstring,w.directLink.hostTag.cstring,hi,ei,
-        w.directGateway6.cstring,w.directSource6.cstring,1,0,cint(ord(verifyOnly)),deadline)!=0:return false
+        w.directGateway6.cstring,w.directSource6.cstring,1,0,cbool(verifyOnly),deadline)!=0:return false
   if routed:
     if not verifyPrivateRouter(w.router):return false
     var e=PrivateV6Operation(pin:w.router.network,host:w.directHost,
@@ -13904,7 +13944,7 @@ proc privateVethClaims(w:NativeWorkload):seq[ResourceClaim] =
 proc routedHostRouteClaim(w:NativeWorkload; deadline:int64):ResourceClaim =
   check(w.transitAttempted and hostTransitRaw(w.directHost.fd,-1,w.directHostName.cstring,
     w.directLink.hostTag.cstring,cint(w.directLink.hostIndex),cint(w.directLink.peerIndex),
-    w.directSource.cstring,w.transitSource.cstring,cint(ord(selectedIpv4Dns(w.selected))),1,cint(ord(w.directLink.ipv6Ready)),deadline)==0,
+    w.directSource.cstring,w.transitSource.cstring,cbool(selectedIpv4Dns(w.selected)),1,cbool(w.directLink.ipv6Ready),deadline)==0,
     "workload.routed","return route ownership changed")
   # A Linux route has no stable independent numeric handle. The exact
   # destination/next-hop tuple, H namespace and authenticated output
@@ -14206,7 +14246,7 @@ proc prepareRoutedWorkload(store:ActivationStore; state:NativeBootstrap;
     w.transitAttempted=true
     check(hostTransitRaw(inputs.host.fd,w.directWatch,w.directHostName.cstring,w.directLink.hostTag.cstring,
       hostIndex,peerIndex,w.directSource.cstring,w.transitSource.cstring,
-      cint(ord(selectedIpv4Dns(w.selected))),0,cint(ord(w.directLink.ipv6Ready)),deadline)==0,
+      cbool(selectedIpv4Dns(w.selected)),0,cbool(w.directLink.ipv6Ready),deadline)==0,
       "workload.routed","H return route preparation failed")
     rememberWorkload(store,state,w,[routedHostRouteClaim(w,deadline)])
   if w.directLink.ipv6Ready:
@@ -14297,7 +14337,7 @@ type PrivateProxyListenerContext = object
 proc privateWorkerReceiptRaw():ptr array[64,char] {.importc:"mb_private_worker_receipt",nodecl.}
 proc privateWorkerReleaseRaw(p:ptr array[64,char]) {.importc:"mb_private_worker_release",nodecl.}
 
-proc privateProxyListenerOperation(ns:cint; context:pointer):cint {.cdecl.} =
+proc privateProxyListenerOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
   if context==nil or namespaceCurrentRaw(ns)!=1:return -1
   let c=cast[ptr PrivateProxyListenerContext](context)
   try:
@@ -14328,12 +14368,14 @@ type PrivateProbeRelayContext = object
   row:ProbeRelayReceipt
   deadline:int64
 
-proc privateProbeRelayOperation(ns:cint; context:pointer):cint {.cdecl.} =
-  if context==nil or namespaceCurrentRaw(ns)!=1:return -1
-  let c=cast[ptr PrivateProbeRelayContext](context)
+proc privateProbeRelayOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
+  result = -1
   try:
-    if verifyPrivateProbeRelaySockets(c.owner,c.row,c.deadline):0 else: -1
-  except CatchableError: -1
+    if context==nil or namespaceCurrentRaw(ns)!=1:return result
+    let c=cast[ptr PrivateProbeRelayContext](context)
+    result = (if verifyPrivateProbeRelaySockets(c.owner,c.row,c.deadline): 0.cint else: -1.cint)
+  except CatchableError:
+    result = -1
 
 proc verifyPrivateProbeRelayOwner(w:NativeWorkload; row:ProbeRelayReceipt; deadline:int64):bool =
   if w.privateProxy==nil or not verifyPrivateRouter(w.router) or
@@ -14347,7 +14389,7 @@ type PrivateStartupSocketContext = object
   receipt:ptr array[64,char]
   deadline:int64
 
-proc privateStartupSocketOperation(ns:cint; context:pointer):cint {.cdecl.} =
+proc privateStartupSocketOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
   if context==nil or namespaceCurrentRaw(ns)!=1:return -1
   let c=cast[ptr PrivateStartupSocketContext](context)
   if c.receipt==nil:return -1
@@ -14377,6 +14419,7 @@ proc privateStartupSocketsState(w:NativeWorkload; deadline:int64):cint =
 proc privateStartupWait(state:NativeBootstrap; candidate:CandidateGeneration;
                         revision:CandidateRevision; inputs:BootstrapInputs; w:NativeWorkload;
                         live:openArray[NativeWorkload]; deadline,delayMs:int64):bool =
+  result = false
   if state==nil or not state.prepared or not state.released or state.quarantined or state.retired or
       stoppingRaw()!=0 or routeInvalidatedRaw()!=0 or remainingMillis(deadline)<=0 or
       not workloadPeerLive(w.peer) or not candidateCurrent(revision,candidate.digest):return false
@@ -14398,7 +14441,7 @@ proc privateStartupWait(state:NativeBootstrap; candidate:CandidateGeneration;
         accepted=true
         break
     if not accepted:return false
-  stoppingRaw()==0 and routeInvalidatedRaw()==0 and remainingMillis(until)>0 and
+  result = stoppingRaw()==0 and routeInvalidatedRaw()==0 and remainingMillis(until)>0 and
     workloadPeerLive(w.peer) and candidateCurrent(revision,candidate.digest)
 
 proc privateStartupBoundary(state:NativeBootstrap; candidate:CandidateGeneration;
@@ -14524,7 +14567,7 @@ proc drainPrivateStartupFlows(store:ActivationStore; state:NativeBootstrap; w:Na
         w.startupHostRetirementAttempted=true
         hostDone=startupHostFlowsRaw(w.directHost.fd,w.directHost.device,w.directHost.inode,
           w.directHostName.cstring,w.directLink.hostTag.cstring,cint(w.directLink.hostIndex),
-          cint(w.directLink.peerIndex),v4.cstring,v6.cstring,addr policy,cint(ord(retire)),limit)==0 and
+          cint(w.directLink.peerIndex),v4.cstring,v6.cstring,addr policy,cbool(retire),limit)==0 and
           verifyPrivateStartupHostForward(w.forwardGate,w.routed.batch,false,limit)
         w.startupHostRetired=hostDone
   except CatchableError:hostDone=false
@@ -14541,6 +14584,9 @@ proc drainPrivateStartupFlows(store:ActivationStore; state:NativeBootstrap; w:Na
   hostDone and routerDone
 
 {.emit: """
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 static int mn_open_local_qual_socket(const char *addr_text, int port, int is_tcp) {
     if (!addr_text || !*addr_text || port <= 0 || port > 65535) return -1;
     int is_v6 = strchr(addr_text, ':') != NULL;
@@ -14644,7 +14690,7 @@ proc openLocalQualSocketRaw(address:cstring; port,isTcp:cint):cint
 proc serviceLocalQualSocketsRaw(fds:ptr cint)
   {.importc:"mn_service_local_qual_sockets",nodecl.}
 proc openLocalQualSocket(address:string; port:int; isTcp:bool):cint =
-  openLocalQualSocketRaw(address.cstring,cint(port),cint(ord(isTcp)))
+  openLocalQualSocketRaw(address.cstring,cint(port),cbool(isTcp))
 proc serviceLocalQualSockets(fds:var array[4,cint]) =
   serviceLocalQualSocketsRaw(addr fds[0])
 
@@ -14835,7 +14881,7 @@ type PrivateSteeringOperation = object
   ipv4Ready,ipv6Ready,verifyOnly:bool
   deadline:int64
 
-proc privateSteeringOperation(ns:cint; context:pointer):cint {.cdecl.} =
+proc privateSteeringOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
   if context==nil:return -1
   let c=cast[ptr PrivateSteeringOperation](context)
   try:
@@ -14985,6 +15031,7 @@ proc verifyWorkloadLinkTuning(state:NativeBootstrap; w:NativeWorkload; deadline:
 
 proc verifyWorkloadGates(state:NativeBootstrap; w:NativeWorkload; opened:bool; deadline:int64;
                          serviceOnly=false):bool =
+  result = false
   let topology=w.selected.transport.topology.kind
   let attachingShared=w.sharedInstance!=nil and w.sharedInstance.id!=w.id
   let isService=registeredServiceLease(w.owner.identity)
@@ -15025,29 +15072,31 @@ proc verifyWorkloadGates(state:NativeBootstrap; w:NativeWorkload; opened:bool; d
       opened and topology==tkHost,deadline):return false
   case topology
   of tkHost:
-    w.applicationGate==nil and w.forwardGate==nil and
+    let hostWorkloadTableName = if w.trafficOpen: hostWorkloadTable(w.resourceEpoch,w.id) else: ""
+    result = w.applicationGate==nil and w.forwardGate==nil and
       reservedHostConntrackZone(state.ledger,w.id,w.owner,w.selected.generation)==w.hostZone and
       (if w.trafficOpen:w.hostZone!=0 and w.hostZoneRule!=0 and
         hostWorkloadZoneHandle(w.hostGate,w.hostZone)==w.hostZoneRule and
         hostZoneWriterCurrentRaw(w.directHost.fd,w.directHost.device,w.directHost.inode,
-          w.hostZone,hostWorkloadTable(w.resourceEpoch,w.id).cstring,w.hostZoneRule,deadline)==0
+          w.hostZone,hostWorkloadTableName.cstring,w.hostZoneRule,deadline)==0
        else:w.hostZone==0 and w.hostZoneRule==0)
-  of tkIsolated:w.forwardGate==nil and
+  of tkIsolated:
+    result = w.forwardGate==nil and
     verifyHostWorkloadNft(w.applicationGate,w.selected.generation,w.id,false,deadline)
   of tkApplicationHost:
-    w.applicationWatch>=3 and verifyHostWorkloadNft(w.applicationGate,w.selected.generation,w.id,opened,deadline) and
+    result = w.applicationWatch>=3 and verifyHostWorkloadNft(w.applicationGate,w.selected.generation,w.id,opened,deadline) and
       verifyHostForwardNft(w.forwardGate,w.selected.generation,w.id,opened,deadline) and
       reconcileDirectGuest(w,true,deadline)==0 and reconcileWorkloadV6(w,true,deadline)
   of tkApplicationEgressHost:
     if attachingShared:
-      verifyPrivateRouter(w.router) and w.applicationWatch>=3 and
+      result = verifyPrivateRouter(w.router) and w.applicationWatch>=3 and
         verifyHostWorkloadNft(w.applicationGate,w.selected.generation,w.id,opened,deadline) and
         verifyHostForwardForRouter(w.forwardGate,w.routed.batch,true,deadline) and
         reconcileSharedRouterApp(w,true,deadline)==0 and
         reconcileDirectGuest(w,true,deadline)==0 and reconcileWorkloadV6(w,true,deadline) and
         reconcileRoutedNft(w.directHost.fd,w.router.network.fd,w.peer.fd,w.routed,rnVerifyOpen,deadline,w.forwardGate)==0
     else:
-      verifyPrivateRouter(w.router) and w.routerWatch>=3 and w.applicationWatch>=3 and
+      result = verifyPrivateRouter(w.router) and w.routerWatch>=3 and w.applicationWatch>=3 and
         verifyHostWorkloadNft(w.applicationGate,w.selected.generation,w.id,opened,deadline) and
         (if serviceOnly:verifyPrivateServiceHostForward(w.forwardGate,w.routed.batch,true,deadline)
          else:verifyHostForwardForRouter(w.forwardGate,w.routed.batch,opened,deadline)) and
@@ -15075,11 +15124,15 @@ type ApplicationFlowCleanup = object
   retire:bool
   deadline:int64
 
-proc applicationFlowCleanupOperation(ns:cint; context:pointer):cint {.cdecl.} =
-  if context==nil:return -1
-  let c=cast[ptr ApplicationFlowCleanup](context)
-  retireApplicationFlowsRaw(ns,c.pin.device,c.pin.inode,c.name.cstring,c.tag.cstring,
-    c.ipv4.cstring,c.ipv6.cstring,cint(ord(c.retire)),c.deadline)
+proc applicationFlowCleanupOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
+  result = -1
+  try:
+    if context==nil:return result
+    let c=cast[ptr ApplicationFlowCleanup](context)
+    result = retireApplicationFlowsRaw(ns,c.pin.device,c.pin.inode,c.name.cstring,c.tag.cstring,
+      c.ipv4.cstring,c.ipv6.cstring,cbool(c.retire),c.deadline)
+  except CatchableError:
+    result = -1
 
 proc retireApplicationEndpointFlows(w:NativeWorkload; deadline:int64):bool =
   if w.resourcesRetired:return true
@@ -15100,16 +15153,21 @@ type EndpointNamespaceCheck = object
   pin:ServicePin
   deadline:int64
 
-proc emptyEndpointNamespaceOperation(ns:cint; context:pointer):cint {.cdecl.} =
-  if context==nil:return -1
-  let c=cast[ptr EndpointNamespaceCheck](context)
-  if not namespaceReceiptMatches(ServicePin(fd:ns,device:c.pin.device,inode:c.pin.inode)):return -1
-  routerConntrackEmptyRaw(ns,c.deadline)
+proc emptyEndpointNamespaceOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
+  result = -1
+  try:
+    if context==nil:return result
+    let c=cast[ptr EndpointNamespaceCheck](context)
+    if not namespaceReceiptMatches(ServicePin(fd:ns,device:c.pin.device,inode:c.pin.inode)):return result
+    result = routerConntrackEmptyRaw(ns,c.deadline)
+  except CatchableError:
+    result = -1
 
 proc verifyEmptyEndpointNamespace(w:NativeWorkload; pin:ServicePin; deadline:int64):bool =
-  if not namespaceReceiptMatches(pin) or privateNamespaceRaw(w.directHost.fd,pin.fd)!=1:return false
+  result = false
+  if not namespaceReceiptMatches(pin) or privateNamespaceRaw(w.directHost.fd,pin.fd)!=1:return result
   var c=EndpointNamespaceCheck(pin:pin,deadline:deadline)
-  linkTuningWorkerRaw(pin.fd,w.peer.fd,emptyEndpointNamespaceOperation,addr c,deadline)==0
+  result = linkTuningWorkerRaw(pin.fd,w.peer.fd,emptyEndpointNamespaceOperation,addr c,deadline)==0
 
 proc verifyEmptyForwardEndpoints(w:NativeWorkload; deadline:int64):bool =
   let routed=w.selected.transport.topology.kind==tkApplicationEgressHost
@@ -15127,12 +15185,16 @@ type PrivateServiceFlowCheck = object
   control:uint16
   deadline:int64
 
-proc privateServiceFlowOperation(ns:cint; context:pointer):cint {.cdecl.} =
-  if context==nil:return -1
-  let c=cast[ptr PrivateServiceFlowCheck](context)
-  if not namespaceReceiptMatches(ServicePin(fd:ns,device:c.pin.device,inode:c.pin.inode)):return -1
-  privateServiceFlowsRaw(ns,c.app4.cstring,c.app6.cstring,c.router4.cstring,c.router6.cstring,
-    "".cstring,"".cstring,c.control,1,c.deadline)
+proc privateServiceFlowOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
+  result = -1
+  try:
+    if context==nil:return result
+    let c=cast[ptr PrivateServiceFlowCheck](context)
+    if not namespaceReceiptMatches(ServicePin(fd:ns,device:c.pin.device,inode:c.pin.inode)):return result
+    result = privateServiceFlowsRaw(ns,c.app4.cstring,c.app6.cstring,c.router4.cstring,c.router6.cstring,
+      "".cstring,"".cstring,c.control,1,c.deadline)
+  except CatchableError:
+    result = -1
 
 proc buildPrivateTrafficEvidence(w:NativeWorkload):PrivateTrafficEvidence =
   let ingress=w.routed.batch.ingress
@@ -15261,13 +15323,13 @@ proc qualifyPrivateTransparentPath(state:NativeBootstrap; candidate:CandidateGen
   # Verify E-side service/intercept tables, marks and routes are live and
   # match the exact staged private graph before promoting payload gates.
   check(reconcileRoutedNft(w.directHost.fd,w.router.network.fd,w.peer.fd,w.routed,
-    rnVerifyService,deadline,w.forwardGate)==0,
+    rnServiceVerify,deadline,w.forwardGate)==0,
     "workload.proxy","private E-side service/intercept qualification failed")
   check(w.directLink.ipv4Ready or w.directLink.ipv6Ready,
     "workload.proxy","no qualified address family for transparent data plane")
   for engine in w.privatePlane.processes:
-    check(not (channelTcp in engine.channels and not (fpTcp in w.selected.transport.allowedProtocols)) and
-          not (channelUdp in engine.channels and not (fpUdp in w.selected.transport.allowedProtocols)),
+    check(not (channelTcp in engine.channels and not w.selected.transport.profile.channels[channelTcp].enabled) and
+          not (channelUdp in engine.channels and not w.selected.transport.profile.channels[channelUdp].enabled),
       "workload.proxy","engine channel exceeds admitted profile protocol set")
 
 proc releasePrivatePayloadGates(state:NativeBootstrap; candidate:CandidateGeneration;
@@ -15355,6 +15417,7 @@ proc retireWorkload(store:ActivationStore; state:NativeBootstrap; w:NativeWorklo
   ## Gate-first retirement, including partial admission. A failed gate
   ## readback does not stop exact cgroup termination, but it does prohibit
   ## releasing the journal or budget. Never remove an unknown resource.
+  result = false
   if w==nil or w.retired:return true
   # If this workload is attached to a shared E instance that still has other
   # live attachments, detach only this A's unique resources and preserve the
@@ -15565,9 +15628,11 @@ proc retireWorkload(store:ActivationStore; state:NativeBootstrap; w:NativeWorklo
             "workload.retire","exact host zone retirement uncertain")
       else:
         # A partial admission never acquired authority to delete.
+        let hostTable = if w.hostZoneRule == 0: "" else: hostWorkloadTable(w.resourceEpoch, w.id)
+        let hostTablePtr = if hostTable.len == 0: nil else: hostTable.cstring
         check(hostZoneAbsentRaw(w.directHost.fd,w.directHost.device,w.directHost.inode,
-          w.hostZone,(if w.hostZoneRule==0:nil else:hostWorkloadTable(w.resourceEpoch,w.id).cstring),
-          w.hostZoneRule,deadline)==0,"workload.retire","unclaimed host zone is not empty")
+          w.hostZone,hostTablePtr,w.hostZoneRule,deadline)==0,
+          "workload.retire","unclaimed host zone is not empty")
       w.hostZoneDrained=true
     for pin in privateServicePins(w.privateProxy):
       if hasBpfOwner(state.pool,pin.inode):
@@ -15600,7 +15665,7 @@ proc retireWorkload(store:ActivationStore; state:NativeBootstrap; w:NativeWorklo
       if w.transitAttempted:
         check(hostTransitRaw(w.directHost.fd,w.directWatch,w.directHostName.cstring,
           w.directLink.hostTag.cstring,cint(w.directLink.hostIndex),cint(w.directLink.peerIndex),
-          w.directSource.cstring,w.transitSource.cstring,cint(ord(selectedIpv4Dns(w.selected))),2,cint(ord(w.directLink.ipv6Ready)),deadline)==0,
+          w.directSource.cstring,w.transitSource.cstring,cbool(selectedIpv4Dns(w.selected)),2,cbool(w.directLink.ipv6Ready),deadline)==0,
           "workload.retire","H return route retirement uncertain")
         w.transitAttempted=false
       if w.routedPairAttempted:
@@ -15625,11 +15690,12 @@ proc retireWorkload(store:ActivationStore; state:NativeBootstrap; w:NativeWorklo
         check(retireUnreceiptedPair(w.directHost,peerPin,w.directHostName,peerName,
           w.directLink.hostTag,deadline),"workload.retire","unsealed direct pair retirement uncertain")
       else:
+        let peer6 = if w.directLink.ipv6Ready:
+            $schemaFirewall.ownedUlaPeer(if w.router!=nil:w.directLink.routerIpv6 else:w.directLink.sourceIpv6)
+          else: ""
         check(retireDirectPairRaw(w.directHost.fd,w.directWatch,w.directHostName.cstring,
           w.directLink.hostTag.cstring,localIndex,peerIndex,
-          w.directGateway.cstring,(if w.directLink.ipv6Ready:
-            $schemaFirewall.ownedUlaPeer(if w.router!=nil:w.directLink.routerIpv6 else:w.directLink.sourceIpv6)
-            else:"").cstring,deadline)==0 and
+          w.directGateway.cstring,peer6.cstring,deadline)==0 and
           pairEndpointsAbsent(w.directHost,peerPin,w.directHostName,peerName,
             w.directLink.hostTag,localIndex,peerIndex,deadline),
           "workload.retire","direct link retirement uncertain")
@@ -15681,12 +15747,12 @@ proc retireWorkload(store:ActivationStore; state:NativeBootstrap; w:NativeWorklo
     if w.application.fd>=3:discard posix.close(w.application.fd)
     w.application.fd= -1
     w.resourcesRetired=true
-    completeWorkloadRetirement(store,state,w,reloadRetirement,recoveryRetirement)
+    result = completeWorkloadRetirement(store,state,w,reloadRetirement,recoveryRetirement)
   except CatchableError:
     if w.id!=0 and not reservationAbsent(state.ledger,w.id):
       try:quarantineReservation(state.ledger,w.id)
       except CatchableError:discard
-    false
+    result = false
 
 proc qualifyHostSocketTuning(selected:EffectiveCandidate; host:ServicePin;
                              deadline:int64) =
@@ -16835,6 +16901,7 @@ proc revokeCancelledAdmission(state:NativeBootstrap; candidate:CandidateGenerati
   # Escalate before taking a subset snapshot or entering retirement;
   # revokeInfrastructure closes all BPF gates and requests termination
   # before reconciling the uncertain worker/table.
+  result = false
   if stoppingRaw()!=0 or routeInvalidatedRaw()!=0 or not state.released or
       state.quarantined or nativeSharedBoundaryUncertain(state):
     return false
@@ -16867,14 +16934,15 @@ proc revokeCancelledAdmission(state:NativeBootstrap; candidate:CandidateGenerati
       let probe=deadlineAfter(candidate.transport.lifecycle.probeMs)
       if not verifyNativeBootstrap(state,candidate,probe,true) or
           not revokeLostHostDns(state,candidate,live,affected,probe):return false
-    stoppingRaw()==0 and routeInvalidatedRaw()==0
-  except CatchableError:false
+    result = stoppingRaw()==0 and routeInvalidatedRaw()==0
+  except CatchableError:result = false
 
 proc serveNativeWorkload(store:ActivationStore; peer:WorkloadPeer; selected:EffectiveCandidate;
                          state:NativeBootstrap; candidate:CandidateGeneration;
                          revision:CandidateRevision; inputs:BootstrapInputs;
                          live:var seq[NativeWorkload]; executable,torrentExecutable,routeWatch:cint;
                          deadline:int64):bool =
+  result = false
   let w=NativeWorkload(peer:peer,selected:selected,resourceEpoch:state.transaction,initFd: -1,application:ServicePin(fd: -1),
     routerWatch: -1,applicationWatch: -1,torrentLock: -1)
   live.add(w)
@@ -16900,7 +16968,7 @@ proc serveNativeWorkload(store:ActivationStore; peer:WorkloadPeer; selected:Effe
       if routeInvalidatedRaw()!=0 or stoppingRaw()!=0:
         revokeInfrastructure(state,live,deadlineAfter(candidate.transport.lifecycle.rollbackMs))
         return false
-    true
+    result = true
 
 proc currentWorkloadClaims(w:NativeWorkload; state:NativeBootstrap;
                            inputs:BootstrapInputs; deadline:int64;
@@ -17001,6 +17069,7 @@ proc currentWorkloadClaims(w:NativeWorkload; state:NativeBootstrap;
 proc verifyCurrentWorkloads(store:ActivationStore; state:NativeBootstrap; inputs:BootstrapInputs;
                             live:openArray[NativeWorkload]; deadline:int64;
                             samples:ptr Table[ReservationId,BpfOwnerInventory]=nil):bool =
+  result = false
   try:
     if exclusiveHostDnsAffected(live,[]).len>0 and not exclusiveHostDnsCurrent(state,deadline):
       return false
@@ -17014,8 +17083,8 @@ proc verifyCurrentWorkloads(store:ActivationStore; state:NativeBootstrap; inputs
       hostClaims.add(claims[w.id])
       if samples!=nil:samples[][w.id]=actual
     verifyManagedHostTables(inputs.host,hostClaims,live.len+1,deadline)
-    verifyReleasedWorkloads(store,state.transaction,state.generation,state.ledger,claims)
-  except CatchableError:false
+    result = verifyReleasedWorkloads(store,state.transaction,state.generation,state.ledger,claims)
+  except CatchableError:result = false
 
 proc sampleIdentityResources(pool:BpfPool; host:ServicePin; identity:string; live:openArray[NativeWorkload];
                              retained:Table[string,CandidateGeneration]; samples:Table[ReservationId,BpfOwnerInventory];
@@ -17574,20 +17643,18 @@ proc dispatchAdmin(store:ActivationStore; request:AdminRequest; state:var Native
     of aoReload:
       require(qualified and stoppingRaw()==0,"active infrastructure is not qualified")
       let unchanged=candidate.digest==active.digest
-      var revoked,revokedIsolated,revokedHost,revokedDirect,revokedRouted:int
+      var revokedIsolated,revokedHost,revokedDirect,revokedRouted:int
       let previousPool=state.poolId
       let previousDns=state.dnsId
       if unchanged:
         rebindCandidate(active,activeRevision,candidate,revision)
       else:
-        let originalCount=live.len
         revokedIsolated=workloadCount(live,tkIsolated)
         revokedHost=workloadCount(live,tkHost)
         revokedDirect=workloadCount(live,tkApplicationHost)
         revokedRouted=workloadCount(live,tkApplicationEgressHost)
         reloadNativeGeneration(store,state,active,activeRevision,candidate,revision,
           inputs,workListener,live,watch,retireWait)
-        revoked=originalCount-live.len
         revokedIsolated-=workloadCount(live,tkIsolated)
         revokedHost-=workloadCount(live,tkHost)
         revokedDirect-=workloadCount(live,tkApplicationHost)
@@ -17797,6 +17864,7 @@ proc recoveryPhaseDeadline(deadline:int64; remainingPhases:int):int64 =
 
 proc recoverBpfPoolReceipts(targets:openArray[RecoveryResource]):
     tuple[valid:bool,maps:array[maxBpfMaps,uint32],programs:array[maxKernelHooks,uint32]] =
+  result = (valid: false, maps: default(array[maxBpfMaps,uint32]), programs: default(array[maxKernelHooks,uint32]))
   var pool:ReservationId
   var mapSeen,programSeen:HashSet[uint64]
   mapSeen=initHashSet[uint64]()
@@ -18021,7 +18089,7 @@ proc recoveryLinkDevicesAbsent(host:ServicePin; targets:openArray[RecoveryResour
           pin=ns.pin
       if pin.fd<3 or remainingMillis(limit)<=0 or
           recoveryLinkRaw(pin.fd,pin.device,pin.inode,name.cstring,tag.cstring,
-            uint32(claim.objectId),cint(ord(claim.kind==ckTun)),limit)!=0:
+            uint32(claim.objectId),cbool(claim.kind==ckTun),limit)!=0:
         result=false
     except CatchableError:result=false
 
@@ -18102,7 +18170,7 @@ proc recoveryHostZonesEmpty(store:ActivationStore; journal:var ActivationJournal
               result=(false,false)
               continue
         let status=recoveryHostZoneWriterRaw(host.fd,host.device,host.inode,zone,
-          table.tag.cstring,marker.cstring,table.objectId,claim.objectId,cint(ord(retireWriters)),limit)
+          table.tag.cstring,marker.cstring,table.objectId,claim.objectId,cbool(retireWriters),limit)
         if status<0:result=(false,false)
         elif status!=0:result.writersAbsent=false
       elif hostZoneAbsentRaw(host.fd,host.device,host.inode,zone,nil,0,limit)!=0:
@@ -18119,7 +18187,7 @@ type RecoveryStartupEgressContext = object
   retire:bool
   deadline:int64
 
-proc recoveryStartupEgressOperation(ns:cint; context:pointer):cint {.cdecl.} =
+proc recoveryStartupEgressOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
   if context==nil or namespaceCurrentRaw(ns)!=1:return -1
   let c=cast[ptr RecoveryStartupEgressContext](context)
   try:
@@ -18129,7 +18197,7 @@ proc recoveryStartupEgressOperation(ns:cint; context:pointer):cint {.cdecl.} =
         handle!=c.evidence.tableHandle:return -1
     var policy=startupFlowPolicy(c.evidence,true)
     if startupRouterFlowsRaw(ns,c.pin.device,c.pin.inode,c.evidence.router4.cstring,
-        c.evidence.router6.cstring,addr policy,cint(ord(c.retire)),c.deadline)!=0 or
+        c.evidence.router6.cstring,addr policy,cbool(c.retire),c.deadline)!=0 or
         routerConntrackEmptyRaw(ns,c.deadline)!=0:return -1
     if namedTableRaw(c.table.cstring,c.marker.cstring,addr handle,c.deadline)==1 and
         handle==c.evidence.tableHandle:0 else: -1
@@ -18238,7 +18306,7 @@ proc recoveryStartupFlows(store:ActivationStore; journal:var ActivationJournal; 
       if not recoveryOwnerJournalCurrent(store,journal) or
           startupHostFlowsRaw(host.fd,host.device,host.inode,hostLink.tag[0..<split].cstring,
             hostLink.tag[split+1..^1].cstring,cint(hostLink.objectId),cint(peerLink.objectId),
-            evidence.router4.cstring,evidence.router6.cstring,addr policy,cint(ord(retire)),hostLimit)!=0:
+            evidence.router4.cstring,evidence.router6.cstring,addr policy,cbool(retire),hostLimit)!=0:
         result=false
     except CatchableError:result=false
     if not recoveryOwnerJournalCurrent(store,journal):return false
@@ -18264,10 +18332,11 @@ type RecoveryPrivateFlowContext = object
   serviceOnly,retire:bool
   deadline:int64
 
-proc recoveryPrivateFlowOperation(ns:cint; context:pointer):cint {.cdecl.} =
-  if context==nil or namespaceCurrentRaw(ns)!=1:return -1
-  let c=cast[ptr RecoveryPrivateFlowContext](context)
+proc recoveryPrivateFlowOperation(ns:cint; context:pointer):cint {.cdecl, raises: [].} =
+  result = -1
   try:
+    if context==nil or namespaceCurrentRaw(ns)!=1:return result
+    let c=cast[ptr RecoveryPrivateFlowContext](context)
     if not namespaceReceiptMatches(ServicePin(fd:ns,device:c.pin.device,inode:c.pin.inode)):return -1
     var handle:uint64
     if namedTableRaw(c.table.cstring,c.marker.cstring,addr handle,c.deadline)!=1 or
@@ -18278,16 +18347,17 @@ proc recoveryPrivateFlowOperation(ns:cint; context:pointer):cint {.cdecl.} =
       # The exclusive E scanner requires canonical reverse tuples and
       # rejects foreign rows, helpers and unrecorded loopback relays.
       if retireRouterFlowsRaw(ns,e.app4.cstring,e.app6.cstring,e.router4.cstring,e.router6.cstring,
-          cint(ord(c.retire)),cint(ord(c.serviceOnly)),e.controlPort,c.deadline)!=0:return -1
+          cbool(c.retire),cbool(c.serviceOnly),e.controlPort,c.deadline)!=0:return -1
     of pfbApplication:
       if c.serviceOnly:return -1
       if retireApplicationFlowsRaw(ns,c.pin.device,c.pin.inode,c.name.cstring,c.tag.cstring,
-          e.app4.cstring,e.app6.cstring,cint(ord(c.retire)),c.deadline)!=0:return -1
+          e.app4.cstring,e.app6.cstring,cbool(c.retire),c.deadline)!=0:return -1
     of pfbHost:return -1
     if routerConntrackEmptyRaw(ns,c.deadline)!=0:return -1
-    if namedTableRaw(c.table.cstring,c.marker.cstring,addr handle,c.deadline)==1 and
-        handle==c.tableHandle:0 else: -1
-  except CatchableError: -1
+    result = (if namedTableRaw(c.table.cstring,c.marker.cstring,addr handle,c.deadline)==1 and
+        handle==c.tableHandle: 0.cint else: -1.cint)
+  except CatchableError:
+    result = -1
 
 proc recoverPrivateHostFlows(store:ActivationStore; journal:var ActivationJournal; row:ActivationRow;
     host:ServicePin; targets:openArray[RecoveryResource]; namespaces:openArray[RecoveryNamespace];
@@ -18340,15 +18410,16 @@ proc recoverPrivateHostFlows(store:ActivationStore; journal:var ActivationJourna
   retirePrivateHostFlowsRaw(host.fd,host.device,host.inode,shared.tag.cstring,marker.cstring,
     shared.objectId,name.cstring,tag.cstring,cint(hostLink.objectId),cint(peerLink.objectId),
     e.app4.cstring,e.app6.cstring,e.router4.cstring,e.router6.cstring,e.nat4.cstring,e.nat6.cstring,
-    cint(ord(row.privateTrafficAttempt==ptaService)),cint(ord(retire)),deadline)==0 and
+    cbool(row.privateTrafficAttempt==ptaService),cbool(retire),deadline)==0 and
     verifyRecoveredHostForward(host,epoch,infrastructure,physical.id,shared.objectId,handles,deadline)
 
 proc recoveryLivePrivateFlowsAbsent(store:ActivationStore; journal:var ActivationJournal; host:ServicePin;
     targets:openArray[RecoveryResource]; namespaces:openArray[RecoveryNamespace]; deadline:int64):bool =
+  result = false
   ## After independent H/E/A fences and owner termination, use only
   ## exact durable selectors for a single H, E or A capture.
   ## An unknown live relay or unqualified NAT row remains fail closed.
-  if journal.phase!=apRecovery or not recoveryOwnerJournalCurrent(store,journal):return false
+  if journal.phase!=apRecovery or not recoveryOwnerJournalCurrent(store,journal):return result
   result=true
   var pending=0
   for row in journal.rows:
@@ -18448,6 +18519,7 @@ proc fenceSurvivingActivation(store:ActivationStore; deadline:int64):RecoveryFen
   ## Same-boot exact receipts, no adoption or source-based reconstruction.
   ## Distinct scopes and time slices preserve independent revocation,
   ## even when H, the cgroup parent, a BPF object, or a leaf is uncertain.
+  result = default(RecoveryFenceStatus)
   try:
     let before=readActivationJournal(store)
     if not recoveryOwnerJournalCurrent(store,before) or before.phase in {apBootstrapPlanned,apRecoveryDrained}:return
@@ -18601,6 +18673,7 @@ proc qualifyNativeUnitContext() =
     "native service cgroup namespace or parent identity changed")
 
 proc runSchema2Broker():int =
+  result = 0
   require(getuid()==0 and geteuid()==0,"root broker required")
   qualifyNativeUnitContext()
   # Serialize against every broker using the workload socket directory,
@@ -18815,12 +18888,12 @@ proc runSchema2Broker():int =
         else:default(PinnedUplink)
       for i,w in live:
         if i in affected: continue
-        let v4Lost = w.directLink.ipv4Ready and (not v4Now.present or
+        let v4Lost = w.directLink.ipv4Ready and (v4Now.index<=0 or
           int(v4Now.index)!=w.directLink.uplinkIndex or v4Now.gateway!=w.directLink.uplinkGateway)
         var v6Lost = false
         if w.directLink.ipv6Ready:
           let v6Now=qualifiedDirectUplink6(candidate,w.selected.transport.profile,inputs,resumeDeadline)
-          v6Lost = not v6Now.present or int(v6Now.index)!=w.directLink.uplinkIndex6 or
+          v6Lost = v6Now.index<=0 or int(v6Now.index)!=w.directLink.uplinkIndex6 or
                    v6Now.gateway!=w.directLink.uplinkGateway6
         if v4Lost or v6Lost:
           affected.add(i)
@@ -18914,7 +18987,7 @@ proc runSchema2Broker():int =
           pending.add((peer:move(incoming),expires:expires,deadline:admissionDeadline,
             selected:default(EffectiveCandidate)))
         else:closeWorkloadPeer(incoming)
-  if stoppingRaw()!=0:0 else:1
+  result = if stoppingRaw()!=0: 0 else: 1
 
 proc activationPreflight(): int =
   # Read-only: the replacement broker must use the exact same eight-file

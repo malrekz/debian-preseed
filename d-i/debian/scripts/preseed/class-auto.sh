@@ -313,6 +313,81 @@ disk_mmcblk() {
   [ "$MMC_BASE_CACHE" = true ]
 }
 
+is_reserved_partname() {
+  upper=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
+  case "$upper" in
+    DEBIAN_CACHE|DEBIAN_CACHE_*|DEBIAN_SECRETS|DEBIAN_SECRETS_*) return 0 ;;
+  esac
+  return 1
+}
+
+sysfs_is_external_bus() (
+  current=$(readlink -f "$1" 2>/dev/null || printf '%s' "$1")
+  depth=0
+  while [ "$depth" -lt 32 ]; do
+    if [ -L "$current/subsystem" ]; then
+      subsys=$(readlink -f "$current/subsystem" 2>/dev/null || readlink "$current/subsystem" 2>/dev/null || printf '')
+      subsys_name=${subsys##*/}
+      case "$subsys_name" in
+        usb|thunderbolt) exit 0 ;;
+        pci)
+          if [ -r "$current/removable" ]; then
+            rem_val=$(read_first_line "$current/removable" 2>/dev/null || printf '')
+            [ "$rem_val" = removable ] && exit 0
+          fi
+          if [ -r "$current/external_facing" ]; then
+            ext_val=$(read_first_line "$current/external_facing" 2>/dev/null || printf '')
+            ext_val=$(printf '%s' "$ext_val" | tr '[:upper:]' '[:lower:]')
+            case "$ext_val" in
+              1|yes|true) exit 0 ;;
+            esac
+          fi
+          ;;
+      esac
+    fi
+    case "$current" in
+      /|'') break ;;
+    esac
+    parent=${current%/*}
+    [ -n "$parent" ] || parent=/
+    [ "$parent" != "$current" ] || break
+    current=$parent
+    depth=$((depth + 1))
+  done
+  exit 1
+)
+
+uevent_has_reserved_partname() {
+  [ -r "$1" ] || return 1
+  while IFS= read -r entry; do
+    case "$entry" in
+      PARTNAME=*)
+        if is_reserved_partname "${entry#PARTNAME=}"; then
+          return 0
+        fi
+        ;;
+    esac
+  done <"$1"
+  return 1
+}
+
+disk_is_external_or_reserved() {
+  base=$(readlink -f "$1" 2>/dev/null || printf '%s' "$1")
+  if sysfs_is_external_bus "$base"; then
+    return 0
+  fi
+  if uevent_has_reserved_partname "$base/uevent"; then
+    return 0
+  fi
+  for child in "$base/"*; do
+    [ -f "$child/partition" ] || continue
+    if uevent_has_reserved_partname "$child/uevent"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 disk_nvme() {
   if [ "$NVME_BASE_READY" = true ]; then
     [ "$NVME_BASE_CACHE" = true ]
@@ -323,17 +398,29 @@ disk_nvme() {
   NVME_BASE_CACHE=false
   for dev_path in "$(block_sys_root)"/nvme*n*; do
     [ -d "$dev_path" ] || continue
-    if is_nvme_base "${dev_path##*/}"; then
-      NVME_BASE_CACHE=true
-      break
-    fi
+    is_nvme_base "${dev_path##*/}" || continue
+    disk_is_external_or_reserved "$dev_path" && continue
+    NVME_BASE_CACHE=true
+    break
   done
   NVME_BASE_READY=true
   [ "$NVME_BASE_CACHE" = true ]
 }
 
 disk_nvme_controller() {
-  pci_has_class_prefix 0x010802
+  pci_scan_ensure
+  while IFS='|' read -r pci_name _vendor class || [ -n "$pci_name" ]; do
+    [ -n "$pci_name" ] || continue
+    case "$class" in
+      0x010802*)
+        sysfs_is_external_bus "$(pci_devices_root)/$pci_name" && continue
+        return 0
+        ;;
+    esac
+  done <<EOF
+$PCI_DEVICE_TABLE
+EOF
+  return 1
 }
 
 disk_virtual_block() {
@@ -358,6 +445,7 @@ disk_fixed_baremetal() {
     case "$removable" in
       1) continue ;;
     esac
+    disk_is_external_or_reserved "$dev_path" && continue
     return 0
   done
   return 1

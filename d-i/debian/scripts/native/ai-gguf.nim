@@ -192,7 +192,10 @@ proc value(r:var Reader; kind:uint64; retain:bool):JsonNode =
   let elementBytes=width(element)
   if elementBytes>0:r.skip(count*uint64(elementBytes))
   elif element==8 and count<=2000000'u64:
-    for _ in 0..<int(count):discard r.readText(false)
+    var arrRem = int(count)
+    while arrRem > 0:
+      dec arrRem
+      discard r.readText(false)
   else:refuse("unsupported GGUF array")
   nil
 
@@ -208,7 +211,9 @@ proc parse(r:var Reader):GgufInfo =
   if result.tensorCount>1000000 or result.metadataCount>100000:refuse("GGUF count bound")
   result.metadata=newJObject()
   var retained=0
-  for _ in 0..<int(result.metadataCount):
+  var metaRem = int(result.metadataCount)
+  while metaRem > 0:
+    dec metaRem
     let key=r.readText(true,4096)
     if key.len==0:refuse("empty GGUF metadata key")
     let kind=r.number(4)
@@ -220,12 +225,16 @@ proc parse(r:var Reader):GgufInfo =
       if item.kind==JString:retained+=item.getStr().len
       if retained>8*1024*1024:refuse("retained GGUF metadata bound")
       result.metadata[key]=item
-  for _ in 0..<int(result.tensorCount):
+  var tensorRem = int(result.tensorCount)
+  while tensorRem > 0:
+    dec tensorRem
     discard r.readText(false)
     let dims=r.number(4)
     if dims<1 or dims>8:refuse("invalid GGUF dimensions")
     var parameters=1'u64
-    for _ in 0..<int(dims):
+    var dimRem = int(dims)
+    while dimRem > 0:
+      dec dimRem
       let dimension=r.number(8)
       if dimension==0 or dimension>10000000000'u64 or parameters>10000000000000'u64 div dimension:
         refuse("GGUF tensor parameter bound")

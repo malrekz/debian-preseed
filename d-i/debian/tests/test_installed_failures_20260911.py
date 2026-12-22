@@ -743,9 +743,10 @@ ensure_target_asset_parent /private/subdir/data
         self.assertIn('keep_addr_on_down=1', network)
         components = payload_read_text(FORKY / 'scripts/desktop/components.sh')
         self.assertIn('find -P "$account_home/.config/systemd/user" -xdev ! -uid "$uid" -prune -o -type f -exec chmod 0600 {} +', components)
-        for app in ('labwc-tweaks', 'hyprpolkitagent'):
+        for app, wm_class in (('labwc-tweaks', 'labwc-tweaks'),
+                              ('labwc-polkit-agent', 'polkit-mate-authentication-agent-1')):
             text = payload_read_text(TARGET / f'usr/local/share/applications/{app}.desktop')
-            self.assertIn(f'StartupWMClass={app}', text)
+            self.assertIn(f'StartupWMClass={wm_class}', text)
 
 
 class RecordedAppArmorCoverageTests(unittest.TestCase):

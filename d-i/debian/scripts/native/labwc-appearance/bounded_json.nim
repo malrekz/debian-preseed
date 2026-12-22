@@ -408,7 +408,9 @@ proc decodedJsonString*(raw: string; entry: JsonStringEntry):
         invalid("JSON string decode/span mismatch")
       result.boundaries.add(start)
       # A multi-byte escaped scalar cannot be edited from its interior.
-      for _ in 1 ..< result.value.len - previous:
+      var padRem = result.value.len - previous - 1
+      while padRem > 0:
+        dec padRem
         result.boundaries.add(-1)
     else:
       while reader.pos < finish and raw[reader.pos] != '\\':

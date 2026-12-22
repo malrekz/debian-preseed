@@ -536,7 +536,9 @@ proc readDnsName(packet:string; position:var int; name:var string):bool =
   var cursor=position
   var resume= -1
   name=""
-  for step in 0..<128:
+  var remaining = 128
+  while remaining > 0:
+    dec remaining
     if cursor<12 or cursor>=packet.len:return false
     let size=ord(packet[cursor])
     if size==0:

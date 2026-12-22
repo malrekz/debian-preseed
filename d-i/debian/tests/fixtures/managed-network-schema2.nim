@@ -74,8 +74,8 @@ doAssert high.minimumResources[capBpfLinks] == 80
 doAssert high.minimumResources[capBpfMapEntries] == 5
 let groupPlan=planCandidateDataPlane(g,high,[20000])
 doAssert groupPlan.privateProxy and groupPlan.workers==8 and groupPlan.processes.len==2
-doAssert groupPlan.dispatch[0].listeners== @[20001,20002]
-doAssert engineCpuPlan(groupPlan,[0,1,2,3,4,5,6,7],[])== @[@[0,1,2,3],@[4,5,6,7]]
+doAssert groupPlan.dispatch[0].listeners == @[20001,20002]
+doAssert engineCpuPlan(groupPlan,[0,1,2,3,4,5,6,7],[]) == @[@[0,1,2,3],@[4,5,6,7]]
 let direct = select(g,"direct_routed")
 doAssert direct.transport.groups.len == 0 and direct.proxyPort == 0
 doAssert direct.minimumResources[capBpfLinks] == 16
@@ -105,7 +105,7 @@ block:
   let four=planCandidateDataPlane(g,fitted,[])
   doAssert four.workers==4 and four.processes.len==2
   doAssert fitted.minimumResources[capWorkers]==4 and high.minimumResources[capWorkers]==8
-  doAssert engineCpuPlan(four,[1,3,5,7],[])== @[@[1,3],@[5,7]]
+  doAssert engineCpuPlan(four,[1,3,5,7],[]) == @[@[1,3],@[5,7]]
   doAssert classifyReload(g,g,fitted,"return {schema=2, network={profile='high_concurrency'}}").disposition==rdRetain
   var insufficient=high
   reject(fitPrivateWorkers(emptyLedger,g,insufficient,[1]))

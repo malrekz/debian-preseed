@@ -343,14 +343,17 @@ proc observe(c: var Capture): bool =
   true
 
 proc sendOwned(c: var Capture, number: cint): bool =
+  result = false
   if not c.observe(): return false
   if c.pid <= 0: return true
   # The unreaped direct child pins its numeric PID. Never signal other
   # process groups, sessions or a child whose wait ownership was lost.
-  kill(c.pid,number) == 0 or osLastError() == OSErrorCode(ESRCH)
+  result = kill(c.pid,number) == 0 or osLastError() == OSErrorCode(ESRCH)
 
 proc controls(c: var Capture): bool =
-  for _ in 0..<32:
+  var sigRem = 32
+  while sigRem > 0:
+    dec sigRem
     let number = nextSignal(c.sigfd)
     if number < 0: return false
     if number == 0: break
@@ -393,7 +396,9 @@ proc cleanup(c: var Capture): bool =
       sleep(20) # Broken event channel only, bounded by the same deadline.
     elif (rc and 1) != 0:
       # Drain without forwarding again during final cleanup.
-      for _ in 0..<32:
+      var drainRem = 32
+      while drainRem > 0:
+        dec drainRem
         if nextSignal(c.sigfd) <= 0: break
   c.observe() and c.pid <= 0
 

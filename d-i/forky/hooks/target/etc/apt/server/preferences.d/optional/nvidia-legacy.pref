@@ -19,20 +19,30 @@ Package: libnvidia-egl-gbm1:any
 Pin: version 1.1.4-101pika1
 Pin-Priority: 1001
 
-# The 580 EGL runtime requires libgbm1 >= 26.2.5. Pika's Mesa runtime is an
-# exact-version family: libgbm1, libglx-mesa0, libegl-mesa0 and the DRI loader
-# all require the matching mesa-libgallium/libmesa-stable build. Pin the full
-# runtime closure together so Qt6, GLVND and NVIDIA cannot resolve mixed Mesa
-# builds. The common baseline explicitly requires libgbm-dev, so pin its
-# matching development binary too; do not enable other development or meta packages.
-Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libmesa-stable:any libgl1-mesa-glx:any libgles2-mesa:any libegl1-mesa:any libwayland-egl1-mesa:any
-Pin: version 26.3.1-101pika1
+# The 580 EGL runtime requires libgbm1 >= 26.2.5. Select the coherent Debian
+# Forky Mesa closure (26.2.8-2 or later), matching desktop's
+# 24-pika-graphics.pref and avoiding Pika Nest point-release version drift.
+# Reject the known broken Debian upload and every foreign candidate.
+Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
+Pin: version 26.2.8-1
+Pin-Priority: -1
+
+Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
+Pin: version 26.2.8-1+b*
+Pin-Priority: -1
+
+Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
+Pin: release o=Debian,n=forky
 Pin-Priority: 1001
 
-# The Mesa build depends on newer glibc, DRM, Wayland and LLVM packages than
+Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
+Pin: version *
+Pin-Priority: -1
+
+# The Mesa build depends on newer glibc, DRM and Wayland packages than
 # an older target may provide. Keep those dependency families on authenticated
-# Debian Forky metadata while preserving exact Pika ownership for Mesa itself.
-Package: src:glibc:any src:libdrm:any src:wayland:any libllvm21
+# Debian Forky metadata. LLVM 21 ownership belongs strictly to 20-vendors.pref.
+Package: src:glibc:any src:libdrm:any src:wayland:any
 Pin: release o=Debian,n=forky
 Pin-Priority: 990
 

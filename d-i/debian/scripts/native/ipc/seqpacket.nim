@@ -1,5 +1,6 @@
 ## Fixed Linux Unix seqpacket transport. No namespace or firewall authority.
 ## The caller owns descriptors and selects its trusted endpoint and deadline.
+import native_trusted_paths, native_deadlines
 {.emit: """
 #include <errno.h>
 #include <fcntl.h>
@@ -14,7 +15,6 @@
 #include <unistd.h>
 
 int installer_native_wait_fd_cancel(int, short, int64_t, const int *, size_t);
-int installer_native_system_owner(const char *, uid_t *, gid_t *);
 static int mv_endpoint(const char *path, uid_t uid, gid_t gid, int socket, int exact) {
     struct stat s;
     if (lstat(path, &s) || s.st_uid != uid || s.st_gid != gid ||
@@ -22,10 +22,10 @@ static int mv_endpoint(const char *path, uid_t uid, gid_t gid, int socket, int e
     if (exact) return (s.st_mode & 07777) == (mode_t)(socket ? 0666 : 0755) ? 0 : -1;
     return (s.st_mode & 022) ? -1 : 0;
 }
-static int mv_connect(const char *anchor, const char *run, const char *parent,
+static int mv_connect(uint32_t owner_uid, uint32_t owner_gid, const char *run, const char *parent,
                       const char *path, int64_t deadline, const int *cancel, size_t count) {
-    uid_t uid; gid_t gid;
-    if (installer_native_system_owner(anchor,&uid,&gid) || mv_endpoint(run,uid,gid,0,0) ||
+    uid_t uid = (uid_t)owner_uid; gid_t gid = (gid_t)owner_gid;
+    if (mv_endpoint(run,uid,gid,0,0) ||
         mv_endpoint(parent,uid,gid,0,1) || mv_endpoint(path,uid,gid,1,1))
         return -1;
     int fd = socket(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
@@ -91,7 +91,7 @@ static int mv_live(int fd) {
 }
 
 """.}
-proc connectRaw(anchor, run, parent, endpoint: cstring; deadline: int64;
+proc connectRaw(ownerUid, ownerGid: uint32; run, parent, endpoint: cstring; deadline: int64;
                 cancel: pointer; count: csize_t): cint
   {.importc: "mv_connect", nodecl.}
 proc sendRaw(fd, right: cint; data: cstring; size: csize_t; deadline: int64;
@@ -105,20 +105,27 @@ proc liveRaw(fd: cint): cint {.importc: "mv_live", nodecl.}
 # Keep static C entrypoints private to this translation unit. Other Nim
 # modules link the typed Nim functions, not undeclared C static symbols.
 proc cancellationAddress(cancel: openArray[cint]): pointer =
-  if cancel.len == 0: nil else: cast[pointer](unsafeAddr cancel[0])
+  result = nil
+  if cancel.len > 0:
+    result = cast[pointer](unsafeAddr cancel[0])
 
 proc connectBroker*(anchor, run, parent, endpoint: cstring; deadline: int64;
                     cancel: seq[cint] = @[]): cint =
-  connectRaw(anchor, run, parent, endpoint, deadline,
+  if remainingMillis(deadline) <= 0: return -1
+  var uid, gid: uint32
+  if not systemOwnerIds(anchor, uid, gid): return -1
+  connectRaw(uid, gid, run, parent, endpoint, deadline,
              cancellationAddress(cancel), csize_t(cancel.len))
 
 proc sendRight*(fd, right: cint; data: cstring; size: csize_t; deadline: int64;
                 cancel: seq[cint] = @[]): cint =
+  if remainingMillis(deadline) <= 0: return -1
   sendRaw(fd, right, data, size, deadline,
           cancellationAddress(cancel), csize_t(cancel.len))
 
 proc receivePacket*(fd: cint; output: pointer; cap: csize_t; deadline: int64;
                     cancel: seq[cint] = @[]): cint =
+  if remainingMillis(deadline) <= 0: return -1
   receiveRaw(fd, output, cap, deadline,
              cancellationAddress(cancel), csize_t(cancel.len))
 

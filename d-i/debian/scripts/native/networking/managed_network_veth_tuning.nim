@@ -647,7 +647,7 @@ proc vethTuningSelfTest*(): bool =
   discovery.entries[ord(ofGro)].fixed=false
   discovery.entries[ord(ofGro)].available=true
   let change=planFeatures(preferred,discovery,true,true)
-  if change.changes!= @[FeatureChange(index:ord(ofGro),enabled:true)]:return false
+  if change.changes != @[FeatureChange(index:ord(ofGro),enabled:true)]:return false
   rejected=false
   try:discard verifyFeatures(preferred,discovery,true,true)
   except ValueError:rejected=true
@@ -895,6 +895,7 @@ proc tunnelSlot*(catalog:VethCatalog; slot:int; ipv4Ready,ipv6Ready:bool;
     result.ipv6= $ulaSlot(catalog,prefix,usTunnel,slot).application
 
 proc tunnelSlotSelfTest*():bool =
+  result = false
   let catalog=VethCatalog(transitPool:parsePool("172.31.240.0/28","test"),maxLeases:2,
     transitPrefix:"mn",hostPrefix:"mv",peerSuffix:"e",tunnelPrefix:"mt")
   let prefix=parseUlaPrefix("fd123456789a\n")
@@ -921,7 +922,7 @@ proc tunnelSlotSelfTest*():bool =
   rejected=false
   try:discard tunnelSlot(catalog,0,false,false,a)
   except ValueError:rejected=true
-  rejected
+  result = rejected
 
 proc poolPrefix*(pool:Ipv4Pool):string =
   check(pool.prefix in 1..32 and pool.base<=pool.last,"veth.pool","invalid pool")

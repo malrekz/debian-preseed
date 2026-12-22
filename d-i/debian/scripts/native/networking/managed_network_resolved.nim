@@ -232,7 +232,7 @@ proc removeRaw(dir:cint; body:cstring; size:csize_t; device,inode:uint64):cint
   {.importc:"mnr_remove",nodecl.}
 
 type
-  ResolvedBusCallback = proc(message,userdata,error:pointer):cint {.cdecl.}
+  ResolvedBusCallback = proc(message,userdata,error:pointer):cint {.cdecl, raises: [].}
   ResolvedBusWatch* = object
     fd*:cint
     events*:cshort
@@ -296,7 +296,7 @@ proc bound(owner:ResolvedOwner; deadline:int64) =
 type ScopedBusReply = object
   message:pointer
 
-proc collectScopedReply(message,userdata,error:pointer):cint {.cdecl.} =
+proc collectScopedReply(message,userdata,error:pointer):cint {.cdecl, raises: [].} =
   if message==nil or userdata==nil:return -1
   let receipt=cast[ptr ScopedBusReply](userdata)
   if receipt.message!=nil:return -1
@@ -328,7 +328,9 @@ proc scopedRead(owner:ResolvedOwner; dest,path,iface,member,first,second:string;
   # Drain internally buffered notifications as well as the method reply;
   # accepting the reply alone could conceal a matched owner-change signal.
   # The bounded dispatcher cannot starve independent revocation.
-  for dispatch in 0..<1024:
+  var remaining = 1024
+  while remaining > 0:
+    dec remaining
     check(remainingMillis(deadline)>0 and owner.watchDirty==0 and
       sd_bus_get_fd(owner.bus)==fd and admissionPollRaw(fd,0,0)==0,
       "dns.resolved","scoped read cancelled")
@@ -414,19 +416,20 @@ proc resolvedOwnerPidfd*(owner:ResolvedOwner):cint =
   if owner==nil: -1.cint else:owner.pidfd
 
 proc verifyResolvedOwner*(owner:ResolvedOwner; deadline:int64):bool =
+  result = false
   if owner==nil or owner.pin.fd<3 or owner.pidfd<3:return false
   try:
     let group=property(owner,systemdBus,unitPath,systemdUnit,"ControlGroup",deadline)
-    nameOwner(owner,deadline)==owner.unique and mainPid(owner,deadline)==owner.pid and
+    result = nameOwner(owner,deadline)==owner.unique and mainPid(owner,deadline)==owner.pid and
       ownerNumber(owner,"GetConnectionUnixProcessID",deadline)==owner.pid and
       ownerNumber(owner,"GetConnectionUnixUser",deadline)==owner.uid and
       property(owner,systemdBus,unitPath,systemdUnit,"ActiveState",deadline)=="active" and
       group=="/" & pinnedCgroupPath(owner.pin).path and
       processRaw(owner.pidfd,owner.pid,owner.uid,group.cstring,
         owner.host.device,owner.host.inode)==1
-  except CatchableError:false
+  except CatchableError:result = false
 
-proc markResolvedChange(message,userdata,error:pointer):cint {.cdecl.} =
+proc markResolvedChange(message,userdata,error:pointer):cint {.cdecl, raises: [].} =
   # No D-Bus message is authority. The callback merely requests a fresh
   # authenticated readback outside libsystemd's dispatch stack.
   if userdata==nil:return -1
@@ -465,8 +468,11 @@ proc resolvedBusWatch*(owner:ResolvedOwner):ResolvedBusWatch =
 proc consumeResolvedChanges*(owner:ResolvedOwner):bool =
   # sd_bus_process is nonblocking. Bound dispatch work so a flooded bus
   # cannot indefinitely delay route/cgroup revocation or shutdown.
+  result = false
   check(owner!=nil and owner.bus!=nil,"dns.resolved","owner bus unavailable")
-  for i in 0..<1024:
+  var remaining = 1024
+  while remaining > 0:
+    dec remaining
     let rc=sd_bus_process(owner.bus,nil)
     check(rc>=0,"dns.resolved","bus ownership lost")
     if rc==0:
@@ -626,8 +632,9 @@ proc globalSnapshot(owner:ResolvedOwner; deadline:int64):seq[string] =
   check(verifyResolvedOwner(owner,deadline),"dns.resolved","owner changed during readback")
 
 proc effectiveResolved(owner:ResolvedOwner; dns:DnsCatalog; deadline:int64):bool =
+  result = false
   try:
-    verifyResolvedOwner(owner,deadline) and
+    result = verifyResolvedOwner(owner,deadline) and
       exactGlobal(owner,dns.cache,deadline) and
       exactLocalRoutes(domainProperty(owner,deadline),dns) and
       property(owner,owner.unique,resolvedPath,resolvedInterface,"DNSOverTLS",deadline)=="no" and
@@ -635,7 +642,7 @@ proc effectiveResolved(owner:ResolvedOwner; dns:DnsCatalog; deadline:int64):bool
       property(owner,owner.unique,resolvedPath,resolvedInterface,"DNSStubListener",deadline)==
         (if owner.primaryIpv4:"yes" else:"no") and
       verifyResolvedOwner(owner,deadline)
-  except CatchableError:false
+  except CatchableError:result = false
 
 proc verifyStubSockets(owner:ResolvedOwner; deadline:int64):bool =
   if not verifyResolvedOwner(owner,deadline):return false
@@ -722,7 +729,10 @@ proc awaitResolvedChange(owner:ResolvedOwner; cancel:cint; deadline:int64):bool 
   ## Wait for the scoped D-Bus event, the actual daemon PIDFD, or
   ## cancellation. Honor sd-bus's own absolute monotonic timeout.
   ## Unrelated/busy traffic cannot extend the transaction deadline.
-  for attempt in 0..<1024:
+  result = false
+  var remaining = 1024
+  while remaining > 0:
+    dec remaining
     if remainingMillis(deadline)<=0 or owner.pidfd<3:return false
     var boundary=[TPollfd(fd:owner.pidfd,events:cshort(POLLIN)),TPollfd(fd:cancel,events:cshort(POLLIN))]
     if poll(addr boundary[0],Tnfds(2),0)!=0:return false
@@ -736,13 +746,14 @@ proc awaitResolvedChange(owner:ResolvedOwner; cancel:cint; deadline:int64):bool 
       return false
     if fds[0].revents!=0 or fds[1].revents!=0 or
         (fds[2].revents and cshort(POLLERR or POLLHUP or POLLNVAL))!=0:return false
-  false
+  result = false
 
 
 proc activateResolvedProjection*(owner:ResolvedOwner; candidate:CandidateGeneration;
                                  nft:DnsNftOwner; cancel:cint; deadline:int64):bool =
   ## SIGHUP support is mandatory (systemd >= 256). Readback is through
   ## the exact bus owner, never the signal ACK or the generated text.
+  result = false
   if owner==nil or not owner.staged or owner.generation!=candidate.digest:return false
   try:
     check(currentConfig(owner) and verifyResolvedOwner(owner,deadline) and
@@ -772,11 +783,11 @@ proc activateResolvedProjection*(owner:ResolvedOwner; candidate:CandidateGenerat
       verifyStubSockets(owner,deadline) and verifyDnsNftOwner(nft,owner.pin,owner.uid,dorHost,false,owner.generation,
         owner.reservation,true,deadline),"dns.resolved","host resolver changed during readiness")
     owner.qualified=true
-    true
+    result = true
   except CatchableError:
     discard closeDnsNft(nft,deadlineAfter(candidate.transport.lifecycle.rollbackMs))
     owner.qualified=false
-    false
+    result = false
 
 proc verifyResolvedProjection*(owner:ResolvedOwner; candidate:CandidateGeneration;
                                nft:DnsNftOwner; deadline:int64; opened=true):bool =
@@ -790,16 +801,17 @@ proc exclusiveHostStub*(owner:ResolvedOwner; candidate:CandidateGeneration;
   ## The existing H stub is a shared service. A managed host-local lease
   ## may use it only if the selected graph is the sole resolver path.
   ## Do not rewrite an unrelated VPN's DNS or multicast configuration.
+  result = false
   if not verifyResolvedProjection(owner,candidate,nft,deadline):return false
   try:
     for row in dnsProperty(owner,"DNSEx",deadline):
       if row.index!=0:return false
     for row in domainProperty(owner,deadline):
       if row.index!=0:return false
-    property(owner,owner.unique,resolvedPath,resolvedInterface,"LLMNR",deadline)=="no" and
+    result = property(owner,owner.unique,resolvedPath,resolvedInterface,"LLMNR",deadline)=="no" and
       property(owner,owner.unique,resolvedPath,resolvedInterface,"MulticastDNS",deadline)=="no" and
       verifyResolvedProjection(owner,candidate,nft,deadline)
-  except CatchableError:false
+  except CatchableError:result = false
 
 proc setResolvedReleaseGate*(owner:ResolvedOwner; candidate:CandidateGeneration;
                              nft:DnsNftOwner; deadline:int64; opened:bool):bool =
@@ -812,6 +824,7 @@ proc setResolvedReleaseGate*(owner:ResolvedOwner; candidate:CandidateGeneration;
 
 proc retireResolvedProjection*(owner:ResolvedOwner; nft:DnsNftOwner; deadline:int64):bool =
   ## The caller has already gated all dependent workload ingress.
+  result = false
   if owner==nil:return true
   owner.qualified=false
   owner.stubTcp=0
@@ -840,7 +853,7 @@ proc retireResolvedProjection*(owner:ResolvedOwner; nft:DnsNftOwner; deadline:in
         return true
       if not awaitResolvedChange(owner,-1.cint,deadline):return false
   except CatchableError:discard
-  false
+  result = false
 
 proc resolvedOwnerSelfTest*():bool =
   let dns=DnsCatalog(upstream:DnsEndpoint(address:"127.0.0.1",port:53054),

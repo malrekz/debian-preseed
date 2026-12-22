@@ -17,7 +17,7 @@ proc waitRaw(fd:cint; events:cshort; deadline:int64):cint
 var done=false
 var outputText:string
 var transportStatus:cint
-proc reply(transport:cint; output:BorrowedText; length:csize_t; data:pointer) {.cdecl.} =
+proc reply(transport:cint; output:BorrowedText; length:csize_t; data:pointer) {.cdecl, raises: [].} =
   transportStatus=transport
   if not output.absent and length>0 and length<=csize_t(UiResponseLimit):
     outputText=output.copyBytes(int(length))

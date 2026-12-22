@@ -1,6 +1,6 @@
 # Native unprivileged scanning navigation. The existing action owns all
 # execution, capability and target-scope validation; no scanner is launched here.
-import std/[algorithm,json,os,posix,strutils]
+import std/[algorithm,json,os,posix,strutils,tables]
 from std/unicode import validateUtf8,runes
 import desktop_picker_runtime
 import network_scan_contract
@@ -125,7 +125,8 @@ proc captureRows(home:string):seq[string] =
   let deadline=dpNow()+3000000000'i64
   var scanned=0
   var found:seq[(uint64,string)]
-  for _,path in walkDir(root):
+  for entry in walkDir(root):
+    let path = entry.path
     if scanned>=8000 or dpNow()>=deadline or dpCancel()!=0:break
     inc scanned
     if splitFile(path).ext notin [".pcap",".pcapng"] or not safe(path):continue
@@ -175,7 +176,7 @@ proc dispatch(name,kind:string) =
 
 proc selfTest(catalog:JsonNode):int =
   if catalog.kind!=JObject or catalog.len!=5:return 1
-  for _,entries in catalog:
+  for entries in catalog.fields.values:
     if entries.kind!=JObject or entries.len==0:return 1
     for label,route in entries:
       if not safe(label) or route.kind!=JArray or route.len!=2:return 1
@@ -197,14 +198,14 @@ proc main():int =
   if closeRange(3,high(cuint),0)!=0 or dpInit()!=0:return 125
   putEnv("LABWC_MENU_ACTION_WAIT","1")
   var categories:seq[string]
-  for name,_ in catalog:categories.add("⮞ " & name)
+  for name in catalog.keys:categories.add("⮞ " & name)
   while true:
     let choice=select("Network Scanning",categories)
     if choice.len==0:return 0
     let category=choice["⮞ ".len..^1]
     let entries=catalog[category]
     var labels:seq[string]
-    for label,_ in entries:labels.add(label)
+    for label in entries.keys:labels.add(label)
     labels.add(back)
     while true:
       let selected=select(category,labels)

@@ -22,7 +22,7 @@ proc selectedNative*(file: NativeFile; change: SelectionChange): bool =
     (scopePointer in change.affected and pointerManaged(file.base))
 
 proc selectedPaths*(defaults: InstalledDefaults; change: SelectionChange): seq[string] =
-  for path, _ in defaults.files.pairs:
+  for path in defaults.files.keys:
     if selectedNative(identifyNative(path), change): result.add(path)
   result.sort(proc(a, b: string): int = cmp(a, b))
 

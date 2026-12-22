@@ -1,5 +1,6 @@
 # Isolated test executable only. Never staged or installed by the installer.
 # Included by a private copy of the actual controller source in its build tree.
+import std/[strutils, tables, json]
 
 # JSON projections belong only to the fixture; production uses typed telemetry.
 proc number(value: int64): JsonNode = newJInt(BiggestInt(value))

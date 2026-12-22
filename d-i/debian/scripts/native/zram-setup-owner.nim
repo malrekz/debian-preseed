@@ -235,7 +235,8 @@ proc setupWait(ctx:SetupContext,path:string,seconds=10) =
   let endAt=min(ctx.deadline-2000,setupNow()+int64(seconds)*1000)
   while setupNow()<endAt and setupStopping()==0:
     if setupBlock(path):return
-    sleep(100)
+    let delay=min(100'i64,ctx.deadline-setupNow()-2000)
+    if delay>0:sleep(int(delay))
   require(setupBlock(path),"block device did not appear: " & path)
 
 proc setupWrite(ctx:SetupContext,leaf,value:string):bool =
@@ -517,7 +518,9 @@ proc setupReset(ctx:SetupContext,zram:BlockDevice) =
       let r=setupRun(ctx,@["__INSTALLER_PATH_DIR_USR__/sbin/zramctl","--reset",zram.path],5)
       if attr(cfg["ZRAM_SYSFS"]/"initstate")=="0" and attr(cfg["ZRAM_SYSFS"]/"disksize")=="0" and detached(cfg):break
       if r.status==0:raise newException(SetupUncertain,"reset outcome unconfirmed")
-      if attempt<8:sleep(200)
+      if attempt<8:
+        let delay=min(200'i64,ctx.deadline-setupNow()-2000)
+        if delay>0:sleep(int(delay))
   requireReset(cfg,zram)
   # A verified reset ends the device generation, not the boot. Retire
   # transient observations only after detachment, under the lifecycle lock.

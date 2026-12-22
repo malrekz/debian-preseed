@@ -59,22 +59,33 @@ static void reject(lua_State *state) {
     (void)luaL_error(state, "managed policy rejected");
 }
 
+/* Retain the actual requested allocation capacity even if Lua shrinks it.
+ * Lua's allocator contract forbids shrink failures; retaining capacity also
+ * prevents shrink/regrow cycles from bypassing the memory ceiling. The
+ * header preserves malloc alignment and counts against the ceiling. */
+union mn_alloc_block { size_t capacity; max_align_t alignment; };
 static void *bounded_allocator(void *opaque, void *old, size_t old_size, size_t new_size) {
     evaluation *budget = opaque;
-    if (!old) old_size = 0;
-    if (old_size > budget->used || new_size > budget->limit - (budget->used - old_size)) return NULL;
-    budget->used -= old_size;
+    union mn_alloc_block *block = old ? (union mn_alloc_block *)old - 1 : NULL;
+    size_t capacity = block ? block->capacity : 0;
+    (void)old_size; /* actual retained capacity, not Lua's logical size, is charged */
     if (!new_size) {
-        free(old);
+        if (block) {
+            budget->used -= sizeof *block + capacity;
+            free(block);
+        }
         return NULL;
     }
-    void *next = realloc(old, new_size);
-    if (!next) {
-        budget->used += old_size;
+    if (block && new_size <= capacity) return old;
+    size_t overhead = block ? 0 : sizeof *block;
+    if (overhead > budget->limit - budget->used ||
+        new_size - capacity > budget->limit - budget->used - overhead)
         return NULL;
-    }
-    budget->used += new_size;
-    return next;
+    union mn_alloc_block *next = realloc(block, sizeof *next + new_size);
+    if (!next) return NULL;
+    next->capacity = new_size;
+    budget->used += overhead + new_size - capacity;
+    return next + 1;
 }
 
 static int finite_integer(lua_State *state, int index, long long *out) {
@@ -449,7 +460,10 @@ static int evaluate_json_internal(const char *source, size_t size,
                    .source=source,.size=size,.schema=2,.output=out,.capacity=cap};
     lua_State *state=lua_newstate(bounded_allocator,&e);
     if (!state) return -1;
-    (void)luaJIT_setmode(state,0,LUAJIT_MODE_ENGINE|LUAJIT_MODE_OFF);
+    if (!luaJIT_setmode(state,0,LUAJIT_MODE_ENGINE|LUAJIT_MODE_OFF)) {
+        lua_close(state);
+        return -1;
+    }
     int status=lua_cpcall(state,evaluate_protected,&e);
     lua_close(state);
     return status==0 ? (int)e.written : -2;

@@ -362,13 +362,14 @@ proc beginRowWrite*(view:var Presentation; id:OperationId; token:RowToken;
   view.writeStatus=busy
 
 proc writeTransportLost*(view: var Presentation; id: OperationId): bool =
+  result = false
   ## Timeout/disconnect is not cancellation. Keep the durable operation ID
   ## and draft for later authenticated reconciliation; never auto-replay.
   if view.outstandingWrite.isNone or not same(view.outstandingWrite.get(), id):
     return false
   view.writeUncertain = true
   view.writeStatus = recoveryRequired
-  true
+  result = true
 
 proc applyMutation*(view: var Presentation; reply: MutationReply): bool =
   if view.outstandingWrite.isNone or not same(view.outstandingWrite.get(), reply.requestId):

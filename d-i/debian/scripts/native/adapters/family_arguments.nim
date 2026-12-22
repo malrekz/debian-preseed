@@ -18,8 +18,8 @@ proc familyArguments*(plan: LaunchPlan): seq[string] =
   let app = applicationId(plan)
   let gfx = selectedGraphicsPolicy(plan)
   case selectedFamily(plan)
-  of familyChromium: chromiumArguments(app, mode, gfx)
-  of familyElectron: electronArguments(app, mode, gfx)
+  of familyChromium: result = chromiumArguments(app, mode, gfx)
+  of familyElectron: result = electronArguments(app, mode, gfx)
   of familyMultimedia:
     result = literalArguments(app, argumentMode(mode))
     if app == "mpv":
@@ -32,7 +32,7 @@ proc familyArguments*(plan: LaunchPlan): seq[string] =
       if gfx.acceleration and not gfx.videoDecode:
         result.add("--hwdec=no")
   of familyGtk, familyQt, familyMozilla, familySdl, familyGeneric:
-    literalArguments(app, argumentMode(mode))
+    result = literalArguments(app, argumentMode(mode))
   of familyWpe:
     raise newException(ValueError, "WPE web apps use sealed runtime admission")
 

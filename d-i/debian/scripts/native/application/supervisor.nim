@@ -2,18 +2,18 @@
 ## arguments and environment, never mount data or D-Bus permissions. This owner alone
 ## starts Bubblewrap, pins the private PID/network namespace, authorizes
 ## payload execution, owns the network lease and required filtered proxies.
-import std/[json, posix, sets, strutils, tables]
+import std/[json, posix, strutils, tables]
 import native_child_process, native_deadlines, native_sandbox_process
-import native_serialization, native_sandbox_command, native_trusted_paths, native_veth_policy
+import native_serialization, native_sandbox_command, native_trusted_paths
 import native_dbus_lifecycle
 import native_session_account, native_app_capabilities, native_app_plan, native_app_preferences
-import native_descriptors, managed_network_workload_ipc
+import managed_network_workload_ipc
 when defined(configuredSupervisor):
   import std/os
   import native_configured_scope
 else:
-  import std/[algorithm, os]
-  import native_dbus_proxy, native_resolver, native_persistent_resources
+  import std/[algorithm, os, sets]
+  import native_dbus_proxy, native_descriptors, native_resolver, native_persistent_resources
   import native_gpu_selection, native_sandbox_admission, native_diagnostic_records
   import native_private_display, native_document_portal
   when defined(webappEnabled):
@@ -24,14 +24,12 @@ const
   bwrap = "__INSTALLER_PATH_DIR_USR__/bin/bwrap"
   aaExec = "__INSTALLER_PATH_DIR_USR__/bin/aa-exec"
   gate = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-payload-gate"
-  worker = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-veth-acquire"
-  proxyLauncher = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-dbus-proxy-start"
   procRoot = "__INSTALLER_PATH_DIR_PROC__"
   ownerAnchor = "__INSTALLER_PATH_DIR_USR__"
-  managedPath = "__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__:__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin"
 
 when not defined(configuredSupervisor):
   const
+    proxyLauncher = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-dbus-proxy-start"
     proxyBinary = "__INSTALLER_PATH_DIR_USR__/bin/xdg-dbus-proxy"
     runtimeRoot = "__INSTALLER_PATH_DIR_RUN_USER__"
     systemBus = "__INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket"
@@ -276,15 +274,15 @@ static int named_proxy_directory_close(const char *path,unsigned uid,uint64_t de
   proc namedProxyAllowed(profile: AppProfile; backend, mode: string): set[DbusPermission] =
     case backend
     of "ram":
-      if mode == "pure-privacy": {}
-      else: {dbusPortals, dbusNotifications, dbusUPower}
+      if mode == "pure-privacy": result = {}
+      else: result = {dbusPortals, dbusNotifications, dbusUPower}
     of "privacy":
-      {dbusPortals, dbusNotifications}
+      result = {dbusPortals, dbusNotifications}
     of "persistent":
       result = {dbusPortals, dbusNotifications, dbusSecrets, dbusStatusNotifier, dbusUPower}
       if hasReviewedMpris(profile.id): result.incl(dbusMediaPlayer)
       if profile.id == "code": result.incl(dbusLoginInhibitor)
-    else: {}
+    else: result = {}
 
   proc prepareNamedProxies(plan:var SupervisorPlan; profile:AppProfile;
                            account:DesktopAccount; directory:var ProxyDirectory; systemUid:uint32;
@@ -375,9 +373,6 @@ static int named_proxy_directory_close(const char *path,unsigned uid,uint64_t de
       if name notin found or plan.environment[index+1] != "unix:path=" & path: reject()
       buses.incl(name)
     if buses != found: reject()
-
-proc managedEnvironment(): seq[string] =
-  @["PATH=" & managedPath, "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "TZ=UTC"]
 
 proc exitWith(status: int; graceful=false) {.noreturn.} =
   var failure = newException(SupervisorExit, "managed sandbox lifecycle ended")
@@ -715,7 +710,7 @@ when not defined(configuredSupervisor):
     let fields=environmentFields(owner.plan.environment)
     let display=fields["WAYLAND_DISPLAY"]
     let mounts=owner.plan.mounts
-    let packet= @["temporary-v1",owner.plan.app,owner.plan.mode,display,account.name,
+    let packet = @["temporary-v1",owner.plan.app,owner.plan.mode,display,account.name,
       $mounts.len,$fields.len] & mounts & owner.plan.environment & owner.plan.payload
     buses=startTemporaryBuses(account.uid,owner.signalFd,preferences,owner.plan.app,
       launcherConfinementLabel()=="labwc-app (enforce)\n")
@@ -734,7 +729,7 @@ when not defined(configuredSupervisor):
     # resolver at the target of the installed /etc/resolv.conf symlink.
     options.add(["--dir","__INSTALLER_PATH_DIR_RUN__/systemd","--dir",resolveRoot,
       "--ro-bind-data",$resolverFd,stubFile,"--info-fd",$info,"--block-fd",$blockRead])
-    let payload= @["--",gate,"--named-graceful",$authorization,owner.plan.app,owner.plan.mode,
+    let payload = @["--",gate,"--named-graceful",$authorization,owner.plan.app,owner.plan.mode,
       "temporary",owner.plan.networkId,networkFlag(owner.plan)] & owner.plan.payload
     assertSessionOpen(account)
     result=sealBubblewrapInvocation(owner.plan.prefix,options & payload)
@@ -779,7 +774,8 @@ when not defined(configuredSupervisor):
 
   proc deviceChildren(path: string; systemUid: uint32; budget: var int): seq[string] =
     if not deviceDirectory(path,systemUid):return
-    for _,leaf in walkDir(path,relative=true,checkDir=true):
+    for entry in walkDir(path,relative=true,checkDir=true):
+      let leaf = entry.path
       if result.len>=4096 or budget<=0:reject()
       dec budget
       result.add(leaf)
@@ -800,6 +796,7 @@ when not defined(configuredSupervisor):
   {.emit: """
 #include <fcntl.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/sysmacros.h>
 static int native_read_sysfs_small(const char *path, char *out, size_t cap) {
     int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
@@ -1234,7 +1231,7 @@ proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
       plan.hostNetwork,retainNetwork=plan.brokerOwned)
     closeOwned(info[0])
     stage="broker-attachment"
-    var cancel= @[owner.sandbox.monitor,owner.signalFd]
+    var cancel = @[owner.sandbox.monitor,owner.signalFd]
     for proxy in owner.proxies:
       cancel.add(proxy.child.monitor)
       if proxy.ready:cancel.add(proxy.lifecycle)
@@ -1344,8 +1341,8 @@ else:
     ## domain and session. Transfer exactly one immutable plan and retain
     ## only the authenticated broker channel as the service lifetime.
     var planFd=sealedPlan
-    var signalFd= -1.cint
-    var channel= -1.cint
+    var signalFd = -1.cint
+    var channel = -1.cint
     var rights:WorkloadRights
     try:
       signalFd=cancellationFd()
@@ -1371,7 +1368,7 @@ else:
         if not marked(bits,0):reject()
         var reply:WorkloadFrame
         let state=readWorkload(channel,reply,rights)
-        if state== -2:continue
+        if state == -2:continue
         if state!=1 or rights.count!=0 or reply.operation!=woExit:reject()
         return reply.status
     finally:
@@ -1450,6 +1447,7 @@ proc supervisorSelfTest*(): bool =
   plan.brokerOwned=true
   plan.online=true
   let offline=profileFor(scopeManaged,"keepassxc")
+  if chromium.id != "chromium" or offline.id != "keepassxc": return false
   when not defined(configuredSupervisor):
     # Retired ordinary transport flags and app-local proxy prefixes cannot
     # select a different network path at either argument materializer.
@@ -1496,13 +1494,13 @@ proc supervisorSelfTest*(): bool =
       try:discard projectBrowserPolicy("mullvad-browser",bad)
       except CatchableError:rejected=true
       if not rejected:return false
-    if vivaldiVersions("FFMPEG_VERSIONS=\"8.3-153-S 8.2-152-Z\"\n")!= @["8.3-153-S","8.2-152-Z"]:return false
+    if vivaldiVersions("FFMPEG_VERSIONS=\"8.3-153-S 8.2-152-Z\"\n") != @["8.3-153-S","8.2-152-Z"]:return false
     for invalid in ["FFMPEG_VERSIONS=\"../escape\"\n", "FFMPEG_VERSIONS=\"one\"\nFFMPEG_VERSIONS=\"two\"\n", "FFMPEG_VERSIONS=\"$(touch marker)\"\n"]:
       if vivaldiVersions(invalid).len!=0:return false
     var portalBytes=newJArray()
     for c in "/run/user/1000/doc":portalBytes.add(%(ord(c)))
     portalBytes.add(%0)
-    let portal= %*{"type":"ay","data":[]}
+    let portal = %*{"type":"ay","data":[]}
     portal["data"].add(portalBytes)
     if not validDocumentResponse($portal,"/run/user/1000/doc") or
         validDocumentResponse($portal,"/run/user/1001/doc"):return false

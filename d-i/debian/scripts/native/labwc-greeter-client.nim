@@ -237,7 +237,9 @@ proc live(children: array[3, Child]): bool =
     if child.pid > 0: return true
 
 proc drainSignals(fd: cint, stopping: var cint): bool =
-  for _ in 0..<32:
+  var sigRem = 32
+  while sigRem > 0:
+    dec sigRem
     let number = nextSignal(fd)
     if number < 0: return false
     if number == 0: return true

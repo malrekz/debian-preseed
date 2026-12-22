@@ -21,7 +21,6 @@ const
     "--enable-gpu-rasterization","--disable-setuid-sandbox"]
   disabledFeatures = ["WaylandWindowDecorations","Vulkan","DefaultANGLEVulkan",
     "VulkanFromANGLE","ForceEnableWebGpuInterop"]
-  vulkanDisabledFeatures = ["Vulkan","DefaultANGLEVulkan","VulkanFromANGLE"]
   baseDisabledFeatures = ["WaylandWindowDecorations","ForceEnableWebGpuInterop"]
   qtFlags = "--use-gl=angle --use-angle=gl --ozone-platform=wayland --disable-vulkan " &
     "--disable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE,ForceEnableWebGpuInterop"

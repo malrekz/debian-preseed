@@ -24,6 +24,7 @@ type
     argv: seq[string]
 
 {.emit: """
+#include <string.h>
 #include <sys/random.h>
 /* Admit one owner of the existing runtime lock before any resolver work.
  * The prepared-state compatibility path uses the identical lock inode. */

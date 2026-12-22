@@ -1,7 +1,7 @@
 ## GTK-independent manager model. All registry, NSS, Lua, icon, journal, and
 ## supervised launch/control operations run on ONE bounded worker thread, never
 ## in the GTK main context. Generation tokens prevent stale replies from winning.
-import std/[json, os, posix, strutils, tables]
+import std/[json, strutils, tables]
 import ../session/account
 import identity, preferences, registry, literal, control_ipc, icon_store
 

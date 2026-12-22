@@ -25,10 +25,10 @@ Pin-Priority: 1001
 # independently versioned proprietary driver and its EGL bridges above.
 # Never add a Pika Mesa exception here: it reintroduces the GTK EGL failure.
 
-# The Mesa build depends on newer glibc, DRM, Wayland and LLVM packages than
+# The Mesa build depends on newer glibc, DRM and Wayland packages than
 # an older target may provide. Keep those dependency families on authenticated
-# Debian Forky metadata, matching the desktop Mesa package family.
-Package: src:glibc:any src:libdrm:any src:wayland:any libllvm21
+# Debian Forky metadata. LLVM 21 ownership belongs strictly to 20-vendors.pref.
+Package: src:glibc:any src:libdrm:any src:wayland:any
 Pin: release o=Debian,n=forky
 Pin-Priority: 990
 

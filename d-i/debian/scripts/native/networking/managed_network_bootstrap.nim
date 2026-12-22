@@ -842,13 +842,14 @@ proc nativeInfrastructureClaims*(state:NativeBootstrap; candidate:CandidateGener
 
 proc verifyNativeBootstrap*(state:NativeBootstrap; candidate:CandidateGeneration;
                             deadline:int64; hostOpened:bool):bool =
+  result = false
   if state==nil or state.generation!=candidate.digest:return false
   try:
     let actual=nativeInfrastructureClaims(state,candidate,deadline,hostOpened)
     if state.released and not verifyReleasedInfrastructure(state.store,state.transaction,
         state.generation,state.ledger,actual):return false
-    remainingMillis(deadline)>0
-  except CatchableError:false
+    result = remainingMillis(deadline)>0
+  except CatchableError:result = false
 
 proc commitNativeActivation*(state:NativeBootstrap; candidate:CandidateGeneration;
                              revision:CandidateRevision; deadline:int64;
@@ -856,6 +857,7 @@ proc commitNativeActivation*(state:NativeBootstrap; candidate:CandidateGeneratio
   ## The enclosing coordinator has quiesced admission, verified retained
   ## workloads and acknowledged every old-owner transition. Release
   ## only freshly prepared owners; retained physical grants stay intact.
+  result = false
   if state==nil or not state.prepared or state.released or state.quarantined:return false
   try:
     let actual=nativeInfrastructureClaims(state,candidate,deadline,not newDns)
@@ -881,11 +883,11 @@ proc commitNativeActivation*(state:NativeBootstrap; candidate:CandidateGeneratio
     finishActivation(state.store,state.transaction,revision,state.ledger)
     state.generation=candidate.digest
     state.released=true
-    true
+    result = true
   except CatchableError:
     state.failure="native infrastructure commit failed"
     markRecovery(state,deadline)
-    false
+    result = false
 
 proc commitNativeBootstrap*(state:NativeBootstrap; candidate:CandidateGeneration;
                             revision:CandidateRevision; deadline:int64):bool =
@@ -894,6 +896,7 @@ proc commitNativeBootstrap*(state:NativeBootstrap; candidate:CandidateGeneration
 proc retirementLedgerMatches(state:NativeBootstrap):bool =
   # A bootstrap must never retire infrastructure still referenced by a
   # live, preparing, retiring or quarantined workload reservation.
+  result = false
   var expected:seq[ReservationId]
   for pair in [(state.poolId,ikBpfPool),(state.dnsId,ikDnsGraph)]:
     let (id,kind)=pair
@@ -905,7 +908,7 @@ proc retirementLedgerMatches(state:NativeBootstrap):bool =
         matched=true
     if not matched:return false
     expected.add(id)
-  ledgerInventoryMatches(state.ledger,expected)
+  result = ledgerInventoryMatches(state.ledger,expected)
 
 proc retirementJournalMatches(state:NativeBootstrap; journal:ActivationJournal):bool =
   # The journal can retain a workload even after its in-memory charge
@@ -1004,6 +1007,7 @@ proc retireNativeReplacement*(state:NativeBootstrap; active:CandidateGeneration;
                               wait:BootstrapWait; deadline:int64; replacePool:bool):bool =
   ## No affected workload may retain the old H/DNS boundary. A pool
   ## replacement requires retirement of every attached owner first.
+  result = false
   if state==nil or not state.prepared or state.quarantined or wait==nil:return false
   try:
     check(retireAdminHttpProxy(state,wait,deadline),"activation.replace","admin HTTP proxy retirement uncertain")
@@ -1052,11 +1056,11 @@ proc retireNativeReplacement*(state:NativeBootstrap; active:CandidateGeneration;
       state.pool=nil
       state.poolClaims.setLen(0)
     state.prepared=false
-    remainingMillis(deadline)>0
+    result = remainingMillis(deadline)>0
   except CatchableError:
     state.failure="native replacement retirement uncertain"
     markRecovery(state,deadline)
-    false
+    result = false
 
 proc retireInterruptedNativeActivation(state:NativeBootstrap; journal:ActivationJournal;
                                        wait:BootstrapWait; deadline:int64) =
@@ -1153,12 +1157,14 @@ proc stageAdminHttpProxy*(state:NativeBootstrap; candidate:CandidateGeneration;
   state.adminProxyClaims.add(ResourceClaim(kind:ckCgroup,role:"admin-proxy",tag:tag,
     scope:inputs.parent.inode,device:state.adminProxyLeaf.pin.device,
     objectId:state.adminProxyLeaf.pin.inode))
-  state.adminProxyCreds=generateCredentials(candidate.digest,state.transaction,state.adminProxyId)
-  check(state.adminProxyCreds!=nil,"activation.admin_proxy","admin HTTP credentials unavailable")
+  let credResult=generateCredentials(state.adminProxyCreds,candidate.digest,
+    state.transaction,state.adminProxyId,deadline)
+  check(credResult==crReady and state.adminProxyCreds!=nil,
+    "activation.admin_proxy","admin HTTP credentials unavailable")
   var configFd = -1.cint
   try:
     configFd=stageAdminHttpConfig(state.adminProxyCreds,candidate.proxy,admin.service,
-      candidate.transport.limits.maxConfigBytes)
+      candidate.transport.bounds.maxFileBytes)
     state.adminProxy=startHostAdminProxy(state.adminProxyLeaf.pin,inputs.host,configFd,inputs.sink,
       account.uid,account.gid,allocation,budget)
   finally:
@@ -1171,7 +1177,7 @@ proc stageAdminHttpProxy*(state:NativeBootstrap; candidate:CandidateGeneration;
   var listenerCookie=0'u64
   var delayMs=10'i64
   while true:
-    let rc=inspectServiceListener(state.adminProxy,"127.0.0.1",cuint(IPPROTO_TCP),
+    let rc=inspectServiceListener(state.adminProxy,"127.0.0.1",cuint(posix.IPPROTO_TCP),
       cuint(admin.service.port),account.uid,deadline,listenerCookie)
     if rc==1 and listenerCookie!=0: break
     check(rc==0 and remainingMillis(deadline)>0 and
@@ -1205,10 +1211,10 @@ proc retireAdminHttpProxy*(state:NativeBootstrap; wait:BootstrapWait; deadline:i
           retired=false
           break
   if state.adminProxyCreds!=nil:
-    retireCredentials(state.adminProxyCreds)
+    retire(state.adminProxyCreds)
     state.adminProxyCreds=nil
   if retired and state.adminProxyLeaf!=nil:
-    if not removeServiceCgroup(state.adminProxyLeaf,deadline):
+    if retireServiceCgroup(state.adminProxyLeaf)!=stRetired:
       retired=false
     else:
       state.adminProxyLeaf=nil

@@ -353,8 +353,8 @@ proc runBootstrap*(account:string; specFd:cint):int =
   except CatchableError:
     discard publish(specFd,bootstrapCredentials)
     return 78
-  let remaining=30-int(getTime().toUnix() mod 30)
-  if remaining<5:sleep((remaining+1)*1000)
+  let remaining=max(1,min(30,30-int(getTime().toUnix() mod 30)))
+  if remaining<5:sleep(min(30,remaining+1)*1000)
   var code=newString(6)
   let outcome=totpRaw(credentials.seed.cstring,csize_t(credentials.seed.len),addr code[0])
   if outcome!=0:

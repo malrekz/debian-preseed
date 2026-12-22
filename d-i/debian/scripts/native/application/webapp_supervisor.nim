@@ -13,10 +13,10 @@
 when not defined(webappEnabled):
   {.error: "webapp_supervisor requires -d:webappEnabled".}
 
-import std/[json, os, posix, strutils, tables]
-import native_child_process, native_deadlines, native_descriptors, native_process
+import std/[json, os, posix, tables]
+import native_child_process, native_deadlines, native_descriptors
 import native_sandbox_command, native_sandbox_process, native_session_account
-import native_trusted_paths, native_app_capabilities, native_app_preferences
+import native_trusted_paths, native_app_preferences
 import native_dbus_lifecycle, native_dbus_proxy, native_gpu_selection, native_document_portal
 import managed_network_workload_ipc
 import native_webapp_identity, native_webapp_preferences, native_webapp_registry
@@ -33,7 +33,6 @@ const
   proxyBin = "__INSTALLER_PATH_DIR_USR__/bin/xdg-dbus-proxy"
   managerBin = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-webapp-manager"
   procRoot = "__INSTALLER_PATH_DIR_PROC__"
-  managedPath = "__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__:__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin"
   gpuRoots = GpuRoots(dev: "__INSTALLER_PATH_DIR_DEV__", sys: "__INSTALLER_PATH_DIR_SYS__",
     procfs: "__INSTALLER_PATH_DIR_PROC__", egl: "__INSTALLER_PATH_DIR_USR_SHARE__/glvnd/egl_vendor.d",
     vulkanIcd: "__INSTALLER_PATH_DIR_USR_SHARE__/vulkan/icd.d")
@@ -209,8 +208,8 @@ static int ws_write_atomic(const char *dir, const char *leaf, uint32_t uid, cons
     int dfd = (int)syscall(SYS_openat2, AT_FDCWD, dir, &dhow, sizeof dhow);
     if (dfd < 0) return -1;
     struct stat dst;
-    int rc = -1, fd = -1;
-    char tmp[128];
+    int rc = -1, fd = -1, tmp_created = 0;
+    char tmp[128] = {0};
     if (fstat(dfd, &dst) != 0 || !S_ISDIR(dst.st_mode) || dst.st_uid != uid || (dst.st_mode & 0077) != 0)
         goto out;
     int n = snprintf(tmp, sizeof tmp, ".%s.tmp.%ld", leaf, (long)getpid());
@@ -221,6 +220,7 @@ static int ws_write_atomic(const char *dir, const char *leaf, uint32_t uid, cons
                              .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV };
     fd = (int)syscall(SYS_openat2, dfd, tmp, &fhow, sizeof fhow);
     if (fd < 0) goto out;
+    tmp_created = 1;
     size_t written = 0;
     while (written < len) {
         ssize_t w = write(fd, data + written, len - written);
@@ -232,11 +232,12 @@ static int ws_write_atomic(const char *dir, const char *leaf, uint32_t uid, cons
     if (close(fd) != 0) { fd = -1; goto out; }
     fd = -1;
     if (renameat(dfd, tmp, dfd, leaf) != 0) goto out;
+    tmp_created = 0;
     (void)fsync(dfd);
     rc = 0;
 out:
     if (fd >= 0) close(fd);
-    if (rc != 0) (void)unlinkat(dfd, tmp, 0);
+    if (rc != 0 && tmp_created) (void)unlinkat(dfd, tmp, 0);
     close(dfd);
     return rc;
 }
@@ -434,7 +435,7 @@ proc clearRememberedPermissions(stateDir: string; uid: uint32) =
 
 proc buildRuntimeRequest(plan: WebAppPlan; account: DesktopAccount; snap: RegistrySnapshot;
                          eff: EffectiveSettings; portalMask: uint32; gpuEffective: string;
-                         videoDec, videoEnc: bool; dataDir, stateDir: string): RuntimeRequest =
+                         videoDec, videoEnc: bool; stateDir: string): RuntimeRequest =
   let e = eff.effective
   var w = settingInt(e, width, 1024)
   var h = settingInt(e, height, 768)
@@ -710,7 +711,7 @@ proc superviseBrokerWebApp*(plan: WebAppPlan; channel: cint; generation: string)
 
     # Build sealed FD 3 runtime payload + FD 4 SOCK_SEQPACKET control channel
     let rtReq = buildRuntimeRequest(plan, account, snap, eff, portalMaskFromSet(portals),
-      gpuEffective, videoDec, videoEnc, dataDir, stateDir)
+      gpuEffective, videoDec, videoEnc, stateDir)
     let rtBytes = encodeRuntime(rtReq)
     runtimePlanFd = createSealedData(rtBytes, maxRuntimePacket)
     if runtimePlanFd < 3: reject("cannot seal runtime payload")

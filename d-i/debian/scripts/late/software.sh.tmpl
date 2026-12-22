@@ -1280,6 +1280,13 @@ software_refresh_managed_deb_repository() {
     return 0
   fi
   software_prepare_managed_deb_repository_apt_tmp
+  software_sourceparts_dir=$(mktemp -d "${target_root}${software_deb_repository_apt_tmp}/sourceparts.XXXXXX") ||
+    software_fatal "managed package repository temporary sourceparts creation failed"
+  chmod 0755 "$software_sourceparts_dir" || {
+    rmdir "$software_sourceparts_dir" 2>__INSTALLER_PATH_DIR_DEV__/null || true
+    software_fatal "managed package repository temporary sourceparts mode failed"
+  }
+  software_sourceparts_rel=${software_sourceparts_dir#"$target_root"}
 
   if ! chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/env -i \
     DEBIAN_FRONTEND=noninteractive \
@@ -1289,12 +1296,14 @@ software_refresh_managed_deb_repository() {
     PATH=__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__:__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:__INSTALLER_PATH_DIR_SBIN__:__INSTALLER_PATH_DIR_BIN__ \
     __INSTALLER_PATH_DIR_USR_BIN__/apt-get \
       -o Dir::Etc::sourcelist="sources.list.d/apt-repo-local.sources" \
-      -o Dir::Etc::sourceparts="-" \
+      -o Dir::Etc::sourceparts="$software_sourceparts_rel" \
       -o APT::Get::List-Cleanup=false \
       update
   then
+    rmdir "$software_sourceparts_dir" 2>__INSTALLER_PATH_DIR_DEV__/null || true
     software_fatal "managed package repository APT index refresh failed"
   fi
+  rmdir "$software_sourceparts_dir" 2>__INSTALLER_PATH_DIR_DEV__/null || true
   (umask 077; printf '%s\n' "$software_repository_generation" >"$software_repository_stamp")
 }
 

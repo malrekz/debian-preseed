@@ -123,7 +123,7 @@ proc addRow(mapping:var OrderedTable[string,string];label,id:string) =
   mapping[label]=id
 proc selectObject(mapping:OrderedTable[string,string];prompt:string):string =
   var rows:seq[string]
-  for key,_ in mapping:rows.add(key)
+  for key in mapping.keys:rows.add(key)
   choose(prompt,rows)
 
 proc containers() =

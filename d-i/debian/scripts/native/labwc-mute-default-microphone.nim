@@ -32,7 +32,8 @@ proc main():int =
     if remaining<=0:break
     found=sources(account,int(min(2000'i64,remaining)))
     if found.len>0:break
-    sleep(500)
+    let delay=min(500'i64,deadline-clockMs())
+    if delay>0:sleep(int(delay))
   var failed=found.len==0
   for source in found:
     try:audioCommand(account,@["set-mute",source.id,"1"])

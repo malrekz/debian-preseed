@@ -32,6 +32,7 @@ static int zr_owned_lock(const char *path) {
 """.}
 when not defined(zramClient):
   {.emit: """
+#include <string.h>
 static dev_t zr_sock_dev;
 static ino_t zr_sock_ino;
 static void zr_unlink_socket(const char *path) {

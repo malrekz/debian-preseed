@@ -245,7 +245,7 @@ class CurlExperimentalSolver(unittest.TestCase):
                     for package, version in allowed.items():
                         policy = self.invoke(root, '/usr/bin/apt-cache', 'policy', package)
                         self.assertEqual(policy.returncode, 0, policy.stderr)
-                        expected = '(none)' if family == 'desktop' and package == 'libgbm1' else version
+                        expected = '(none)' if package == 'libgbm1' else version
                         self.assertIn(f'Candidate: {expected}\n', policy.stdout, policy.stdout)
 
 
@@ -284,22 +284,29 @@ class CurlExperimentalSolver(unittest.TestCase):
                         f'deb [trusted=yes arch=amd64] file:{root / "pika"} pika nest\n')
                     updated = self.invoke(root, '/usr/bin/apt-get', 'update')
                     self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+                    expected_gst = '1.26-1' if suite == 'forky' else '1.28-1pika1'
                     for package, version in (
                         ('python3', '3.13-1'), ('python3-gi', '3.50-1'),
                         ('python3-pika-only-fixture', '(none)'),
-                        ('libgstreamer1.0-0', '1.28-1pika1'),
+                        ('libgstreamer1.0-0', expected_gst),
                     ):
                         policy = self.invoke(root, '/usr/bin/apt-cache', 'policy', package)
                         self.assertEqual(policy.returncode, 0, policy.stderr)
                         self.assertIn(f'Candidate: {version}\n', policy.stdout)
-                    solved = self.invoke(root, '/usr/bin/apt-get', '--simulate',
-                                         '--no-install-recommends', 'install',
-                                         'libgstreamer1.0-dev', 'python3')
-                    self.assertEqual(solved.returncode, 0, solved.stdout + solved.stderr)
-                    installed = dict(re.findall(r'^Inst (\S+) \((\S+)', solved.stdout, re.M))
-                    self.assertEqual(installed.get('python3'), '3.13-1', solved.stdout)
-                    self.assertEqual(installed.get('python3-gi'), '3.50-1', solved.stdout)
-                    self.assertEqual(installed.get('libgstreamer1.0-dev'), '1.28-1pika1', solved.stdout)
+                    if suite == 'forky':
+                        rejected_gst = self.invoke(root, '/usr/bin/apt-get', '--simulate',
+                                                   '--no-install-recommends', 'install',
+                                                   'libgstreamer1.0-dev')
+                        self.assertNotEqual(rejected_gst.returncode, 0, rejected_gst.stdout + rejected_gst.stderr)
+                    else:
+                        solved = self.invoke(root, '/usr/bin/apt-get', '--simulate',
+                                             '--no-install-recommends', 'install',
+                                             'libgstreamer1.0-dev', 'python3')
+                        self.assertEqual(solved.returncode, 0, solved.stdout + solved.stderr)
+                        installed = dict(re.findall(r'^Inst (\S+) \((\S+)', solved.stdout, re.M))
+                        self.assertEqual(installed.get('python3'), '3.13-1', solved.stdout)
+                        self.assertEqual(installed.get('python3-gi'), '3.50-1', solved.stdout)
+                        self.assertEqual(installed.get('libgstreamer1.0-dev'), '1.28-1pika1', solved.stdout)
                     rejected = self.invoke(root, '/usr/bin/apt-get', '--simulate',
                                            '--no-install-recommends', 'install', 'libgbm-dev')
                     self.assertNotEqual(rejected.returncode, 0, rejected.stdout + rejected.stderr)
@@ -354,9 +361,12 @@ class CurlExperimentalSolver(unittest.TestCase):
                         self.assertIn(f'Candidate: {fixed}\n', policy.stdout, policy.stdout)
                         self.assertRegex(policy.stdout, r'26\.2\.8-1\s+-1')
                         self.assertRegex(policy.stdout, r'26\.3\.1-101pika1\s+-1')
-                    for name in ('mesa-vulkan-drivers', 'libmesa-stable'):
+                    for name, expected_cand in (
+                        ('mesa-vulkan-drivers', fixed if suite == 'forky' else '(none)'),
+                        ('libmesa-stable', '(none)'),
+                    ):
                         policy = self.invoke(root, '/usr/bin/apt-cache', 'policy', name)
-                        self.assertIn('Candidate: (none)\n', policy.stdout)
+                        self.assertIn(f'Candidate: {expected_cand}\n', policy.stdout)
                     solved = self.invoke(root, '/usr/bin/apt-get', '--simulate',
                                          '--no-install-recommends', 'install', *closure)
                     self.assertEqual(solved.returncode, 0, solved.stdout + solved.stderr)

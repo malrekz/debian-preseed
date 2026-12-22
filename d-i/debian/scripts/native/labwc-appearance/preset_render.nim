@@ -187,7 +187,7 @@ proc makoColor(section, key: string; p: Palette): string =
 proc recolorMako(raw: string; p: Palette): string =
   let doc = parsePrefs(raw, prefMako)
   var updates = initPrefs()
-  for key, _ in values(doc).pairs:
+  for key in values(doc).keys:
     if key.key in ["background-color", "text-color", "progress-color", "border-color"]:
       updates.put(key.section, key.key, makoColor(key.section, key.key, p))
   if updates.len == 0: invalid("Mako has no managed color keys")

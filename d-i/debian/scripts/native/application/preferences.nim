@@ -374,7 +374,9 @@ proc decodeBoolMap(values: openArray[uint8]; cursor: var int; usedBytes, limit: 
   if count > limit: reject()
   result = initTable[string, bool](max(1, count))
   var previous = ""
-  for _ in 0..<count:
+  var remaining = count
+  while remaining > 0:
+    dec remaining
     if cursor + 3 > usedBytes: reject()
     let rawVal = values[cursor]
     if rawVal > 1'u8: reject()
@@ -396,7 +398,9 @@ proc decodeHomeMap(values: openArray[uint8]; cursor: var int; usedBytes: int): T
   if count > 128: reject()
   result = initTable[string, MountAccess](max(1, count))
   var previous = ""
-  for _ in 0..<count:
+  var remaining = count
+  while remaining > 0:
+    dec remaining
     if cursor + 3 > usedBytes: reject()
     let rawVal = values[cursor]
     if rawVal notin 1'u8..3'u8: reject()
@@ -656,7 +660,9 @@ proc preferencesFromSource*(defaults, application: string;
   inc cursor
   if argCount > 16: reject()
   result.transient.arguments = newSeqOfCap[string](argCount)
-  for _ in 0..<argCount:
+  var argRemaining = argCount
+  while argRemaining > 0:
+    dec argRemaining
     if cursor + 2 > usedBytes: reject()
     let argLen = readLE16(values, cursor)
     cursor += 2
@@ -681,7 +687,9 @@ proc preferencesFromSource*(defaults, application: string;
   if result.network.allowedProfilesExplicit and identity.len > 0 and identity != "webapp":
     reject()
   result.network.allowedProfiles = newSeqOfCap[string](allowedCount)
-  for _ in 0..<allowedCount:
+  var profileRemaining = allowedCount
+  while profileRemaining > 0:
+    dec profileRemaining
     if cursor >= usedBytes: reject()
     let pLen = int(values[cursor])
     inc cursor
@@ -788,7 +796,9 @@ proc desktopAliasesFromSource*(source, id: string): seq[string] =
   if values[0] notin 1'u8..16'u8: reject()
   result = newSeqOfCap[string](int(values[0]))
   var cursor = 1
-  for _ in 0..<int(values[0]):
+  var remaining = int(values[0])
+  while remaining > 0:
+    dec remaining
     var desktop: string
     while cursor < values.len and values[cursor] != 0:
       if desktop.len >= 255: reject()
@@ -1071,6 +1081,7 @@ proc storageConsistent(preferences: ApplicationPreferences; profile: AppProfile;
 
 proc dbusConsistent(preferences: ApplicationPreferences; profile: AppProfile;
                     mode: string): bool {.raises: [].} =
+  result = false
   if preferences.dbusGates[dbusPortals] == gateFalse:
     for ps in PortalService:
       if preferences.portalServices[ps] == gateTrue: return false
@@ -1095,7 +1106,7 @@ proc dbusConsistent(preferences: ApplicationPreferences; profile: AppProfile;
   if profile.normalBackend == backendDirect and mode != "temporary" and
       preferences.hasDbusOverrides():
     return false
-  true
+  result = true
 
 proc resourcePreferencesAllowed(preferences: ApplicationPreferences; profile: AppProfile;
                                 mode: string): bool {.raises: [].} =

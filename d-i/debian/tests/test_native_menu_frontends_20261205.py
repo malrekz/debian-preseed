@@ -19,8 +19,8 @@ import types
 import unittest
 from unittest import mock
 
-from fixture_render import compiled_profile_values, rendered_path_text
-from theme_fixture import render_theme_defaults
+from fixture_render import compiled_profile_values, compiled_runtime_paths, rendered_path_text
+from theme_fixture import render_theme_defaults, theme_values
 
 SEED = Path(__file__).resolve().parents[1]
 NATIVE = SEED / 'scripts/native'
@@ -144,7 +144,7 @@ class NativeMainUiFixtures(NativeFrontendFixture):
     @classmethod
     def setUpClass(cls):
         cls.compile_frontend('main-ui', 'labwc-main-ui.nim', 'labwc-main-menu.tmpl',
-                             'main_menu_contract.nim', 'emit_main_menu_contract')
+                             'main_menu_contract.nim', None)
 
     @staticmethod
     def row(identity, name, categories='Utility;', icon='folder', action='', executable='fixture'):
@@ -600,12 +600,53 @@ class NativeContractGeneration(unittest.TestCase):
 
     def test_native_generation_is_literal_and_refuses_unreviewed_rule_syntax(self):
         module = compiler()
-        menu = rendered('labwc-main-menu.tmpl')
+        self.assertFalse(hasattr(module, 'emit_main_menu_contract'))
         fuzzel = rendered('labwc-fuzzel.tmpl')
-        self.assertIn('proc fixedMenuAction', module.emit_main_menu_contract(menu))
         self.assertIn('proc iconFor', module.emit_fuzzel_contract(fuzzel))
-        with self.assertRaises(ValueError):
-            module.emit_main_menu_contract(menu.replace("BACK = 'Back'", "BACK = unknown_call()"))
         with self.assertRaises(ValueError):
             module.emit_fuzzel_contract(fuzzel.replace('exact = ICON_EXACT_1.get(label)',
                                                      'unreviewed_call(label)'))
+
+    def test_main_menu_contract_renders_all_placeholders_via_render_pl(self):
+        uid, gid = os.geteuid(), os.getegid()
+        identity = {}
+        parent = SEED.parents[2]
+        if uid == 0:
+            uid = gid = 65534
+            identity = dict(user=uid, group=gid, extra_groups=[])
+            parent = Path('/workspace')
+        themes = theme_values()
+        paths = compiled_runtime_paths()
+        with tempfile.TemporaryDirectory(prefix='menu-render-', dir=parent) as directory:
+            checkout = Path(directory)
+            root = checkout
+            directories = [checkout]
+            for part in ('.build', 'validation', 'nim-run', 'run-fixture', 'render-input'):
+                root = root / part
+                root.mkdir(mode=0o700)
+                directories.append(root)
+            contract = (NATIVE / 'main_menu_contract.nim').read_bytes()
+            payload = {
+                'render.pl': (SEED / 'scripts/common/render.pl').read_bytes(),
+                'input': contract,
+                'paths.map': ''.join(f'{k}={v}\n' for k, v in paths.items()).encode('utf-8'),
+                'logging.map': b'',
+                'themes.map': ''.join(f'{k}={v}\n' for k, v in themes.items()).encode('utf-8'),
+            }
+            for leaf, data in payload.items():
+                target = root / leaf
+                target.write_bytes(data)
+                target.chmod(0o600)
+            if identity:
+                for path in directories + [root / leaf for leaf in payload]:
+                    os.chown(path, uid, gid)
+            result = subprocess.run(
+                ['/usr/bin/perl', '-f', str(root / 'render.pl'),
+                 '--native-compile-input', str(root), 'scripts/native/main_menu_contract.nim'],
+                cwd=root, env=fixture_env(root), capture_output=True, timeout=30, **identity)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            text = result.stdout.decode('utf-8')
+            self.assertNotIn('__THEME_', text)
+            self.assertNotIn('__INSTALLER_', text)
+            self.assertIn(f'const defaultMenuIcon = "{themes["FUZZEL_MENU_DEFAULT_ICON_NAME"]}"', text)
+            self.assertIn(f'of "Back": "{themes["FUZZEL_MENU_ACTION_BACK_ICON_NAME"]}"', text)

@@ -18,12 +18,12 @@ type
   GVariantType {.importc, header:"<glib.h>", incompleteStruct.} = object
   GError {.importc, header:"<glib.h>", incompleteStruct.} = object
   GMainLoop {.importc, header:"<glib.h>", incompleteStruct.} = object
-  AsyncFn = proc(source: ptr GObject; res: ptr GAsyncResult; data: pointer) {.cdecl.}
-  SourceFn = proc(data: pointer): cint {.cdecl.}
+  AsyncFn = proc(source: ptr GObject; res: ptr GAsyncResult; data: pointer) {.cdecl, raises: [].}
+  SourceFn = proc(data: pointer): cint {.cdecl, raises: [].}
   MethodFn = proc(sender, member: BorrowedGText; parameters: ptr GVariant;
-                  invocation: ptr GDBusMethodInvocation) {.cdecl.}
-  SignalFn = proc(connection: ptr GDBusConnection; member: BorrowedGText; parameters: ptr GVariant) {.cdecl.}
-  ClosedFn = proc(connection: ptr GDBusConnection; remote: cint; error: ptr GError; data: pointer) {.cdecl.}
+                  invocation: ptr GDBusMethodInvocation) {.cdecl, raises: [].}
+  SignalFn = proc(connection: ptr GDBusConnection; member: BorrowedGText; parameters: ptr GVariant) {.cdecl, raises: [].}
+  ClosedFn = proc(connection: ptr GDBusConnection; remote: cint; error: ptr GError; data: pointer) {.cdecl, raises: [].}
 
 {.push importc, header:"<gio/gio.h>".}
 proc g_main_loop_new(context: pointer; running: cint): ptr GMainLoop
@@ -290,13 +290,14 @@ proc xml(): string =
   result.add("</interface></node>")
 
 proc validInventory(value: ptr GVariant): bool =
+  result = false
   if not sameType(value,listSignature) or g_variant_get_size(value)>maxBytes: return false
   for i in 0..<3:
     let records=g_variant_get_child_value(value,csize_t(i))
     let count=g_variant_n_children(records)
     unref(records)
     if count>maxRecords: return false
-  true
+  result = true
 
 proc uniqueRecord(value: ptr GVariant; kind: int; identifier: string): ptr GVariant =
   let records=g_variant_get_child_value(value,csize_t(kind))
@@ -408,10 +409,10 @@ proc openConnection(): ptr GDBusConnection =
   if result==nil: invalid()
   g_dbus_connection_set_exit_on_close(result,0)
 
-proc stopMonitor()
-proc relay(c: ptr GDBusConnection; member: BorrowedGText; parameters: ptr GVariant) {.cdecl.}
-proc done(source: ptr GObject; res: ptr GAsyncResult; data: pointer) {.cdecl.}
-proc workerDone(source: ptr GObject; res: ptr GAsyncResult; data: pointer) {.cdecl.}
+proc stopMonitor() {.raises: [].}
+proc relay(c: ptr GDBusConnection; member: BorrowedGText; parameters: ptr GVariant) {.cdecl, raises: [].}
+proc done(source: ptr GObject; res: ptr GAsyncResult; data: pointer) {.cdecl, raises: [].}
+proc workerDone(source: ptr GObject; res: ptr GAsyncResult; data: pointer) {.cdecl, raises: [].}
 
 proc retire(sender: string) =
   if not clients.hasKey(sender): return
@@ -437,7 +438,7 @@ proc clientFor(sender: string): ptr GDBusConnection =
     invalid()
   clients[sender]=Client(connection:result,subscription:sub)
 
-proc relay(c: ptr GDBusConnection; member: BorrowedGText; parameters: ptr GVariant) {.cdecl.} =
+proc relay(c: ptr GDBusConnection; member: BorrowedGText; parameters: ptr GVariant) {.cdecl, raises: [].} =
   try:
     if stopping or parameters==nil or g_variant_get_size(parameters)>maxBytes: return
     let signalName = callbackText(member)
@@ -485,7 +486,7 @@ proc relay(c: ptr GDBusConnection; member: BorrowedGText; parameters: ptr GVaria
   except CatchableError:
     logEvent("volume-monitor event=signal-delivery-failed")
 
-proc closed(c: ptr GDBusConnection; remote: cint; err: ptr GError; data: pointer) {.cdecl.} =
+proc closed(c: ptr GDBusConnection; remote: cint; err: ptr GError; data: pointer) {.cdecl, raises: [].} =
   if c==mainConnection:
     if not stopping: failed=true
     stopMonitor()
@@ -497,23 +498,23 @@ static void volume_closed(GDBusConnection *c,VolumeClosed cb) {
 }
 """.}
 
-proc complete(id: uint) =
-  let r=requests[id]
+proc complete(id: uint) {.raises: [].} =
+  var r: Request
+  if not requests.take(id, r): return
   if r.cancel!=nil: g_object_unref(r.cancel)
   if r.process!=nil: g_object_unref(r.process)
   freeError(r.original)
-  requests.del(id)
   if id==removalId: removalId=0
   if stopping and requests.len==0: g_main_loop_quit(loop)
 
-proc stopMonitor() =
+proc stopMonitor() {.raises: [].} =
   stopping=true
   # The worker may already be syncing; cancellation is only for bus calls.
   for r in requests.values:
     if r.phase!=working: g_cancellable_cancel(r.cancel)
   if requests.len==0: g_main_loop_quit(loop)
 
-proc stopSignal(data: pointer): cint {.cdecl.} =
+proc stopSignal(data: pointer): cint {.cdecl, raises: [].} =
   stopMonitor()
   # Keep both signal sources installed while the active worker drains.
   1
@@ -528,9 +529,10 @@ proc forward(id: uint; c: ptr GDBusConnection; member,signature: string; params:
   g_dbus_connection_call(c,upstream,path,iface,member.cstring,params,kind,0,cint(timeout),
     requests[id].cancel,done,cast[pointer](id))
 
-proc workerDone(source: ptr GObject; res: ptr GAsyncResult; data: pointer) {.cdecl.} =
+proc workerDone(source: ptr GObject; res: ptr GAsyncResult; data: pointer) {.cdecl, raises: [].} =
   let id=cast[uint](data)
-  let r=requests[id]
+  let r=requests.getOrDefault(id)
+  if r==nil: return
   var error: ptr GError
   defer: complete(id)
   defer: freeError(error)
@@ -542,9 +544,10 @@ proc workerDone(source: ptr GObject; res: ptr GAsyncResult; data: pointer) {.cde
   else: failure(r.inv,0,"External-drive sync/removal failed. Close files and retry; the drive was not force-unmounted.")
   logEvent("volume-monitor event=removal-finished success=" & $success)
 
-proc done(source: ptr GObject; res: ptr GAsyncResult; data: pointer) {.cdecl.} =
+proc done(source: ptr GObject; res: ptr GAsyncResult; data: pointer) {.cdecl, raises: [].} =
   let id=cast[uint](data)
-  let r=requests[id]
+  let r=requests.getOrDefault(id)
+  if r==nil: return
   var error: ptr GError
   let value=g_dbus_connection_call_finish(cast[ptr GDBusConnection](source),res,addr error)
   defer:
@@ -608,7 +611,7 @@ proc done(source: ptr GObject; res: ptr GAsyncResult; data: pointer) {.cdecl.} =
     failure(r.inv,6,"invalid or stale external-drive inventory")
   complete(id)
 
-proc methodCall(sender,member: BorrowedGText; params: ptr GVariant; inv: ptr GDBusMethodInvocation) {.cdecl.} =
+proc methodCall(sender,member: BorrowedGText; params: ptr GVariant; inv: ptr GDBusMethodInvocation) {.cdecl, raises: [].} =
   var id:uint
   try:
     if stopping: failure(inv,2,"the device monitor is stopping");return

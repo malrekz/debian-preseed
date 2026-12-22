@@ -227,7 +227,8 @@ proc job*(manager:Manager; action:JobAction; unit:PolicyUnit) =
             (action==stopUnit and actual in inactive): return
         fail("systemd job did not reach required state")
       if nowMs()>=expires: fail("systemd job timeout")
-      sleep(50)
+      let delay=min(50'i64,max(0'i64,expires-nowMs()))
+      if delay>0:sleep(int(delay))
   except CatchableError:
     let previous=manager.deadline
     manager.deadline=max(previous,nowMs()+1000)

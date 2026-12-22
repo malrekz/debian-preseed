@@ -13,11 +13,11 @@ Preseed, shared installer code and managed target configuration for Labwc deskto
 | `d-i/debian/hooks/installer/`, `scripts/` | Installer phases and shared/native implementation |
 | `d-i/debian/hooks/target/` | Authored target policy and assets |
 | `d-i/debian/tests/`, `tools/` | User-operated validation, fixtures and generation |
-| `.agents/`, `AGENTS.md` | Development only; never installed |
+| `AGENTS.md` | Development guidance; never installed |
 
 ## Development
 
-Follow [AGENTS.md](AGENTS.md). See [Agent-neutral development](docs/agent-development.md) for initialization, scratch, portable skills and optional collaboration. Use the affected skill and [scoped commands](.agents/skills/preseed-tools/references/development-commands.md); do not load this README or the reference collection as startup context. Publish source incrementally to `work`. Only the operator merges, generates and accepts releases.
+Follow [AGENTS.md](AGENTS.md). See [Agent-neutral development](docs/agent-development.md) for initialization, scratch, portable skills and optional collaboration. Use the affected skill and its scoped commands; do not load this README or the reference collection as startup context. Publish source incrementally to `work`. Only the operator merges, generates and accepts releases.
 
 ## Operational reference
 

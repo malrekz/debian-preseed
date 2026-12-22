@@ -37,7 +37,8 @@ proc waitState(account:DesktopAccount; unit:string; active:bool) =
     let state=activeState(account,unit,int(min(3000'i64,remaining)))
     if (active and state=="active") or (not active and state in ["inactive","failed"]):return
     if active and state=="failed":break
-    sleep(100)
+    let delay=min(100'i64,deadline-clockMs())
+    if delay>0:sleep(int(delay))
   fail("unit did not reach requested state: " & unit)
 
 proc resetFailed(account:DesktopAccount; unit:string) =

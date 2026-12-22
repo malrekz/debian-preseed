@@ -8,7 +8,7 @@ when not defined(webappEnabled):
 
 import std/[json, os, posix, strutils, tables]
 import native_descriptors, native_process, native_sandbox_process, native_session_account, native_trusted_paths
-import native_app_capabilities, native_app_preferences
+import native_app_preferences
 import native_webapp_identity, native_webapp_preferences, native_webapp_registry
 import native_webapp_control_ipc
 

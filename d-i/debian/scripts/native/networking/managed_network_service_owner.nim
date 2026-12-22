@@ -63,7 +63,7 @@ type
     fd*:cint
     events*:cshort
   ProbeWorkerResult* = enum pwPending,pwPassed,pwFailed,pwUncertain
-  ProbeOperation* = proc(context:pointer):cint {.cdecl.}
+  ProbeOperation* = proc(context:pointer):cint {.cdecl, raises: [].}
   PrivateControlReceipt* {.bycopy.} = object
     clientCookie*,acceptedCookie*,listenerCookie*:uint64
     clientPort*,servicePort*:uint16
@@ -3192,7 +3192,7 @@ proc startProbeWorkerInternal(cgroup,network:ServicePin; sink:cint; uid,gid,payl
   check(uid!=0 and gid!=0 and (if hostDns:payloadUid==0 else:payloadUid!=0 and uid!=payloadUid) and
     taskLimit(allocation)==1 and allocation.sessions==0 and allocation.workers==0 and allocation.cpus.len==0 and
     operation!=nil and context!=nil and
-    (if hostDns:notify== -1 and ack== -1 else:notify>=3 and ack>=3 and notify!=ack and allocation.ownerFds>=9),
+    (if hostDns:notify == -1 and ack == -1 else:notify>=3 and ack>=3 and notify!=ack and allocation.ownerFds>=9),
     "service.probe","invalid isolated probe owner")
   checkReservation(default(ResourceBudget),serviceCharge(allocation),budget,"service.probe")
   result=ServiceProcess(pidfd: -1,events: -1,execStatus: -1,cgroup: -1,
@@ -3270,7 +3270,7 @@ proc observeTunnelQueue*(child:ServiceProcess; network:ServicePin; name:string;
       remainingMillis(deadline)<=0:return -1
   let observed=tunQueueRaw(child.cgroup,child.cgroupDevice,child.cgroupId,child.pidfd,child.pid,
     network.fd,network.device,network.inode,cuint(child.allocation.nofile),name.cstring,
-    cint(ord(multiQueue)),addr child.tunnelDescriptor,deadline)
+    (if multiQueue: 1.cint else: 0.cint),addr child.tunnelDescriptor,deadline)
   if not live(child):return -1
   observed
 
@@ -3296,22 +3296,24 @@ proc inspectTransparentSocketOwner*(protocol,port:cuint; uid:uint32; cgroup:uint
 
 proc inspectServiceListener*(child:ServiceProcess; address:string; protocol,port:cuint;
                              uid:uint32; deadline:int64; identity:var uint64):cint =
+  result = -1
   if not live(child) or cgroupRaw(child.cgroup,child.cgroupDevice,child.cgroupId)!=1:
     return -1
   let observed=inspectLoopbackServiceSocket(address,protocol,port,uid,child.cgroupId,
     true,deadline,identity)
   if not live(child):return -1
-  observed
+  result = observed
 
 proc inspectServiceNativeListener*(child:ServiceProcess; network:ServicePin; address:string;
                                    protocol,port:cuint; uid:uint32; deadline:int64;
                                    identity:var uint64):cint =
+  result = -1
   if not live(child) or cgroupRaw(child.cgroup,child.cgroupDevice,child.cgroupId)!=1:return -1
   let observed=inspectNativeListenerSocket(network,
     ServicePin(fd:child.cgroup,device:child.cgroupDevice,inode:child.cgroupId),
     address,protocol,port,uid,0'u32,deadline,identity)
   if not live(child):return -1
-  observed
+  result = observed
 
 proc observeExec*(child:ServiceProcess):ServiceExecState =
   if child==nil or child.probeWorker or not child.live:return seFailed

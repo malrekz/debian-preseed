@@ -1,6 +1,6 @@
 ## Direct filtered proxy ownership, readiness and shared cleanup deadlines.
 ## The packaged xdg-dbus-proxy process remains the only persistent proxy.
-import std/[posix]
+import std/[posix, strutils]
 import native_dbus_proxy, native_sandbox_process, native_deadlines, native_trusted_paths
 import native_app_preferences
 export native_dbus_proxy

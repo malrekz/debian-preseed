@@ -8,6 +8,9 @@ import native_deadlines
 import managed_network_transport, managed_network_firewall, managed_network_dns
 import managed_network_generation, managed_network_service_owner, managed_network_veth_tuning
 
+func cbool(v: bool): cint {.inline.} =
+  if v: 1.cint else: 0.cint
+
 const
   dnsOwners* = 7
   hostForwardChainCount* = 4
@@ -592,14 +595,14 @@ proc readNft(owner:DnsNftOwner; command:string; json:bool; deadline:int64;
     '\0' notin command,"dns.nft","invalid native command")
   result=newString(if json:1048576 else:16384)
   var expected=owner.handle
-  let n=ownedNft(owner,(if json:2.cint else:1.cint),cint(ord(cleanup)),command.cstring,
+  let n=ownedNft(owner,(if json:2.cint else:1.cint),cbool(cleanup),command.cstring,
     cast[cstring](addr result[0]),csize_t(result.len),addr expected,deadline)
   check(n>=0 and int(n)<=result.len,"dns.nft","native host transaction rejected")
   result.setLen(int(n))
 
 proc identity(owner:DnsNftOwner; handle:var uint64; deadline:int64; cleanup=false):cint =
   var unused:array[1,char]
-  ownedNft(owner,0,cint(ord(cleanup)),nil,
+  ownedNft(owner,0,cbool(cleanup),nil,
     cast[cstring](addr unused[0]),1,addr handle,deadline)
 
 proc currentPaths(owner:DnsNftOwner; retiringResolver=false):bool =
@@ -692,9 +695,10 @@ proc verdictMatches(expr:JsonNode; rule:DnsNftRule):bool =
   else:last[rule.verdict].kind==JNull
 
 proc gateIndex(batch:DnsNftBatch; chain:string):int =
+  result = -1
   for i in 0..<batch.gateCount:
     if chain in [gateName(i,false),gateName(i,true)]:return i
-  -1
+  result = -1
 
 proc snapshot(batch:DnsNftBatch; raw:string; handle:uint64; opened:DnsGateSet;
               forwardOpened,forwardStartupOpened,forwardServiceOpened:HashSet[int]):JsonNode =
@@ -1050,6 +1054,7 @@ proc revokePreProjectionDnsTable*(host:ServicePin; transaction:string;
 
 proc startupRelaySetShape*(body:JsonNode):bool =
   ## Exact immutable set schema; membership is verified separately.
+  result = false
   if body.kind!=JObject or body{"name"}.getStr!="startup_relay" or
       body{"handle"}.getBiggestInt<=0 or body{"size"}.getBiggestInt!=1:return false
   let types=body{"type"}
@@ -1059,7 +1064,7 @@ proc startupRelaySetShape*(body:JsonNode):bool =
       flags==nil or flags.kind!=JArray or flags.len!=1 or flags[0].getStr!="timeout":return false
   for key in body.keys:
     if key notin ["family","table","name","handle","type","flags","size","elem"]:return false
-  not body.hasKey("elem") or (body["elem"].kind==JArray and body["elem"].len<=1)
+  result = not body.hasKey("elem") or (body["elem"].kind==JArray and body["elem"].len<=1)
 
 proc startupRelaySetEmpty*(body:JsonNode):bool =
   startupRelaySetShape(body) and (not body.hasKey("elem") or body["elem"].len==0)
@@ -1469,39 +1474,48 @@ proc currentForwardLink(o:HostForwardNft; deadline:int64; captureRoutes=false):b
     return false
   var gateways4:array[2,array[46,char]]
   if o.link.ipv4Ready:
+    let source4 = $o.link.sourceIpv4
+    let router4 = if o.routed.stage.len!=0: $o.link.routerIpv4 else: ""
     let addressed=if o.routed.stage.len!=0:
       forwardTransitRaw(o.boundary.host.fd,o.hostName.cstring,o.link.hostTag.cstring,
-        cint(o.link.hostIndex),cint(o.link.peerIndex),($o.link.routerIpv4).cstring,
-        ($o.link.sourceIpv4).cstring,cint(ord(dns4)),cint(ord(o.link.ipv6Ready)),deadline)==1
+        cint(o.link.hostIndex),cint(o.link.peerIndex),router4.cstring,
+        source4.cstring,cbool(dns4),cbool(o.link.ipv6Ready),deadline)==1
     else:
       forwardIpv4Raw(o.boundary.host.fd,o.hostName.cstring,o.link.hostTag.cstring,
-        cint(o.link.hostIndex),cint(o.link.peerIndex),($o.link.sourceIpv4).cstring,
-        cint(ord(dns4)),cint(ord(o.link.ipv6Ready)),deadline)==1
+        cint(o.link.hostIndex),cint(o.link.peerIndex),source4.cstring,
+        cbool(dns4),cbool(o.link.ipv6Ready),deadline)==1
     if not addressed or forwardLinkRaw(o.boundary.host.fd,o.hostName.cstring,o.link.hostTag.cstring,
       cint(o.link.hostIndex),cint(o.link.peerIndex),o.link.uplinkName.cstring,
-      o.link.uplinkSource.cstring,o.link.uplinkGateway.cstring,($o.link.sourceIpv4).cstring,
-      (if o.routed.stage.len!=0: $o.link.routerIpv4 else:"").cstring,
+      o.link.uplinkSource.cstring,o.link.uplinkGateway.cstring,source4.cstring,
+      router4.cstring,
       addr gateways4[0][0],cint(o.link.uplinkIndex),cint(o.link.leaseMtu),deadline)!=1:return false
     # E-originated SOCKS egress is not A transit. Source-based FIB
     # policy may differ even though both sources share the owned pair.
     if o.routed.interceptOnly and forwardLinkRaw(o.boundary.host.fd,
         o.hostName.cstring,o.link.hostTag.cstring,cint(o.link.hostIndex),cint(o.link.peerIndex),
         o.link.uplinkName.cstring,o.link.uplinkSource.cstring,o.link.uplinkGateway.cstring,
-        ($o.link.routerIpv4).cstring,"".cstring,addr gateways4[1][0],
+        router4.cstring,"".cstring,addr gateways4[1][0],
         cint(o.link.uplinkIndex),cint(o.link.leaseMtu),deadline)!=1:return false
   elif forwardNoIpv4Raw(o.boundary.host.fd,o.hostName.cstring,o.link.hostTag.cstring,
       cint(o.link.hostIndex),cint(o.link.peerIndex),deadline)!=1:return false
   var gateways:array[2,array[16,uint8]]
-  if o.link.ipv6Ready and forwardIpv6Raw(o.boundary.host.fd,
+  if o.link.ipv6Ready:
+     let primary6 = $(if o.routed.stage.len!=0:o.link.routerIpv6 else:o.link.sourceIpv6)
+     let ulaPeer = $ownedUlaPeer(if o.routed.stage.len!=0:o.link.routerIpv6 else:o.link.sourceIpv6)
+     let secondary6 = if o.routed.stage.len!=0: $o.link.sourceIpv6 else: ""
+     if forwardIpv6Raw(o.boundary.host.fd,
       o.hostName.cstring,o.link.hostTag.cstring,cint(o.link.hostIndex),cint(o.link.peerIndex),
-      ($ownedUlaPeer(if o.routed.stage.len!=0:o.link.routerIpv6 else:o.link.sourceIpv6)).cstring,
-      ($(if o.routed.stage.len!=0:o.link.routerIpv6 else:o.link.sourceIpv6)).cstring,
-      (if o.routed.stage.len!=0: $o.link.sourceIpv6 else:"").cstring,cint(o.link.uplinkIndex6),
+      ulaPeer.cstring,
+      primary6.cstring,
+      secondary6.cstring,cint(o.link.uplinkIndex6),
       o.link.uplinkName6.cstring,o.link.uplinkSource6.cstring,o.link.uplinkGateway6.cstring,
       addr gateways[0][0],cint(o.link.leaseMtu),deadline)!=1:return false
-  if o.link.ipv6Ready and o.routed.interceptOnly and forwardIpv6Raw(o.boundary.host.fd,
+  if o.link.ipv6Ready and o.routed.interceptOnly:
+     let routerUlaPeer = $ownedUlaPeer(o.link.routerIpv6)
+     let router6Str = $o.link.routerIpv6
+     if forwardIpv6Raw(o.boundary.host.fd,
       o.hostName.cstring,o.link.hostTag.cstring,cint(o.link.hostIndex),cint(o.link.peerIndex),
-      ($ownedUlaPeer(o.link.routerIpv6)).cstring,($o.link.routerIpv6).cstring,"".cstring,
+      routerUlaPeer.cstring,router6Str.cstring,"".cstring,
       cint(o.link.uplinkIndex6),o.link.uplinkName6.cstring,o.link.uplinkSource6.cstring,o.link.uplinkGateway6.cstring,
       addr gateways[1][0],cint(o.link.leaseMtu),deadline)!=1:return false
   if dns4 and (not o.link.ipv4Ready or forwardDnsLinkRaw(o.boundary.host.fd,o.hostName.cstring,
@@ -1690,6 +1704,9 @@ proc addForwardPolicy(batch:var DnsNftBatch; o:HostForwardNft) =
         if o.relatedErrors:
           let error=nftRelatedReply(source,cell) & " "
           batch.addRule(policy,inbound & error,"jump",quota)
+          # H can itself generate a forwarding/MTU error. Its local output
+          # must still identify the permitted original flow and exact lease.
+          batch.addRule(local,hostReply & "meta oif @" & admission & " " & error,"jump",quota)
   if o.icmpProjection.compiled and o.icmpProjection.cells.len>0:
     let defaultAdmission="mn_forward_admit"
     for cell in o.icmpProjection.cells:
@@ -1735,9 +1752,6 @@ proc addForwardPolicy(batch:var DnsNftBatch; o:HostForwardNft) =
       batch.addRule(policy,fromApp & ip & " saddr " & $dest & " " & ip & " daddr " & peer &
         " " & proto & " sport " & $binding.port & " " & proto & " dport " & ports &
         " ct direction reply ct state established ct status confirmed ","jump",quota)
-          # H can itself generate a forwarding/MTU error. Its local output
-          # must still identify the permitted original flow and exact lease.
-          batch.addRule(local,hostReply & "meta oif @" & admission & " " & error,"jump",quota)
   batch.addRule(policy,"","drop")
   # H-local requests/replies never enter FORWARD or the NAT chain.
   # Exact lease interface, address, original tuple, direction and
@@ -2053,7 +2067,7 @@ proc stageHostForwardNft*(o:HostForwardNft; deadline:int64):bool =
   let b=o.boundary
   if not verifyDnsNft(b,deadline) or not currentForwardLink(o,deadline) or
       b.forwardLinks.hasKey(o.reservation):return false
-  for _,link in b.forwardLinks:
+  for link in b.forwardLinks.values:
     if link.slot==o.link.slot or link.hostIndex==o.link.hostIndex or
         (link.ipv4Ready and o.link.ipv4Ready and link.sourceIpv4==o.link.sourceIpv4) or
         (link.ipv6Ready and o.link.ipv6Ready and link.sourceIpv6==o.link.sourceIpv6):return false
@@ -2191,6 +2205,7 @@ proc hostForwardHandles*(o:HostForwardNft):seq[tuple[name:string,handle:uint64]]
   for row in result:check(row.handle!=0,"network.forward","missing owned handle")
 
 proc changeHostForwardGate(o:HostForwardNft; opened:bool; deadline:int64; startup=false; serviceOnly=false):bool =
+  result = false
   if startup and serviceOnly:return false
   if o==nil or o.retired:return not opened
   let b=o.boundary
@@ -2233,7 +2248,7 @@ proc changeHostForwardGate(o:HostForwardNft; opened:bool; deadline:int64; startu
     b.forwardStartupOpened=startupDesired
     b.forwardServiceOpened=serviceDesired
     b.quarantined=false
-    true
+    result = true
   except CatchableError:
     # During release the broker still retains every affected workload
     # and the shared owner. Do not start a nested cleanup-mode nft wait
@@ -2241,7 +2256,7 @@ proc changeHostForwardGate(o:HostForwardNft; opened:bool; deadline:int64; startu
     # calls keep the existing immediate fail-closed gate fallback.
     if not opened:discard closeDnsNft(b,deadline)
     b.quarantined=true
-    false
+    result = false
 
 proc openHostForwardNft*(o:HostForwardNft; generation:string;
                          reservation:ReservationId; deadline:int64):bool =
@@ -2275,13 +2290,14 @@ proc openPrivateStartupHostForward*(o:HostForwardNft; batch:RoutedFirewallBatch;
     verifyPrivateStartupHostForward(o,batch,true,deadline)
 
 proc sealPrivateStartupHostForward*(o:HostForwardNft; batch:RoutedFirewallBatch; deadline:int64):bool =
+  result = false
   ## The broker calls this only after exact H/E conntrack retirement and
   ## durable journal completion. Seal the one-shot H transition; this
   ## operation cannot authorize ordinary forwarding or payload release.
   if o==nil or not o.startupAttempted or
       not verifyPrivateStartupHostForward(o,batch,false,deadline):return false
   o.startupSealed=true
-  true
+  result = true
 
 proc verifyPrivateServiceHostForward*(o:HostForwardNft; batch:RoutedFirewallBatch;
                                       opened:bool; deadline:int64):bool =
@@ -2376,9 +2392,9 @@ proc retireHostForwardNft*(o:HostForwardNft; trafficAttempted:bool; deadline:int
     if retirePrivateHostFlowsRaw(b.host.fd,b.host.device,b.host.inode,b.batch.table.cstring,
         b.batch.marker.cstring,b.handle,o.hostName.cstring,o.link.hostTag.cstring,0,0,
         ipv4.cstring,ipv6.cstring,router4.cstring,router6.cstring,privateNat4.cstring,privateNat6.cstring,
-        cint(ord(not trafficAttempted)),cint(ord(retire)),deadline)!=0:return false
+        cbool(not trafficAttempted),cbool(retire),deadline)!=0:return false
   elif retireForwardFlowsRaw(b.host.fd,o.hostName.cstring,o.link.hostTag.cstring,
-      ipv4.cstring,ipv6.cstring,router4.cstring,router6.cstring,cint(ord(retire)),deadline)!=0:return false
+      ipv4.cstring,ipv6.cstring,router4.cstring,router6.cstring,cbool(retire),deadline)!=0:return false
   var proposed=copyForwardBatch(b.batch)
   var expected=newJObject()
   let objects=hostForwardObjectNames(o.reservation,o.dnsProtocols!={},
@@ -2812,7 +2828,7 @@ proc addHostResolverFence(batch:var DnsNftBatch; resolver:HostResolverFence;
       let v4=cell.remote.address.family==IpAddressFamily.IPv4
       check((v4 and address==hostPrivacyAddress) or (not v4 and resolver.privacyDns6.len>0 and address==resolver.privacyDns6),
         "network.host","foreign host privacy resolver grant")
-      check(cell.remote.bits==(if v4:32 else:128) and cell.ports== @[PortInterval(first:hostStubPort,last:hostStubPort)],
+      check(cell.remote.bits==(if v4:32 else:128) and cell.ports == @[PortInterval(first:hostStubPort,last:hostStubPort)],
         "network.host","invalid host privacy resolver port")
       let ip=if v4:"ip" else:"ip6"
       let proto=if cell.protocol==fpTcp:"tcp" else:"udp"
@@ -2885,7 +2901,7 @@ proc addHostResolverFence(batch:var DnsNftBatch; resolver:HostResolverFence;
     let address= $cell.remote.address
     check((address==resolver.primary or (resolver.dual and address==hostStubAddress6)) and
       cell.remote.bits==(if cell.remote.address.family==IpAddressFamily.IPv4:32 else:128) and
-      cell.ports== @[PortInterval(first:hostStubPort,last:hostStubPort)],
+      cell.ports == @[PortInterval(first:hostStubPort,last:hostStubPort)],
       "network.host","foreign host resolver grant")
     batch.addRule("input","ct original zone " & $zone & " ct reply zone 0 ct direction original " &
       nftOutboundMatch(cell,true) & " ","drop")

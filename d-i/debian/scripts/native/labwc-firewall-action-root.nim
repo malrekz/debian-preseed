@@ -193,7 +193,8 @@ proc verifyLive(rules:seq[FirewallRule]) =
 
 proc pendingRecovery():bool =
   var count=0
-  for (_,path) in walkDir(stateDir,checkDir=true):
+  for entry in walkDir(stateDir,checkDir=true):
+    let path = entry.path
     inc count
     if count>4096:reject("firewall directory entry limit exceeded")
     if extractFilename(path).startsWith(recoveryPrefix):return true

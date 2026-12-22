@@ -1365,6 +1365,58 @@ deployment_stage_capture_plan "$1"
         self.assertEqual(self.shell('deployment_base_select "$CACHE" "$KEY"').stdout.strip(),
                          str(previous))
 
+    def test_external_find_volume_accepts_empty_part_entry_name_and_rejects_mismatch_or_duplicate(self):
+        source = (COMMON / "source.sh").read_text()
+        body = source[source.index("external_find_volume() ("):
+                      source.index("\n\nexternal_mount_source()")]
+        sys_block = self.root / "sys-block"
+        disk_dir = self.root / "disk-parent/sda"
+        part_dir = disk_dir / "sda1"
+        part_dir.mkdir(parents=True, mode=0o700)
+        (part_dir / "partition").write_text("1\n")
+        sys_block.mkdir(mode=0o700)
+        (sys_block / "sda1").symlink_to(part_dir, target_is_directory=True)
+        dev_dir = self.root / "dev"
+        dev_dir.mkdir(mode=0o700)
+        (dev_dir / "sda1").touch()
+        patched = (
+            body.replace("for entry in /sys/class/block/*;", f"for entry in {sys_block}/*;")
+                .replace("device=/dev/${entry##*/}", f"device={dev_dir}/${{entry##*/}}")
+                .replace('[ -b "$device" ]', '[ -f "$device" ]')
+        )
+        fs_uuid = "11111111-1111-4111-8111-111111111111"
+        part_uuid = "22222222-2222-4222-8222-222222222222"
+        for partname, expected_rc in (("DEBIAN_CACHE", 0), ("", 0), ("WRONG_NAME", 2)):
+            with self.subTest(partname=partname):
+                code = (
+                    patched + "\n"
+                    "external_probe_block_export() {\n"
+                    f"  printf 'TYPE=btrfs\\nLABEL=DEBIAN_CACHE\\nUUID={fs_uuid}\\n"
+                    f"PART_ENTRY_SCHEME=gpt\\nPART_ENTRY_UUID={part_uuid}\\nPART_ENTRY_NAME={partname}\\n'\n"
+                    "}\n"
+                    "external_find_volume DEBIAN_CACHE '' true\n"
+                )
+                result = self.shell(code, check=False)
+                self.assertEqual(result.returncode, expected_rc, result.stderr)
+                if expected_rc == 0:
+                    self.assertEqual(result.stdout.strip(), f"{dev_dir}/sda1|{fs_uuid}|{part_uuid}|sda")
+        # Duplicate DEBIAN_CACHE volume must fail closed (exit 2).
+        part2 = disk_dir / "sda2"
+        part2.mkdir(mode=0o700)
+        (part2 / "partition").write_text("2\n")
+        (sys_block / "sda2").symlink_to(part2, target_is_directory=True)
+        (dev_dir / "sda2").touch()
+        dup_code = (
+            patched + "\n"
+            "external_probe_block_export() {\n"
+            f"  printf 'TYPE=btrfs\\nLABEL=DEBIAN_CACHE\\nUUID={fs_uuid}\\n"
+            f"PART_ENTRY_SCHEME=gpt\\nPART_ENTRY_UUID={part_uuid}\\nPART_ENTRY_NAME=DEBIAN_CACHE\\n'\n"
+            "}\n"
+            "external_find_volume DEBIAN_CACHE '' true\n"
+        )
+        dup_result = self.shell(dup_code, check=False)
+        self.assertEqual(dup_result.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

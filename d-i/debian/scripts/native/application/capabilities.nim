@@ -91,25 +91,24 @@ type
     availableExecutables*: seq[string]
 
 proc classifyPersistentPath*(path: string): PersistentPathCategory =
-  if path.startsWith(".cache/"): ppathCache
-  elif path.startsWith(".local/state/"): ppathState
+  result = ppathData
+  if path.startsWith(".cache/"): result = ppathCache
+  elif path.startsWith(".local/state/"): result = ppathState
   elif path.startsWith(".config/") or path in [".mullvad-browser", ".mullvad/mullvadbrowser"]:
-    ppathConfig
-  else: ppathData
+    result = ppathConfig
 
 proc classifyHomeMount*(path: string): HomeMountCategory =
-  if path == "Workspace": homeCatWorkspace
+  result = homeCatDevops
+  if path == "Workspace": result = homeCatWorkspace
   elif path in [".config/user-dirs.dirs", ".config/gtk-3.0", ".config/gtk-4.0",
                 ".config/l3afpad", ".config/dconf", ".config/qt5ct", ".config/qt6ct",
                 ".config/Kvantum", ".config/fontconfig", ".local/share/icons"]:
-    homeCatTheme
+    result = homeCatTheme
   elif path in ["Downloads", "Documents", "Pictures", "Desktop", "Music", "Public",
                 "Templates", "Videos", "Games", "Filen", "Syncthing",
                 "Syncthing/keepassxc", "Syncthing/obsidian-md", "Syncthing/sleek",
                 ".gitconfig", ".ssh/config", ".ssh/known_hosts"]:
-    homeCatUserDir
-  else:
-    homeCatDevops
+    result = homeCatUserDir
 
 proc catalogAbsoluteIndex*(profile: AppProfile; id: string): int =
   for i, memberId in profile.absoluteMemberIds:
@@ -216,3 +215,23 @@ proc decodeGraphicsPolicy*(raw: string): EffectiveGraphics =
   result.webgl = parts[6] == "1"
   result.webgpu = parts[7] == "1"
   result.fallbackSoftware = parts[8] == "1"
+
+proc hasWritableBind*(mounts: openArray[string]; path: string): bool =
+  ## Native mount vectors contain ordered option/operand groups. Match exact
+  ## self-binds; a read-only parent or a different destination is insufficient.
+  var i = 0
+  while i < mounts.len:
+    case mounts[i]
+    of "--bind", "--ro-bind", "--dev-bind", "--bind-try", "--ro-bind-try", "--dev-bind-try", "--symlink", "--chmod":
+      if i + 2 >= mounts.len:
+        raise newException(ValueError, "invalid sandbox mount vector")
+      if mounts[i] == "--bind" and mounts[i + 1] == path and mounts[i + 2] == path:
+        return true
+      i += 3
+    of "--dir", "--tmpfs", "--proc", "--dev", "--perms":
+      if i + 1 >= mounts.len:
+        raise newException(ValueError, "invalid sandbox mount vector")
+      i += 2
+    else:
+      raise newException(ValueError, "invalid sandbox mount vector")
+  false

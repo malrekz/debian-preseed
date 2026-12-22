@@ -6,6 +6,9 @@ import posix
 import ../session/account
 import ./[identity,activation,presentation,ui_contract,ui_async,window_route,extension_preferences,extension_async,borrowed_text]
 
+proc cbool(value: bool): cint {.inline.} =
+  if value: 1.cint else: 0.cint
+
 {.compile:"gtk_view.c".}
 type
   GtkRow {.importc:"struct lc_gtk_row",header:"\"gtk_view.h\"",bycopy.} = object
@@ -21,10 +24,10 @@ type
     zone:BorrowedText
     desktop_lead,desktop_repeat,phone_lead,phone_repeat,urgency:cuint
     desktop_enabled,phone_enabled,sound,allow_dnd:cint
-  EventCb = proc(event:cint; value:BorrowedText; data:pointer) {.cdecl.}
-  CloseCb = proc(data:pointer):cint {.cdecl.}
-  LaunchCb = proc(app:pointer; argc:cint; argv:cstringArray):cint {.cdecl.}
-  RemovedCb = proc(window:pointer) {.cdecl.}
+  EventCb = proc(event:cint; value:BorrowedText; data:pointer) {.cdecl, raises: [].}
+  CloseCb = proc(data:pointer):cint {.cdecl, raises: [].}
+  LaunchCb = proc(app:pointer; argc:cint; argv:cstringArray):cint {.cdecl, raises: [].}
+  RemovedCb = proc(window:pointer) {.cdecl, raises: [].}
 {.push importc,cdecl,header:"\"gtk_view.h\"".}
 proc lc_gtk_run(id:cstring; argc:cint; argv:cstringArray; launch:LaunchCb; removed:RemovedCb):cint
 proc lc_gtk_window(app:pointer; manager:cint; event:EventCb; closing:CloseCb; data:pointer):pointer
@@ -109,7 +112,7 @@ proc stateText(value:RowState):cstring =
 proc status(value:string) =
   if state.window!=nil:
     let message = if state.notice.len>0:state.notice & "\n" & value else:value
-    lc_gtk_status(state.window,message.cstring,cint(state.pending.isSome or state.extensionPending))
+    lc_gtk_status(state.window,message.cstring,cbool(state.pending.isSome or state.extensionPending))
 
 proc dirty():bool =
   state.inputDirty or (state.model.draft().isSome and state.model.draft().get().dirty)
@@ -163,11 +166,11 @@ proc controls() =
   # Standalone reminder creation does not depend on a list projection.
   let canSave=canChange and (fresh or (state.manager and state.creating))
   lc_gtk_controls(state.window,
-    cint(navigate),cint(available and not localOpen),
-    cint(navigate and fresh and row.isSome),cint(canEdit),
-    cint(canChange),cint(canSave and (state.creating or state.linkEdit.isSome or (isDirty and (localOpen or not state.inputInvalid)))),
-    cint(available and editOpen),cint(idle and state.model.needsRecovery()))
-  lc_gtk_source_sensitive(state.window,cint(sourceSwitchAllowed(state.manager,running,blocked,
+    cbool(navigate),cbool(available and not localOpen),
+    cbool(navigate and fresh and row.isSome),cbool(canEdit),
+    cbool(canChange),cbool(canSave and (state.creating or state.linkEdit.isSome or (isDirty and (localOpen or not state.inputInvalid)))),
+    cbool(available and editOpen),cbool(idle and state.model.needsRecovery()))
+  lc_gtk_source_sensitive(state.window,cbool(sourceSwitchAllowed(state.manager,running,blocked,
     reviewing,editOpen,state.creating,isDirty)))
   let lifecycle=navigate and fresh and state.scope==localRemindersView and row.isSome and row.get().editable
   let scheduled=lifecycle and row.get().state==currentRow
@@ -178,24 +181,24 @@ proc controls() =
       state.detail.get().scheduleForm.get().recurrence==remoteOnce)
   let completeRemote=remoteAction and row.get().kind==taskRow and row.get().state==currentRow and
     (state.detail.get().scheduleForm.isNone or state.detail.get().scheduleForm.get().recurrence==remoteOnce)
-  lc_gtk_lifecycle(state.window,cint(scheduled),cint(paused),
-    cint(scheduled or paused or completeRemote),cint(scheduled or paused or remoteAction),cint(reviewing))
-  lc_gtk_phone_scope(state.window,cint(state.scope==linkedRemindersView))
-  lc_gtk_global_pause(state.window,cint(state.scope in {localRemindersView,linkedRemindersView}),
-    cint(state.control.isSome),cint(state.control.isSome and state.control.get().globalPaused),
-    cint(navigate))
-  lc_gtk_bulk(state.window,cint(state.scope==localRemindersView and state.filter.bulkAction().isSome),
-    cint(navigate and state.bulk.isSome and state.bulk.get().count>0))
+  lc_gtk_lifecycle(state.window,cbool(scheduled),cbool(paused),
+    cbool(scheduled or paused or completeRemote),cbool(scheduled or paused or remoteAction),cbool(reviewing))
+  lc_gtk_phone_scope(state.window,cbool(state.scope==linkedRemindersView))
+  lc_gtk_global_pause(state.window,cbool(state.scope in {localRemindersView,linkedRemindersView}),
+    cbool(state.control.isSome),cbool(state.control.isSome and state.control.get().globalPaused),
+    cbool(navigate))
+  lc_gtk_bulk(state.window,cbool(state.scope==localRemindersView and state.filter.bulkAction().isSome),
+    cbool(navigate and state.bulk.isSome and state.bulk.get().count>0))
   let formMode=if state.creating:1 elif state.localEdit.isSome:2 else:0
-  lc_gtk_form_mode(state.window,cint(formMode),cint(canChange),
-    cint(state.scope==localRemindersView and navigate))
+  lc_gtk_form_mode(state.window,cint(formMode),cbool(canChange),
+    cbool(state.scope==localRemindersView and navigate))
   let remoteMode=if state.remoteEdit.isSome:2 elif state.creating and not state.manager:1 else:0
   lc_gtk_remote_form_mode(state.window,cint(remoteMode),
-    cint(state.scope==eventsView),cint(canChange),
-    cint(not state.manager and not state.readOnly and navigate and fresh and state.collections.len>0))
+    cbool(state.scope==eventsView),cbool(canChange),
+    cbool(not state.manager and not state.readOnly and navigate and fresh and state.collections.len>0))
   let linkMode=if state.linkEdit.isSome:1 elif state.creating and not state.manager:2 else:0
-  lc_gtk_link_mode(state.window,cint(linkMode),cint(canChange),
-    cint(navigate and not state.readOnly and detailCurrent and state.detail.get().linkedForm.isSome))
+  lc_gtk_link_mode(state.window,cint(linkMode),cbool(canChange),
+    cbool(navigate and not state.readOnly and detailCurrent and state.detail.get().linkedForm.isSome))
 
 proc showNativeRows(rows:openArray[ViewRow]) =
   # The synchronous GTK bridge copies row text before emitting any selection
@@ -261,7 +264,7 @@ proc writeFailure(request:ViewRequest; provenNotSent:bool) =
   else:
     status("Recovery outcome unavailable. The original operation remains fenced.")
 
-proc transportDone(transport:cint; output:BorrowedText; length:csize_t; data:pointer) {.cdecl.}
+proc transportDone(transport:cint; output:BorrowedText; length:csize_t; data:pointer) {.cdecl, raises: [].}
 proc submit(request:ViewRequest):bool =
   if state.pending.isSome:return false
   var bound=request
@@ -278,7 +281,7 @@ proc submit(request:ViewRequest):bool =
   controls()
   true
 
-proc startCreation()
+proc startCreation() {.raises: [CatchableError].}
 
 proc refresh() =
   if active() or fenced() or localFormOpen():return
@@ -291,7 +294,7 @@ proc refresh() =
   if not submit(request):readFailure(request,"Unable to start calendar refresh.")
   controls()
 
-proc transportDone(transport:cint; output:BorrowedText; length:csize_t; data:pointer) {.cdecl.} =
+proc transportDone(transport:cint; output:BorrowedText; length:csize_t; data:pointer) {.cdecl, raises: [].} =
   if state.pending.isNone:return
   let app=state.app
   defer:lc_gtk_release(app)
@@ -424,8 +427,12 @@ proc transportDone(transport:cint; output:BorrowedText; length:csize_t; data:poi
                  else:"Changes were not committed. Draft preserved.")
         of unknownEffect:status("Outcome unknown. Use Check outcome; do not resubmit.")
   except CatchableError:
-    if request.verb in {editMetadataView,localChangeView,localPauseView,localCreateView,localEditFormView,localBulkView,remoteChangeView,remoteCreateView,linkEditView,recoverView}:writeFailure(request,false)
-    else:readFailure(request,"Invalid or stale coordinator response; refresh required.")
+    try:
+      if request.verb in {editMetadataView,localChangeView,localPauseView,localCreateView,localEditFormView,localBulkView,remoteChangeView,remoteCreateView,linkEditView,recoverView}:writeFailure(request,false)
+      else:readFailure(request,"Invalid or stale coordinator response; refresh required.")
+    except CatchableError:
+      if state.window!=nil:
+        lc_gtk_status(state.window,"Calendar interface update failed; review operation status.",cbool(active()))
   finally:
     # Always release the startup page and the application hold, even if a
     # view update fails. A committed/unknown write is never resubmitted.
@@ -437,7 +444,7 @@ proc transportDone(transport:cint; output:BorrowedText; length:csize_t; data:poi
         except CatchableError:status("Changes committed; refresh unavailable.")
     except CatchableError:
       if state.window!=nil:
-        lc_gtk_status(state.window,"Calendar interface update failed; review operation status.",cint(active()))
+        lc_gtk_status(state.window,"Calendar interface update failed; review operation status.",cbool(active()))
 
 proc changeInput() =
   if not editing() or active() or fenced():return
@@ -753,8 +760,8 @@ proc loadLinkedPreferences(prefs:LinkPreferences) =
     desktop_lead:fixedChoice(LeadMinutes,prefs.desktopLead),desktop_repeat:fixedChoice(DesktopIntervals,prefs.desktopRepeat),
     phone_lead:fixedChoice(PhoneLeadMinutes,prefs.phoneLead),
     phone_repeat:fixedChoice(PhoneIntervals,prefs.phoneRepeat),urgency:fixedChoice(LocalUrgencies,prefs.urgency),
-    desktop_enabled:cint(prefs.desktopEnabled),phone_enabled:cint(prefs.phoneEnabled),
-    sound:cint(prefs.sound),allow_dnd:cint(prefs.allowDnd))
+    desktop_enabled:cbool(prefs.desktopEnabled),phone_enabled:cbool(prefs.phoneEnabled),
+    sound:cbool(prefs.sound),allow_dnd:cbool(prefs.allowDnd))
   lc_gtk_link_load(state.window,addr fields)
 
 proc startLinkedEdit() =
@@ -789,7 +796,7 @@ proc startLocalEdit(detail:DetailProjection) =
   let offset=if form.offset.isSome:formatOffset(form.offset.get()) else:""
   var native=GtkForm(civil:borrowText(form.civil.cstring),zone:borrowText(form.timezone.cstring),offset:borrowText(offset.cstring),
     lead:cuint(leadIndex),recurrence:cuint(ord(form.recurrence)),urgency:cuint(urgencyIndex),
-    sound:cint(form.sound),allow_dnd:cint(form.allowDnd),paused:cint(form.paused))
+    sound:cbool(form.sound),allow_dnd:cbool(form.allowDnd),paused:cbool(form.paused))
   state.localEdit=some(detail)
   state.localEditStale=false
   state.inputDirty=false
@@ -798,7 +805,7 @@ proc startLocalEdit(detail:DetailProjection) =
   lc_gtk_form_load(state.window,addr native)
   status("Editing reminder. The existing schedule is preserved unless you confirm a replacement.")
 
-proc startCreation() =
+proc startCreation() {.raises: [CatchableError].} =
   if active() or fenced() or editing() or state.confirmation.isSome or state.readOnly:return
   if not state.manager:
     if not freshProjection() or state.collections.len==0:
@@ -876,7 +883,7 @@ proc requestBulk() =
   status(operation & " This applies to the whole reviewed category, not just search matches. Delivery receipts are retained.")
 
 proc showFilter() =
-  lc_gtk_local_filter(state.window,cuint(ord(state.filter)),cint(state.scope==localRemindersView))
+  lc_gtk_local_filter(state.window,cuint(ord(state.filter)),cbool(state.scope==localRemindersView))
 
 proc switchScope(scope:ViewScope; filter:LocalFilter = allLocal; manual = true) =
   if active() or fenced() or editing() or state.confirmation.isSome:
@@ -942,7 +949,7 @@ proc switchSource(source:CalendarSource) =
   state.createRemoteOnRefresh=create
   refresh()
 
-proc extensionDone(code:cint; output:BorrowedText; length:csize_t; data:pointer) {.cdecl.} =
+proc extensionDone(code:cint; output:BorrowedText; length:csize_t; data:pointer) {.cdecl, raises: [].} =
   if not state.extensionPending:return
   let app=state.app
   defer:lc_gtk_release(app)
@@ -968,7 +975,7 @@ proc extensionDone(code:cint; output:BorrowedText; length:csize_t; data:pointer)
     try:controls()
     except CatchableError:
       if state.window!=nil:
-        lc_gtk_status(state.window,"Presentation interface update failed.",cint(active()))
+        lc_gtk_status(state.window,"Presentation interface update failed.",cbool(active()))
 
 proc requestExtension() =
   if active() or fenced() or editing() or state.confirmation.isSome:return
@@ -984,7 +991,7 @@ proc requestExtension() =
   else:status("Evaluating presentation preferences…")
   controls()
 
-proc event(action:cint; value:BorrowedText; data:pointer) {.cdecl.} =
+proc event(action:cint; value:BorrowedText; data:pointer) {.cdecl, raises: [].} =
   try:
     if state.window==nil:return
     if state.confirmation.isSome and action!=14.cint and action!=15.cint:return
@@ -1105,7 +1112,7 @@ proc event(action:cint; value:BorrowedText; data:pointer) {.cdecl.} =
     status("Action unavailable. Review the current selection and draft.")
     controls()
 
-proc closing(data:pointer):cint {.cdecl.} =
+proc closing(data:pointer):cint {.cdecl, raises: [].} =
   if not windowCloseAllowed(state.manager,active(),fenced(),dirty(),state.confirmation.isSome):
     status(if active() or fenced():"Wait for the operation or check its outcome before closing."
            else:"Finish or cancel the reminder changes before closing.")
@@ -1114,7 +1121,7 @@ proc closing(data:pointer):cint {.cdecl.} =
   # The removed callback clears transient state; no mutation is submitted.
   0
 
-proc removed(window:pointer) {.cdecl.} =
+proc removed(window:pointer) {.cdecl, raises: [].} =
   if state.window==window:
     state.window=nil
     if not active() and not fenced():
@@ -1136,7 +1143,7 @@ proc removed(window:pointer) {.cdecl.} =
       state.inputDirty=false
       state.inputInvalid=false
 
-proc launch(app:pointer; argc:cint; argv:cstringArray):cint {.cdecl.} =
+proc launch(app:pointer; argc:cint; argv:cstringArray):cint {.cdecl, raises: [].} =
   var created=false
   try:
     var routed:WindowRoute
@@ -1150,7 +1157,7 @@ proc launch(app:pointer; argc:cint; argv:cstringArray):cint {.cdecl.} =
     if routed.manager!=state.manager:return 64
     state.app=app
     if state.window==nil:
-      state.window=lc_gtk_window(app,cint(state.manager),event,closing,nil)
+      state.window=lc_gtk_window(app,cbool(state.manager),event,closing,nil)
       if state.window==nil:return 1
       created=true
       state.model=initPresentation()

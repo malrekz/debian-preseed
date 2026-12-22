@@ -199,6 +199,8 @@ void ap_extension_run(void) {
         !prepare_error_path(state) || !restrict_syscalls()) fail();
     if (luaL_loadbufferx(state, source, length, "=appearance-extension", "t") != 0)
         fail();
+    lua_newtable(state);
+    if (!lua_setfenv(state, -2)) fail();
     lua_sethook(state, instruction_end, LUA_MASKCOUNT, INSTRUCTION_LIMIT);
     if (lua_pcall(state, 0, LUA_MULTRET, 0) != 0 || lua_gettop(state) != 1 ||
         lua_type(state, 1) != LUA_TTABLE || lua_getmetatable(state, 1)) fail();

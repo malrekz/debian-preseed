@@ -133,7 +133,7 @@ proc perform(ops: MenuOps; args: seq[string]) =
       (if admin: "greeter changes appear at next login" else: "existing apps may need reopening"))
 
 proc labelsOf(entries: OrderedTable[string, string]; tail: openArray[string]): seq[string] =
-  for label, _ in entries.pairs: result.add(label)
+  for label in entries.keys: result.add(label)
   for label in tail: result.add(label)
 
 proc addEntry(entries: var OrderedTable[string, string]; label, id: string) =

@@ -51,7 +51,7 @@ doAssert restoredCreate.form.offset.get()==3600
 doAssert restoredCreate.form.civil=="2026-10-25T02:30:07"
 doAssert restoredCreate.form.paused and restoredCreate.form.recurrence==weeklyLocal
 doAssert parseOffset("").isNone
-doAssert parseOffset("-03:30").get()== -12600
+doAssert parseOffset("-03:30").get() == -12600
 refused:
   discard parseOffset("+02:99")
 refused:
@@ -73,7 +73,7 @@ doAssert sameFormSchedule(policyForm,originalForm)
 policyForm.civil="2026-10-26T02:30:07"
 doAssert not sameFormSchedule(policyForm,originalForm)
 doAssert formatOffset(3600)=="+01:00"
-doAssert parseOffset(formatOffset(-12605)).get()== -12605
+doAssert parseOffset(formatOffset(-12605)).get() == -12605
 let formEdit=ViewRequest(id:operationId(repeat("d",32)),scope:localRemindersView,
   verb:localEditFormView,form:policyForm,formToken:rowToken(repeat("e",32)),
   formRevision:revision(12),reschedule:true)

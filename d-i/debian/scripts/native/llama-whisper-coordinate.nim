@@ -71,7 +71,8 @@ proc gpuRelease(state:RecoveryState) =
       if pid in targets:present=true
     if present:clear=0 else:inc clear
     if clear==2:return
-    sleep(250)
+    let delay=min(250'i64,until-clockMs())
+    if delay>0:sleep(int(delay))
   fail("GPU contexts did not retire")
 
 proc availableRam():uint64 =
@@ -222,7 +223,8 @@ proc restoreWhisper() =
     let status=whisperStatus()
     if status.active=="active" and status.pid>1:return
     if status.active=="failed":fail("Whisper recovery failed")
-    sleep(1000)
+    let delay=min(1000'i64,until-clockMs())
+    if delay>0:sleep(int(delay))
   fail("Whisper recovery deadline")
 
 proc watch(root:CoordinationRoot) =

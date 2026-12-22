@@ -1233,6 +1233,86 @@ external_uuid_valid() (
 )
 
 
+external_blkid_supports_lowlevel_export() (
+  blkid_path=$(command -v blkid 2>/dev/null || true)
+  [ -n "$blkid_path" ] || exit 1
+  case "$blkid_path" in
+    /*)
+      blkid_real=$(readlink -f "$blkid_path" 2>/dev/null || printf '%s' "$blkid_path")
+      if [ -e /bin/busybox ]; then
+        busybox_real=$(readlink -f /bin/busybox 2>/dev/null || printf '/bin/busybox')
+        [ "$blkid_real" != "$busybox_real" ] || exit 1
+      fi
+      case "${blkid_real##*/}" in
+        busybox|busybox.*) exit 1 ;;
+      esac
+      ;;
+  esac
+  if blkid -p -o export /dev/null >/dev/null 2>&1; then
+    exit 0
+  fi
+  blkid_rc=$?
+  [ "$blkid_rc" -eq 2 ]
+)
+
+# Emit KEY=VALUE lines for a block device using util-linux blkid -p -o export
+# when available, or fall back to BusyBox blkid + sysfs uevent during early
+# pre-anna bootstrap payload cache lookup.
+external_probe_block_export() (
+  device=$1
+  if external_blkid_supports_lowlevel_export; then
+    blkid -p -o export "$device" 2>/dev/null
+    exit "$?"
+  fi
+  command -v blkid >/dev/null 2>&1 || exit 1
+  if ! raw=$(blkid "$device" 2>/dev/null); then
+    exit "$?"
+  fi
+  leaf=${device##*/}
+  parsed=$(printf '%s\n' "$raw" | LC_ALL=C awk '
+    {
+      line=$0
+      sub(/^[^:]*:[ \t]*/, "", line)
+      while (match(line, /(LABEL|UUID|TYPE|PARTUUID|PARTLABEL)="[^"]*"/)) {
+        token=substr(line, RSTART, RLENGTH)
+        eq=index(token, "=")
+        key=substr(token, 1, eq-1)
+        val=substr(token, eq+2, length(token)-eq-2)
+        if (key == "PARTUUID") key = "PART_ENTRY_UUID"
+        else if (key == "PARTLABEL") key = "PART_ENTRY_NAME"
+        print key "=" val
+        line=substr(line, RSTART+RLENGTH)
+      }
+    }
+  ') || exit 1
+  if [ -n "$parsed" ]; then
+    printf '%s\n' "$parsed"
+  fi
+  uevent=/sys/class/block/$leaf/uevent
+  if [ -r "$uevent" ]; then
+    has_partname=false
+    has_partuuid=false
+    case "$parsed" in
+      *PART_ENTRY_NAME=*) has_partname=true ;;
+    esac
+    case "$parsed" in
+      *PART_ENTRY_UUID=*) has_partuuid=true ;;
+    esac
+    while IFS= read -r entry; do
+      case "$entry" in
+        PARTNAME=*)
+          [ "$has_partname" = true ] || printf 'PART_ENTRY_NAME=%s\n' "${entry#PARTNAME=}"
+          ;;
+        PARTUUID=*)
+          [ "$has_partuuid" = true ] || printf 'PART_ENTRY_UUID=%s\n' "${entry#PARTUUID=}"
+          ;;
+      esac
+    done <"$uevent"
+  fi
+  [ -n "$parsed" ] || exit 2
+)
+
+
 external_find_volume() (
   label=$1; pin=$2; auto=$3
   case "$label" in DEBIAN_CACHE|DEBIAN_SECRETS) ;; *) exit 2 ;; esac
@@ -1247,7 +1327,7 @@ external_find_volume() (
     case "$parent" in sd[a-z]*|nvme[0-9]*n[0-9]*) ;; *) continue ;; esac
     device=/dev/${entry##*/}
     [ -b "$device" ] || continue
-    probe=$(blkid -p -o export "$device" 2>/dev/null) || continue
+    probe=$(external_probe_block_export "$device" 2>/dev/null) || continue
     observed_label=$(printf '%s\n' "$probe" | sed -n 's/^LABEL=//p')
     observed_uuid=$(printf '%s\n' "$probe" | sed -n 's/^UUID=//p')
     if external_uuid_valid "$observed_uuid"; then
@@ -1255,21 +1335,48 @@ external_find_volume() (
     fi
     [ "$observed_label" = "$label" ] || continue
     count=$((count + 1))
-    [ "$(printf '%s\n' "$probe" | sed -n 's/^TYPE=//p')" = btrfs ] || exit 2
-    [ "$(printf '%s\n' "$probe" | sed -n 's/^PART_ENTRY_NAME=//p')" = "$label" ] || exit 2
+    observed_type=$(printf '%s\n' "$probe" | sed -n 's/^TYPE=//p')
+    if [ "$observed_type" != btrfs ]; then
+      printf '[external-storage] rejected %s for %s: filesystem type is %s (expected btrfs)\n' "$device" "$label" "${observed_type:-unknown}" >&2
+      exit 2
+    fi
+    observed_partname=$(printf '%s\n' "$probe" | sed -n 's/^PART_ENTRY_NAME=//p')
+    if [ -n "$observed_partname" ] && [ "$observed_partname" != "$label" ]; then
+      printf '[external-storage] rejected %s for %s: GPT PART_ENTRY_NAME mismatch (%s)\n' "$device" "$label" "$observed_partname" >&2
+      exit 2
+    fi
+    part_scheme=$(printf '%s\n' "$probe" | sed -n 's/^PART_ENTRY_SCHEME=//p')
     partuuid=$(printf '%s\n' "$probe" | sed -n 's/^PART_ENTRY_UUID=//p')
-    external_uuid_valid "$observed_uuid" && external_uuid_valid "$partuuid" || exit 2
+    if ! external_uuid_valid "$observed_uuid"; then
+      printf '[external-storage] rejected %s for %s: missing or invalid filesystem UUID\n' "$device" "$label" >&2
+      exit 2
+    fi
+    if [ -n "$partuuid" ] || [ "$part_scheme" = gpt ]; then
+      if ! external_uuid_valid "$partuuid"; then
+        printf '[external-storage] rejected %s for %s: missing or invalid partition UUID\n' "$device" "$label" >&2
+        exit 2
+      fi
+    fi
     found="$device|$observed_uuid|$partuuid|$parent"
-    [ -z "$pin" ] || [ "$observed_uuid" = "$pin" ] || exit 2
+    if [ -n "$pin" ] && [ "$observed_uuid" != "$pin" ]; then
+      printf '[external-storage] rejected %s for %s: UUID %s does not match pinned UUID\n' "$device" "$label" "$observed_uuid" >&2
+      exit 2
+    fi
   done
-  [ "$count" -le 1 ] || exit 2
+  if [ "$count" -gt 1 ]; then
+    printf '[external-storage] ambiguous %s volumes detected (count=%s)\n' "$label" "$count" >&2
+    exit 2
+  fi
   [ "$count" -eq 1 ] || exit 1
   rest=${found#*|}; selected_uuid=${rest%%|*}
   matching=0
   for observed_uuid in $seen_uuids; do
     if [ "$observed_uuid" = "$selected_uuid" ]; then matching=$((matching+1)); fi
   done
-  [ "$matching" -eq 1 ] || exit 2
+  if [ "$matching" -ne 1 ]; then
+    printf '[external-storage] duplicate filesystem UUID %s detected for %s\n' "$selected_uuid" "$label" >&2
+    exit 2
+  fi
   printf '%s\n' "$found"
 )
 

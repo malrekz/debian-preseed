@@ -364,8 +364,49 @@ def pkgconfig_output(work, package, query, minimum=None):
     return result.stdout
 
 
+_PAIRED_COMPILER_FLAGS = frozenset(('-isystem', '-idirafter', '-iquote', '-include'))
+
+
+def dedupe_compiler_flags(flags):
+    """Deduplicate repeated pkg-config flags preserving first-seen order and paired flags."""
+    deduped = []
+    seen = set()
+    i = 0
+    total = len(flags)
+    while i < total:
+        flag = flags[i]
+        if flag in _PAIRED_COMPILER_FLAGS and i + 1 < total:
+            pair = (flag, flags[i + 1])
+            if pair not in seen:
+                seen.add(pair)
+                deduped.extend(pair)
+            i += 2
+            continue
+        if flag == '-pthread' or flag.startswith(('-I', '-D', '-m', '-l', '-L')):
+            if flag not in seen:
+                seen.add(flag)
+                deduped.append(flag)
+        else:
+            deduped.append(flag)
+        i += 1
+    return deduped
+
+
+def extend_pkgconfig_flags(command, entries, prefix):
+    collected = []
+    for _package, flags in entries:
+        collected.extend(shlex.split(flags.decode('utf-8')))
+    command.extend(prefix + flag for flag in dedupe_compiler_flags(collected))
+
+
 def native_pkgconfig(work, kind, query):
-    for package in NATIVE_PKGCONFIG.get(kind, ()):
+    packages = list(NATIVE_PKGCONFIG.get(kind, ()))
+    if (webapp_feature_enabled(work, kind)
+            and 'native_webapp_identity_glib.c' in WEBAPP_FLAT_INPUTS.get(kind, ())):
+        for extra in ('gio-2.0', 'gobject-2.0'):
+            if extra not in packages:
+                packages.append(extra)
+    for package in packages:
         minimum = ({'gtk4': '4.12', 'gtk4-layer-shell-0': '1.0.4'}.get(package)
                    if kind == 'tomat-surface' else '2.1' if package == 'luajit' else None)
         yield package, pkgconfig_output(work, package, query, minimum)
@@ -813,49 +854,6 @@ def emit_power_profile_contract(source):
     return ('const profilePicker = ' + desktop_literal(picker) + '\n'
             'const profileProvider = ' + desktop_literal(provider) + '\n'
             'const powerProfiles = [' + ', '.join(map(desktop_literal, values['PROFILES'])) + ']\n')
-
-
-def emit_main_menu_contract(source):
-    values = literal_desktop_assignments(source, {
-        'BACK', 'WAYLAND', 'ACTIONS', 'SETTINGS_ACTIONS', 'CATEGORY_RULES',
-        'DISPLAY_CATEGORIES', 'CATEGORY_OVERRIDES', 'MENU_ICONS', 'DEFAULT_ICON',
-        'DEBUG_MODES', 'XWAYLAND_EXECUTABLES'})
-    lit = desktop_literal
-    strings = lambda seq: '[' + ', '.join(map(lit, seq)) + ']'
-    lines = ['# Generated from the rendered reference; data and fixed vectors only.',
-             'const defaultMenuIcon = ' + lit(values['DEFAULT_ICON']),
-             'const displayCategories = ' + strings(values['DISPLAY_CATEGORIES']),
-             'const topLabels = ' + strings(('Search Applications', *values['DISPLAY_CATEGORIES'],
-                 'Terminal', 'Files', 'Computer Management', 'Desktop Settings', 'Help', 'Lock', 'Logout', 'Power')),
-             'const settingsLabels = ' + strings(values['SETTINGS_ACTIONS']),
-             'proc menuIcon(label: string): string =', '  case label']
-    for label, icon in values['MENU_ICONS'].items():
-        lines.append('  of ' + lit(label) + ': ' + lit(icon))
-    lines += ['  else: defaultMenuIcon', 'proc debugPrompt(mode: string): string =', '  case mode']
-    for mode, prompt in values['DEBUG_MODES'].items():
-        lines.append('  of ' + lit(mode) + ': ' + lit(prompt))
-    compat = sorted({item for group in values['XWAYLAND_EXECUTABLES'].values() for item in group})
-    lines += ['  else: ""', 'proc compatExecutable(value: string): bool =',
-              ('  value in ' + strings(compat)) if compat else '  false',
-              'proc fixedMenuAction(label: string, settings: bool): seq[string] =']
-    for table, heading in (('SETTINGS_ACTIONS', '  if settings:'), ('ACTIONS', '  else:')):
-        lines += [heading, '    case label']
-        for label, vector in values[table].items():
-            if not vector or not vector[0].startswith('/'):
-                raise ValueError('native fixed action is not an absolute vector')
-            lines.append('    of ' + lit(label) + ': @' + strings(vector))
-        lines.append('    else: @[]')
-    lines += ['proc catalogCategory(id, categories: string): string =', '  case id']
-    for identity, category in values['CATEGORY_OVERRIDES'].items():
-        lines.append('  of ' + lit(identity) + ': return ' + lit(category))
-    lines += ['  else: discard', '  let tokens = categories.split(\';\')']
-    rules = values['CATEGORY_RULES']
-    for label, group in [(rules[0][0], (*rules[0][1], *rules[0][2]))] + [
-            (rule[0], rule[index]) for index in (2, 1) for rule in rules[1:] if rule[index]]:
-        lines += ['  for token in ' + strings(group) + ':',
-                  '    if token in tokens: return ' + lit(label)]
-    lines += ['  "Other"', '']
-    return '\n'.join(lines)
 
 
 def emit_fuzzel_contract(source):
@@ -1330,12 +1328,9 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
     else:
         command += ['--passC:-fPIE', '--passL:-pie']
     for query, prefix in (('--cflags', '--passC:'), ('--libs', '--passL:')):
-        for _package, flags in native_pkgconfig(work, kind, query):
-            command.extend(prefix + flag for flag in shlex.split(flags.decode('utf-8')))
+        extend_pkgconfig_flags(command, native_pkgconfig(work, kind, query), prefix)
     if kind in ('tomat-surface', 'tomat-config', 'tomat-hook', 'tomat-overlay'):
         command.extend(['-d:noSignalHandler', '--passC:-I' + str(work)])
-    if kind == 'managed-veth-broker':
-        pass
     if kind == 'managed-veth-broker':
         # The emitted native conntrack observer uses the same socket
         # receipt ABI header as the precompiled BPF loader.
@@ -1379,8 +1374,7 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
                         '--passL:-Wl,--as-needed'])
         if not help_audit:
             for query, prefix in (('--cflags', '--passC:'), ('--libs', '--passL:')):
-                for _package, flags in help_pkgconfig(work, query):
-                    command.extend(prefix + flag for flag in shlex.split(flags.decode('utf-8')))
+                extend_pkgconfig_flags(command, help_pkgconfig(work, query), prefix)
     if help_audit:
         return [*command, str(work / 'library_audit.nim')]
     if kind == 'appearance-capture':
@@ -1388,16 +1382,14 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
     if kind in APPEARANCE_CANDIDATES:
         command.append('--passC:-I' + str(work))
         for query, prefix in (('--cflags', '--passC:'), ('--libs', '--passL:')):
-            for _package, flags in appearance_pkgconfig(work, kind, query):
-                command.extend(prefix + flag for flag in shlex.split(flags.decode('utf-8')))
+            extend_pkgconfig_flags(command, appearance_pkgconfig(work, kind, query), prefix)
     if kind in HIERARCHICAL_CANDIDATES:
         folders = ('web-apps', 'session', 'application') if kind in WEBAPP_CANDIDATES else ('calendar', 'labwc-appearance')
         command.extend('--passC:-I' + str(work / folder) for folder in folders)
         # signalfd and the private worker own shutdown, not Nim's handlers.
         command.append('-d:noSignalHandler')
         for query, prefix in (('--cflags', '--passC:'), ('--libs', '--passL:')):
-            for _package, flags in calendar_pkgconfig(work, kind, query):
-                command.extend(prefix + flag for flag in shlex.split(flags.decode('utf-8')))
+            extend_pkgconfig_flags(command, calendar_pkgconfig(work, kind, query), prefix)
     if kind in HARDWARE_OWNERS:
         command.append('-d:noSignalHandler')
         if kind in HARDWARE_DEFINES:

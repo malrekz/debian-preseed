@@ -177,19 +177,58 @@ hook_normalize_install_disk_candidates() {
   printf '%s\n' "$hook_candidate_text"
 }
 
+hook_blkid_supports_lowlevel_export() {
+  blkid_path=$(command -v blkid 2>/dev/null || true)
+  [ -n "$blkid_path" ] || return 1
+  case "$blkid_path" in
+    /*)
+      blkid_real=$(readlink -f "$blkid_path" 2>/dev/null || printf '%s' "$blkid_path")
+      if [ -e /bin/busybox ]; then
+        busybox_real=$(readlink -f /bin/busybox 2>/dev/null || printf '/bin/busybox')
+        [ "$blkid_real" != "$busybox_real" ] || return 1
+      fi
+      case "${blkid_real##*/}" in
+        busybox|busybox.*) return 1 ;;
+      esac
+      ;;
+  esac
+  if blkid -p -o export /dev/null >/dev/null 2>&1; then
+    return 0
+  fi
+  blkid_rc=$?
+  [ "$blkid_rc" -eq 2 ]
+}
+
+hook_ensure_util_linux_blkid() {
+  hook_prepare_installer_path
+  hook_blkid_supports_lowlevel_export && return 0
+  command -v anna-install >/dev/null 2>&1 || {
+    installer_fatal "anna-install is unavailable while preparing util-linux blkid from util-linux-udeb"
+  }
+  installer_info "installing installer udeb util-linux-udeb to provide full blkid (-p -o export)"
+  anna-install util-linux-udeb >/dev/null 2>&1 || {
+    installer_fatal "anna-install util-linux-udeb failed while preparing util-linux blkid"
+  }
+  hook_prepare_installer_path
+  hash -r 2>/dev/null || true
+  hook_blkid_supports_lowlevel_export || {
+    installer_fatal "required util-linux blkid (-p -o export) is still unavailable after anna-install util-linux-udeb"
+  }
+}
+
 hook_preload_partition_tooling() {
   # Each tool's actual availability is the guard across installer phases.
   # The fdisk udeb provides sfdisk; requesting it unconditionally as well
   # duplicated anna calls in early and partman even after successful loading.
   hook_preload_installer_command parted parted-udeb || true
   hook_preload_installer_command sfdisk fdisk-udeb || true
-  hook_preload_installer_command blkid util-linux-udeb || true
+  hook_ensure_util_linux_blkid
 }
 
 hook_ensure_partition_tooling() {
   hook_ensure_installer_command parted parted-udeb
   hook_ensure_installer_command sfdisk fdisk-udeb
-  hook_preload_installer_command blkid util-linux-udeb || true
+  hook_ensure_util_linux_blkid
 }
 
 hook_resolve_install_disk() {
@@ -206,7 +245,8 @@ hook_resolve_install_disk() {
   installer_resolve_install_target_defaults
   hook_storage_probe_settle
   # Disk authorization must be able to identify reserved cache/secrets media.
-  hook_ensure_installer_command blkid util-linux-udeb
+  # BusyBox blkid lacks -p -o export, so verify util-linux blkid capability.
+  hook_ensure_util_linux_blkid
   storage_class=$(hook_selected_storage_class)
   disk_candidates=${INSTALL_DISK_CANDIDATES:-}
   disk_candidates=$(hook_normalize_install_disk_candidates "$disk_candidates")

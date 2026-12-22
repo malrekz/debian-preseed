@@ -111,9 +111,10 @@ proc mergeStartupHistory*(stored, session: History): StartupHistory =
 
 proc visitWithoutHistory*(nav: var Navigation; page: PageRef;
     topics, categories: HashSet[string]): bool =
+  result = false
   ## Clear-history confirmation supersedes the recording of a visit already
   ## in flight, not the user's request to see that guide. This is only
   ## admitted after a successful article read, never on a failed destination.
   if not nav.cleared or not admitted(page, topics, categories): return false
   nav.current = page
-  true
+  result = true

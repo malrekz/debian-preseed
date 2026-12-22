@@ -162,11 +162,11 @@ block:
   var utc=openZone("UTC")
   let march=resolve(utc,parseCivil("2026-03-01T00:00:00")).epoch
   let event=RemoteForm(summary:"Event",start:"20260301T010000Z",finish:"20260301T020000Z")
-  doAssert localLinkEpochs(event,eventKind,"UTC",march)== @[march+3600]
+  doAssert localLinkEpochs(event,eventKind,"UTC",march) == @[march+3600]
   doAssert localLinkEpochs(RemoteForm(summary:"Undated"),taskKind,"UTC",march).len==0
   let monthly=RemoteForm(summary:"Monthly",start:"20260131",due:"20260201",recurrence:remoteMonthly)
   let marchEnd=resolve(utc,parseCivil("2026-03-31T00:00:00")).epoch
-  doAssert localLinkEpochs(monthly,taskKind,"UTC",march)== @[marchEnd]
+  doAssert localLinkEpochs(monthly,taskKind,"UTC",march) == @[marchEnd]
   # Construct the retired due-based digest as inert test data only.
   var oldMaterial="calendar-device-local-schedule:1:"
   for value in [string(nonRecurringOccurrence(identity)),"UTC",monthly.start,
@@ -178,7 +178,7 @@ block:
   doAssert not localLinkDigestMatches(identity,monthly,"UTC",retiredDigest)
   doAssert localLinkDigestMatches(identity,monthly,"UTC",current)
   let dueOnly=RemoteForm(summary:"Due only",due:"20260301")
-  doAssert localLinkEpochs(dueOnly,taskKind,"UTC",march)== @[march]
+  doAssert localLinkEpochs(dueOnly,taskKind,"UTC",march) == @[march]
   var changedTitle=monthly
   changedTitle.summary="Renamed"
   doAssert localLinkDigest(identity,monthly,"UTC")==localLinkDigest(identity,changedTitle,"UTC")

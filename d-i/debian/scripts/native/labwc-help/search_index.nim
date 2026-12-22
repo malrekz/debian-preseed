@@ -121,12 +121,16 @@ proc snippet(doc: SearchDocument; offset: int): string =
   template display: untyped = doc.visible
   if offset < 0 or offset >= display.len: return doc.summary
   var start = offset
-  for _ in 0..<50:
+  var backRem = 50
+  while backRem > 0:
+    dec backRem
     if start == 0: break
     dec start
     while start > 0 and (ord(display[start]) and 0xC0) == 0x80: dec start
   var stop = start
-  for _ in 0..<220:
+  var fwdRem = 220
+  while fwdRem > 0:
+    dec fwdRem
     if stop >= display.len: break
     stop += runeLenAt(display, stop)
   result = newStringOfCap(stop-start+6)

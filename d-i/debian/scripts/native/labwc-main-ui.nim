@@ -434,7 +434,9 @@ proc main(): int =
     if paramCount() == 2 and paramStr(1) == "--quiet-reap-contract":
       # Fixture-only: no pipe wakeup or operation deadline can hide a lost
       # SIGCHLD. The outer isolated test runner owns a hard deadline.
-      for i in 0..<64:
+      var remaining = 64
+      while remaining > 0:
+        dec remaining
         let response = dpRun(@["/usr/bin/python3", "-I", "-B", paramStr(2)],
                              inputMode = 2, outputMode = 2, timeout = 0)
         if response.status != 0 or dpOutcomeUnknown(): return 2

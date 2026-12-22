@@ -9,4 +9,5 @@
 - No host services/devices/credentials or ambient network/install dependencies. Never delete, skip, or weaken unrelated checks to manufacture a pass.
 
 ## Change closure
-- Align changed expectations only with intentional production contract changes; report unexecuted fixtures as deferred operator verification, not proven behavior.
+- **The codebase is authoritative; tests and fixtures ALWAYS align to work with the codebase, NEVER vice versa.** Never drive backwards compromises, weakened security guards, or stale APT/runtime expectations into production code to satisfy outdated tests.
+- Reconcile all affected tests and fixtures immediately after every production task before checkpointing/publication, preserving security and invariant assertions. Report unexecuted fixtures as deferred operator verification, not proven behavior.

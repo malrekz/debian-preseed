@@ -121,7 +121,7 @@ proc closeRegistry*(r: Registry) =
 proc child(parent: cint; name: string; uid: uint32; create, privateMode: bool): cint =
   if parent == -2 and not create: return -2
   if parent < 0: invalid()
-  result = dirRaw(parent, name.cstring, uid, cint(create), cint(privateMode))
+  result = dirRaw(parent, name.cstring, uid, (if create: 1.cint else: 0.cint), (if privateMode: 1.cint else: 0.cint))
   if result < 0 and result != -2: invalid("unsafe web application directory")
 
 proc chain(home: cint; parts: openArray[string]; uid: uint32;
@@ -268,10 +268,11 @@ proc iconReceiptDigest(id, pngBytes: string): string =
   revisionBytes("labwc-webapp-icon", id, pngBytes) & "\n"
 
 proc validIconReceipt(text: string): bool =
+  result = false
   if text.len != 65 or text[^1] != '\n': return false
   for i in 0..<64:
     if text[i] notin {'0'..'9', 'a'..'f'}: return false
-  true
+  result = true
 
 proc hasOwnedIcon*(r: Registry; id: string): bool =
   discard applicationId(id)
@@ -282,6 +283,7 @@ proc hasOwnedIcon*(r: Registry; id: string): bool =
   png.len > 0 and iconReceiptDigest(id, png) == receipt
 
 proc ownedIconPath*(r: Registry; id: string): string =
+  result = ""
   if r.hasOwnedIcon(id):
     result = r.account.home & "/.local/share/icons/hicolor/128x128/apps/" & iconLeaf(id)
 
@@ -335,7 +337,7 @@ proc recordSource*(r: Registry; id: string): string =
 proc readRecord*(r: Registry; id: string): WebRecord =
   parseRecord(r.recordSource(id), id)
 
-proc recover*(r: Registry)
+proc recover*(r: Registry) {.gcsafe.}
 
 proc registrySnapshot*(r: Registry; id: string; recoverIfWritable = false): RegistrySnapshot =
   discard applicationId(id)
@@ -580,7 +582,7 @@ proc applyIntent(r: Registry; raw: string) =
     if reserved.len > 0: r.removeLeaf(r.state, tombstone, reserved)
   r.removeLeaf(r.state, journalLeaf, raw)
 
-proc recover*(r: Registry) =
+proc recover*(r: Registry) {.gcsafe.} =
   var pending = r.readLeaf(r.state, journalLeaf, maxJournal)
   if pending.len == 0: return
   if r.lock < 0:

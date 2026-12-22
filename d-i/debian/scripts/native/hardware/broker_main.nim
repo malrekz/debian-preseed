@@ -95,10 +95,11 @@ proc main():int =
   reactor=initReactor(broker,3)
   reactor.run(state.readState("controls.json",missing=true),
     proc():bool =
+      result = false
       if cancelled():
         cleanup=true
         return true
-      false,
+      result = false,
     proc()=notifyService(notifyPath,"READY=1\nSTATUS=policy ownership reconciled"))
   if broker.runtime.unknownChild or broker.runtime.recovery!={}: return 1
   0

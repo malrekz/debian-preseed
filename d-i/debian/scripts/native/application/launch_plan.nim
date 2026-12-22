@@ -116,14 +116,23 @@ proc admitConfiguredAcceleration*(data,mode:string) =
   if (intel != "true" and intel != "false") or (nvidia != "true" and nvidia != "false") or
       (mode=="intel" and intel!="true") or (mode=="nvidia" and nvidia!="true"):reject()
 
-proc profileFor*(scope: EntrypointScope; id: string): AppProfile =
-  # Display selection is independent of application identity. Only the
-  # ordinary registered scope is installed; an absent ID is not a ban.
+proc profileIndex*(scope: EntrypointScope; id: string): int =
+  ## Resolve an application without copying its profile record.
+  result = -1
   for index in 0 ..< applicationProfiles.len:
     if applicationProfiles[index].id == id:
       if applicationProfiles[index].scope != scope: reject()
-      return applicationProfiles[index]
-  reject()
+      return index
+
+proc requireProfile*(scope: EntrypointScope; id: string) =
+  ## Validate registration when no profile fields are needed.
+  if profileIndex(scope, id) < 0: reject()
+
+proc profileFor*(scope: EntrypointScope; id: string): lent AppProfile =
+  ## Borrow the immutable registry entry for read-only consumers.
+  let index = profileIndex(scope, id)
+  if index < 0: reject()
+  applicationProfiles[index]
 
 proc validPath(path: string): bool =
   if path.len < 2 or path.len > 4096 or path[0] != '/': return false

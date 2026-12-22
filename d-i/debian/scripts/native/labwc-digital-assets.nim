@@ -108,7 +108,8 @@ proc candidateFiles(home,kind:string):seq[string] =
          m[0]!=rootMeta[0] or (m[0],m[1]) in visited:continue
       visited.incl((m[0],m[1]));inc dirs
       try:
-        for _,path in walkDir(directory):
+        for entry in walkDir(directory):
+          let path = entry.path
           if scanned>=8000 or found.len>=400 or dpNow()>=deadline or dpCancel()!=0:break
           inc scanned
           if not safeText(path):continue

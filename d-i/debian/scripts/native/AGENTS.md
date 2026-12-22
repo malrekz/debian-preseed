@@ -10,3 +10,4 @@
 
 ## Change closure
 - Connect owner manifest, entrypoint, target publication, unit/AppArmor, and affected fixture; retire obsolete runtime only after real replacement. Apply the event-first contract for changed readiness/hot paths.
+- **Production Native Nim/C source is authoritative:** align all affected tests and fixtures under `d-i/debian/tests/` and `tools/tests/` to the codebase before checkpointing/publication without weakening security or invariant assertions.

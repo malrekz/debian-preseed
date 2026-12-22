@@ -20,6 +20,7 @@ proc reject() {.noreturn.} =
   raise newException(ValueError,"invalid managed sharing operation")
 
 proc validMount(value: string):bool =
+  result = false
   if value.len notin 7..255 or value[0]=='-' or not value.endsWith(".mount"):
     return false
   var i=0
@@ -30,7 +31,7 @@ proc validMount(value: string):bool =
         value[i+2] in {'0'..'9','a'..'f'} and value[i+3] in {'0'..'9','a'..'f'}:
       i+=4
     else:return false
-  true
+  result = true
 
 proc mountField(data:JsonNode; key:string):string =
   if not data.hasKey(key) or data[key].kind!=JString:reject()

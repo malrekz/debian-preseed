@@ -54,10 +54,11 @@ proc checkEnvelope*(node: JsonNode; generation: int; action: string) =
   if requireText(node["action"], 1, 16) != action: invalid("unexpected editor response")
 
 proc validDraft*(field: EditorField; value: string): bool =
+  result = false
   if field.grammars == {}: return false
   for grammar in field.grammars:
     if not lexicallyValid(grammar, value): return false
-  true
+  result = true
 
 proc available*(field: EditorField): bool =
   field.status in {observedValue, mixedValues}

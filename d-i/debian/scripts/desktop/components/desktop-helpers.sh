@@ -343,8 +343,6 @@ desktop_install_user_resource_policy() {
 desktop_install_vendor_resource_policy() (
   set -eu
   for resource_pair in \
-    hyprpolkitagent.service:60-resource-class.conf \
-    hyprpolkitagent.service:70-no-core.conf \
     mako.service:60-resource-class.conf \
     ssh-agent.service:60-resource-class.conf \
     wireplumber.service:60-resource-class.conf \

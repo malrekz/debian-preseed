@@ -33,8 +33,8 @@ proc validateConfig(config:Table[string,string]) =
   for ch in model:
     if ch notin {'A'..'Z','a'..'z','0'..'9','.','_','/','@','%',':','+',',','-'}:
       reject("unsupported model path character")
-  for (key,_,minimum,maximum) in NumericFields:
-    discard decimal(config[key],minimum,maximum)
+  for field in NumericFields:
+    discard decimal(config[field[0]],field[2],field[3])
   if decimal(config["LLAMA_UBATCH_SIZE"],1,32768)>decimal(config["LLAMA_BATCH_SIZE"],1,32768):
     reject("Llama microbatch exceeds batch")
   if config["LLAMA_SERVER_HOST"]!="127.0.0.1":reject("non-loopback Llama host")
@@ -83,8 +83,8 @@ proc main():int =
   for directory in [RuntimeRoot,RuntimeRoot & "/lib",RuntimeRoot & "/share",RuntimeRoot & "/bin"]:
     requireRoot(directory,true,Mode(0o755))
   if getEnv("LLAMA_ARG_MODEL").len==0:putEnv("LLAMA_ARG_MODEL",config["LLAMA_MODEL"])
-  for (key,variable,_,_) in NumericFields:
-    if getEnv(variable).len==0:putEnv(variable,config[key])
+  for field in NumericFields:
+    if getEnv(field[1]).len==0:putEnv(field[1],config[field[0]])
   let call=invocation(args,getEnv("LLAMA_ARG_THREADS_BATCH"))
   requireRoot(call.binary,false,Mode(0o755))
   requireRoot(Coordinator,false,Mode(0o755))

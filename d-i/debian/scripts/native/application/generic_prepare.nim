@@ -5,9 +5,9 @@ when not defined(linux) or not defined(amd64):
   {.error: "unsupported native generic application target".}
 import std/[algorithm, json, os, posix, strutils, tables]
 import native_session_dispatch, native_session_account, native_session_discovery
-import native_app_registry, native_app_preferences
+import native_app_capabilities, native_app_registry, native_app_preferences
 import native_trusted_paths, native_credential_gate, native_child_process
-import native_process, native_diagnostic_records, native_sandbox_process, native_deadlines
+import native_diagnostic_records, native_sandbox_process, native_deadlines
 import native_gpu_selection, native_dbus_proxy, native_dbus_lifecycle
 
 const
@@ -486,7 +486,7 @@ proc runGenericPreparation*(args:seq[string]) {.noreturn.} =
 
 proc genericPreparationSelfTest*():bool =
   let request=parseRequest(@["wayland","auto","fixture.desktop","--","/usr/bin/fixture","","--","a b"])
-  if request.desktopId!="fixture.desktop" or request.payload!= @["/usr/bin/fixture","","--","a b"]:return false
+  if request.desktopId!="fixture.desktop" or request.payload != @["/usr/bin/fixture","","--","a b"]:return false
   for invalid in [newSeq[string](),@["wayland","auto","--"],@["bad","auto","--","a"],
       @["wayland","auto","%k","--","a"],@["wayland","auto","fixture.desktop","a"],
       @["wayland","auto","--",""]]:
@@ -495,7 +495,7 @@ proc genericPreparationSelfTest*():bool =
       return false
     except ValueError:discard
   var fields=initTable[string,string]()
-  if unwrapEnv(@["env","QT_SCALE_FACTOR=2","--","/usr/bin/fixture",""],fields)!= @["/usr/bin/fixture",""] or
+  if unwrapEnv(@["env","QT_SCALE_FACTOR=2","--","/usr/bin/fixture",""],fields) != @["/usr/bin/fixture",""] or
       fields.getOrDefault("QT_SCALE_FACTOR")!="2":return false
   for key in ["PATH","HOME","LD_PRELOAD","LABWC_NATIVE_APP_SESSION_UNIT","DISPLAY","GTK_MODULES"]:
     try:

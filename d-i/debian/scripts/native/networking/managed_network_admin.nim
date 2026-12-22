@@ -2,7 +2,7 @@
 ## caller-supplied paths, arbitrary policy, commands or credentials.
 ## An operation completes only on an explicit response from the broker.
 import std/[json,posix,strutils]
-import managed_network_catalog, managed_network_transport, native_serialization
+import managed_network_catalog, managed_network_transport, native_deadlines, native_serialization
 
 const
   adminSocket* = runtimeRoot & "/admin.sock"
@@ -245,6 +245,7 @@ proc acceptAdmin*(listener:AdminListener):cint =
   acceptRaw(listener.fd)
 
 proc readAdminRequest*(fd:cint; deadline:int64):AdminRequest =
+  check(remainingMillis(deadline)>0,"admin","request unavailable")
   var raw=newString(maxAdminRequest)
   let count=readRaw(fd,addr raw[0],csize_t(raw.len),deadline)
   check(count>0 and int(count)<=raw.len,"admin","request unavailable")
@@ -256,10 +257,12 @@ proc writeAdminReply*(fd:cint; request:AdminRequest; ok:bool; payload:JsonNode;
   check(payload!=nil and payload.kind==JObject,"admin","invalid reply payload")
   let raw= $(%*{"schema":2,"operation":operationName(request.operation),"ok":ok,"result":payload})
   check(raw.len in 1..maxAdminReply,"admin","reply exceeds bound")
+  if remainingMillis(deadline)<=0:return false
   writeRaw(fd,unsafeAddr raw[0],csize_t(raw.len),deadline)==0
 
 proc requestAdmin*(request:AdminRequest; deadline:int64):JsonNode =
   let raw=encodeRequest(request)
+  check(remainingMillis(deadline)>0,"admin","native broker is unavailable")
   let fd=connectRaw(runtimeRoot.cstring,adminSocket.cstring,deadline)
   check(fd>=3,"admin","native broker is unavailable")
   defer:discard posix.close(fd)

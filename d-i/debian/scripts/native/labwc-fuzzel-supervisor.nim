@@ -394,7 +394,9 @@ proc supervise(p: Prepared, input: cint, known: var bool): int =
   if sigfd < 0: return 2
   defer: discard posix.close(sigfd)
   # A signal pending before handoff must not launch a new picker.
-  for _ in 0..<32:
+  var preSigRem = 32
+  while preSigRem > 0:
+    dec preSigRem
     let number = nextSignal(sigfd)
     if number < 0: return 2
     if number == 0: break
@@ -474,7 +476,9 @@ proc supervise(p: Prepared, input: cint, known: var bool): int =
     let events = waitEvents(sigfd, readers[0], readers[1], timeout)
     if events < 0: return 2
     if (events and 1) != 0:
-      for _ in 0..<32:
+      var sigRem = 32
+      while sigRem > 0:
+        dec sigRem
         let number = nextSignal(sigfd)
         if number < 0: return 2
         if number == 0: break

@@ -559,6 +559,101 @@ def check_text_files(paths: list[Path], errors: list[str], counts: dict[str, int
     counts['text_files'] = checked
 
 
+def _nim_sources(paths: list[Path]):
+    for path in paths:
+        if path.suffix == '.nim' and path.is_file():
+            yield path, _read_text(path)
+
+
+def _check_nim_bare_except(paths: list[Path], errors: list[str], counts: dict[str, int]) -> None:
+    findings = 0
+    for path, source in _nim_sources(paths):
+        for line_number, line in enumerate(source.splitlines(), 1):
+            if re.search(r'\bexcept\s*(?::|Exception\s*:)', line):
+                errors.append(f'{path.relative_to(ROOT)}:{line_number}: bare Nim except requires CatchableError or a concrete type')
+                findings += 1
+    counts['nim_bare_except'] = findings
+
+
+def _check_nim_inline_if_cstring(paths: list[Path], errors: list[str], counts: dict[str, int]) -> None:
+    findings = 0
+    # Flag inline conditional expressions whose temporary result is converted to
+    # .cstring: `(if ... else ...).cstring` or an inline `if ...: ... <expr>().cstring`
+    # / `($expr).cstring` / `(a & b).cstring` where the backing string is temporary.
+    inline_paren_if = re.compile(r'\(\s*if\b[^\n]*\belse\b[^\n]*\)\.cstring\b')
+    inline_temp_cstring = re.compile(
+        r'\bif\b[^\n]*:\s*(?:nil\s+else\s*:)?[^\n]*(?:\([^)\n]*\)|[A-Za-z_][A-Za-z0-9_]*\s*\([^)\n]*\))\.cstring\b'
+    )
+    for path, source in _nim_sources(paths):
+        for line_number, line in enumerate(source.splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith('#'):
+                continue
+            if inline_paren_if.search(line) or inline_temp_cstring.search(line):
+                errors.append(f'{path.relative_to(ROOT)}:{line_number}: inline conditional .cstring needs a stable string backing value')
+                findings += 1
+    counts['nim_inline_if_cstring'] = findings
+
+
+def _check_nim_cdecl_exception_guard(paths: list[Path], errors: list[str], counts: dict[str, int]) -> None:
+    findings = 0
+    declaration = re.compile(r'^\s*proc\s+[^=]*\{\.cdecl(?:,\s*raises:\s*\[\])?\.\}')
+    for path, source in _nim_sources(paths):
+        for line_number, line in enumerate(source.splitlines(), 1):
+            if declaration.search(line) and 'raises: []' not in line:
+                errors.append(f'{path.relative_to(ROOT)}:{line_number}: cdecl callback must declare raises: []')
+                findings += 1
+    counts['nim_cdecl_exception_guard'] = findings
+
+
+def _cint_call_args(line: str) -> list[str]:
+    args: list[str] = []
+    start = 0
+    while True:
+        match = re.search(r'\bcint\(', line[start:])
+        if match is None:
+            break
+        open_idx = start + match.end() - 1
+        depth = 0
+        end_idx = None
+        for idx in range(open_idx, len(line)):
+            ch = line[idx]
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth == 0:
+                    end_idx = idx
+                    break
+        if end_idx is None:
+            args.append(line[open_idx + 1:])
+            break
+        args.append(line[open_idx + 1:end_idx])
+        start = end_idx + 1
+    return args
+
+
+def _check_nim_cint_bool_cast(paths: list[Path], errors: list[str], counts: dict[str, int]) -> None:
+    findings = 0
+    bool_op = re.compile(r'(?:==|!=|<=|>=|<|>|\b(?:and|not|in|notin)\b|\.isSome\b|\.isNone\b)')
+    or_op = re.compile(r'\bor\b')
+    bitmask_or = re.compile(r'^[A-Z0-9_]+(?:\s+or\s+[A-Z0-9_]+)+$')
+    for path, source in _nim_sources(paths):
+        for line_number, line in enumerate(source.splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith('#'):
+                continue
+            for arg in _cint_call_args(line):
+                inner = arg.strip()
+                if inner.startswith('if '):
+                    continue
+                if bool_op.search(inner) or (or_op.search(inner) and not bitmask_or.fullmatch(inner)):
+                    errors.append(f'{path.relative_to(ROOT)}:{line_number}: boolean Nim expression must use an explicit cbool conversion')
+                    findings += 1
+                    break
+    counts['nim_cint_bool_cast'] = findings
+
+
 def _shellcheck_findings(output: str, *, unbound: bool) -> list[dict]:
     """Select required errors/SC2154 from one warning-inclusive analysis."""
     messages = json.loads(output)
@@ -3893,8 +3988,10 @@ def check_release_equality(paths: list[Path], errors: list[str], counts: dict[st
         for family in ('desktop', 'server'):
             preference = members[f'frontends/{suite}/hooks/target/etc/apt/{family}/preferences.d/x11.pref'].decode()
             required_exclusions = ['xserver-xorg*', 'xvfb',
-                    'mesa-vulkan-drivers', 'vulkan-tools',
+                    'vulkan-tools',
                     'nvidia-vulkan-icd', 'Pin: version *', 'Pin-Priority: -1']
+            if (suite, family) != ('forky', 'desktop'):
+                required_exclusions.append('mesa-vulkan-drivers')
             # Keep GTK4's Vulkan development ABI eligible.
             vulkan_build_dependencies = {'libvulkan-dev', 'libvulkan1', 'vulkan-headers', 'python3'}
             for record in preference.split('\n\n'):
@@ -3949,15 +4046,15 @@ def check_release_equality(paths: list[Path], errors: list[str], counts: dict[st
             closure_pin = re.search(r'^(Package: clang-24[^\n]+)\nPin: release o=Debian,a=experimental\nPin-Priority: 1001$', family_suite_pref, re.M)
             if not closure_pin or closure_pin[1] + '\nPin: version *\nPin-Priority: -1' not in family_suite_pref:
                 raise ValueError(f'{suite}/{family} lacks the LLVM 24 non-approved archive rejection')
-        agent = members[f'frontends/{suite}/hooks/target/etc/apt/desktop/preferences.d/10-hyprpolkitagent.pref'].decode()
-        # Both suites use the signed Trixie Backports Qt implementation.  The
-        # native Forky package is the incompatible hyprtoolkit build; the
-        # target-side compatibility wrapper independently rejects any future
-        # candidate outside the reviewed 0.1.3/dependency contract.
-        expected_agent_pin = 'Pin: release o=Debian,n=trixie-backports'
-        if (f'Package: hyprpolkitagent:any\n{expected_agent_pin}\nPin-Priority: 1001' not in agent
-                or re.search(r'^Pin: version ', agent, re.M)):
-            raise ValueError('Qt agent must have one explicit suite-scoped release preference without a version pin')
+        if suite == 'forky':
+            if f'frontends/{suite}/hooks/target/etc/apt/desktop/preferences.d/10-hyprpolkitagent.pref' in members:
+                raise ValueError('Forky desktop must not carry retired 10-hyprpolkitagent.pref')
+        else:
+            agent = members[f'frontends/{suite}/hooks/target/etc/apt/desktop/preferences.d/10-hyprpolkitagent.pref'].decode()
+            expected_agent_pin = 'Pin: release o=Debian,n=trixie-backports'
+            if (f'Package: hyprpolkitagent:any\n{expected_agent_pin}\nPin-Priority: 1001' not in agent
+                    or re.search(r'^Pin: version ', agent, re.M)):
+                raise ValueError('Qt agent must have one explicit suite-scoped release preference without a version pin')
         for tier in ('base', 'medium', 'full'):
             role_source = members[f'frontends/{suite}/classes/class-select/role/desktop/{tier}.cfg'].decode()
             if suite == 'forky':
@@ -4041,7 +4138,7 @@ def check_release_equality(paths: list[Path], errors: list[str], counts: dict[st
                     if not match:
                         continue
                     major = match.group(1) or match.group(2)
-                    expected_suite = ('trixie-backports' if major == '21'
+                    expected_suite = ('trixie-backports' if major == '21' and suite == 'trixie'
                                       else 'forky' if major == '22' and suite == 'trixie' else '')
                     if selected_suite != expected_suite or (not expected_suite and separator):
                         raise ValueError(
@@ -4128,7 +4225,10 @@ def check_release_equality(paths: list[Path], errors: list[str], counts: dict[st
         if names & system_x11 or any(name.startswith('xserver-xorg') for name in names):
             raise ValueError('tuple selects the forbidden system X11 runtime')
         if plan['family'] == 'desktop':
-            if 'hyprpolkitagent' not in names or names & {'lxqt-policykit', 'mate-polkit', 'ukui-polkit'}:
+            if plan['suite'] == 'forky':
+                if 'mate-polkit' not in names or 'hyprpolkitagent' in names:
+                    raise ValueError('Forky desktop must select mate-polkit instead of hyprpolkitagent')
+            elif 'hyprpolkitagent' not in names or names & {'lxqt-policykit', 'mate-polkit', 'ukui-polkit'}:
                 raise ValueError('desktop does not retain the required Hyprpolkitagent')
         if not {'perl', 'python3', 'initramfs-tools', 'cryptsetup-initramfs', 'systemd-cryptsetup', 'systemd-tpm'} <= names:
             raise ValueError('tuple omits the universal language/initramfs/crypto package baseline')
@@ -5713,7 +5813,9 @@ def main() -> int:
         checks = (
             check_text_files, check_python, check_shell, check_late_target_shells,
             check_preseed_commands, check_markers, check_structured, check_apparmor,
-            check_apt_preference_dependencies,
+            check_apt_preference_dependencies, _check_nim_bare_except,
+            _check_nim_inline_if_cstring, _check_nim_cdecl_exception_guard,
+            _check_nim_cint_bool_cast,
         )
         for check in checks:
             try:

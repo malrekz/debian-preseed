@@ -135,7 +135,9 @@ proc value(device, name: string): string =
   if fstat(fd, info) != 0 or not S_ISREG(info.st_mode): return ""
   var data: array[65, char]
   var used = 0
-  for _ in 0..<8:
+  var readRem = 8
+  while readRem > 0:
+    dec readRem
     if used == data.len: return ""
     let count = posix.read(fd, addr data[used], data.len - used)
     if count < 0:
@@ -276,7 +278,9 @@ proc watch(root: string, monitorEnabled = true): int =
     case waitEvent(sigfd, monitor, timeout)
     of 1: return 0
     of 2:
-      for _ in 0..<32:
+      var eventRem = 32
+      while eventRem > 0:
+        dec eventRem
         let received = receiveEvent(monitor)
         if received == 0: break
         if received == 1: due = 0

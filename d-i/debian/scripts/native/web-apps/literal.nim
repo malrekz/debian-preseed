@@ -23,7 +23,10 @@ proc take(d: var Decoder): uint8 =
 
 proc u32(d: var Decoder): int =
   var value: uint32
-  for i in 0..<4: value = (value shl 8) or uint32(d.take())
+  var remaining = 4
+  while remaining > 0:
+    dec remaining
+    value = (value shl 8) or uint32(d.take())
   if value > uint32(maxLiteralBytes): invalid()
   int(value)
 
@@ -45,14 +48,19 @@ proc node(d: var Decoder; depth: int): JsonNode =
     result = newJBool(b == 1)
   of 3:
     var n: uint64
-    for i in 0..<8: n = (n shl 8) or uint64(d.take())
+    var remaining = 8
+    while remaining > 0:
+      dec remaining
+      n = (n shl 8) or uint64(d.take())
     if n > 9007199254740991'u64: invalid()
     result = newJInt(BiggestInt(n))
   of 4:
     let count = d.u32()
     if count > 1025: invalid()
     result = newJObject()
-    for i in 0..<count:
+    var remaining = count
+    while remaining > 0:
+      dec remaining
       let key = d.text(255)
       if key.len == 0 or result.hasKey(key): invalid()
       result[key] = d.node(depth + 1)
@@ -60,7 +68,10 @@ proc node(d: var Decoder; depth: int): JsonNode =
     let count = d.u32()
     if count > 1025: invalid()
     result = newJArray()
-    for i in 0..<count: result.add(d.node(depth + 1))
+    var remaining = count
+    while remaining > 0:
+      dec remaining
+      result.add(d.node(depth + 1))
   else: invalid()
 
 proc decodeLiteral*(source: string): JsonNode =

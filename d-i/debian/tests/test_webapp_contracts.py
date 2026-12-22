@@ -107,7 +107,10 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('WPE_IS_TOPLEVEL_WAYLAND', wpe)
         self.assertIn('WEBKIT_TLS_ERRORS_POLICY_FAIL', wpe)
         self.assertIn('WPE_SETTING_DARK_MODE', wpe)
-        self.assertIn('wpe_display_get_preferred_dma_buf_formats', wpe)
+        self.assertIn('wpe_display_get_preferred_buffer_formats', wpe)
+        self.assertIn('wpe_buffer_formats_get_n_groups', wpe)
+        self.assertIn('#ifdef WEBKIT_IS_CLIPBOARD_PERMISSION_REQUEST', wpe)
+        self.assertNotIn('wpe_display_get_preferred_dma_buf_formats', wpe)
         self.assertIn('webkit_website_data_manager_clear', wpe)
         self.assertIn('labwc-app//webapp-runtime (enforce)', wpe)
         # WPEPlatform 2.54+ signals live on WPEView, not WPEToplevel; async download copy; error-page loop guard.

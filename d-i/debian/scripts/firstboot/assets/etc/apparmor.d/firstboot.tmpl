@@ -34,9 +34,11 @@ profile firstboot __INSTALLER_PATH_FILE_FIRSTBOOT_HELPER__ flags=(attach_disconn
   __INSTALLER_PATH_FILE_FIRSTBOOT_HELPER__ rix,
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/dbus-broker-check rix,
   # Read-only package check; never execute an authentication dialog as root.
-  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-hyprpolkit-agent rix,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-polkit-agent rix,
   __INSTALLER_PATH_DIR_USR_LIBEXEC__/ r,
-  __INSTALLER_PATH_DIR_USR_LIBEXEC__/hyprpolkitagent r,
+  __INSTALLER_PATH_DIR_USR_LIBEXEC__/polkit-mate-authentication-agent-1 r,
+  __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/polkit-mate/ r,
+  __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/polkit-mate/polkit-mate-authentication-agent-1 r,
   # --status is read-only: journal-sealing.service owns generation.
   # Keep the verification seed readable only at its exact path; no key writes.
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/journal-sealing rix,

@@ -11,3 +11,4 @@
 
 ## Change closure
 - Update actual input, source declaration, immediate consumer and affected fixture together; preserve generated products and development-only exclusions.
+- **Production code is authoritative:** align all affected tests and fixtures under `d-i/debian/tests/` and `tools/tests/` to the codebase before checkpointing/publication (never weaken production code to fit stale tests).

@@ -5,9 +5,10 @@ Package: dbus-x11 x11-xkb-utils x11-xserver-utils xauth xinit xterm xwayland xse
 Pin: version *
 Pin-Priority: -1
 
-# Allow the Vulkan loader and development headers for libgtk-4-dev.
-# Retain the unrelated Vulkan ICD, tool, validation and wrapper exclusions.
-Package: mesa-vulkan-drivers vulkan-tools vulkan-validationlayers vulkan-validationlayers-dev vulkan-utility-libraries-dev
+# Allow the Vulkan loader, development headers for libgtk-4-dev, and Forky
+# Mesa Vulkan ICDs (version-locked to Forky src:mesa in 24-pika-graphics.pref).
+# Retain the unrelated Vulkan tool, validation and wrapper exclusions.
+Package: vulkan-tools vulkan-validationlayers vulkan-validationlayers-dev vulkan-utility-libraries-dev
 Pin: version *
 Pin-Priority: -1
 

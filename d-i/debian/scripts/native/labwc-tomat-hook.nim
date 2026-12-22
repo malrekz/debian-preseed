@@ -362,7 +362,7 @@ proc configValues(data:string; kind:string):tuple[seconds:int,enabled:bool] =
   require(data.len in 1..maxConfig and '\0' notin data and validateUtf8(data) == -1,
           "invalid Tomat configuration bytes")
   var seconds,enabled:cint
-  require(parseToml(unsafeAddr data[0],csize_t(data.len),cint(kind=="long-break"),
+  require(parseToml(unsafeAddr data[0],csize_t(data.len),(if kind=="long-break": 1.cint else: 0.cint),
                     addr seconds,addr enabled)==0,"invalid Tomat TOML configuration")
   require((enabled==0 and seconds==0) or (enabled==1 and seconds in 1..36000),
           "invalid Tomat configuration values")
@@ -477,7 +477,8 @@ proc acquireLock(dir:cint):cint =
     if status<0 or monoUs()>=deadline:
       result.closeFd()
       invalid("another Tomat break operation is still in progress")
-    sleep(25)
+    let delay=min(25'i64,(deadline-monoUs()) div 1000)
+    if delay>0:sleep(int(delay))
 
 proc run(args:seq[string]):int =
   if args.len==2 and args[0] in ["media-start","media-end"]:

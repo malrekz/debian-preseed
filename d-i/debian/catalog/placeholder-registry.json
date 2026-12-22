@@ -23479,7 +23479,6 @@
           "hooks/target/usr/local/libexec/desktop/labwc-chatgpt-log-runner.tmpl",
           "hooks/target/usr/local/libexec/desktop/labwc-greeter-output",
           "hooks/target/usr/local/libexec/desktop/labwc-gvfs-volume-monitor",
-          "hooks/target/usr/local/libexec/desktop/labwc-hyprpolkit-agent",
           "hooks/target/usr/local/libexec/desktop/labwc-notification-send.tmpl",
           "hooks/target/usr/local/libexec/desktop/labwc-output-watch",
           "hooks/target/usr/local/libexec/desktop/labwc-recovery-action-root",
@@ -29015,34 +29014,6 @@
     },
     {
       "consumer": {
-        "module": "scripts/firstboot/04-validation.sh.tmpl",
-        "source_members": [
-          "scripts/firstboot/04-validation.sh.tmpl"
-        ]
-      },
-      "default_policy": "fail-closed",
-      "encoding": "UTF-8",
-      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
-      "literal_members": [],
-      "must_be_absent_from_final_target": true,
-      "name": "INSTALLER_PATH_DIR_SYSTEMD_USER_HYPRPOLKITAGENT_DROPIN",
-      "namespace": "PATH",
-      "owner": {
-        "function": "installer_runtime_path_placeholder_map",
-        "module": "scripts/common/modules/files-logging.sh",
-        "phase": "base-stage"
-      },
-      "producer_map": "installer_runtime_path_placeholder_map",
-      "publication_kind": "firstboot",
-      "required": true,
-      "source_family": [
-        "firstboot"
-      ],
-      "syntax": "absolute-normalized-target-path",
-      "token": "__INSTALLER_PATH_DIR_SYSTEMD_USER_HYPRPOLKITAGENT_DROPIN__"
-    },
-    {
-      "consumer": {
         "module": "scripts/desktop/components/target-assets.sh",
         "source_members": [
           "scripts/desktop/components/target-assets.sh",
@@ -30216,7 +30187,7 @@
           "hooks/target/usr/libexec/install-tools/secure-boot-tool.tmpl",
           "hooks/target/usr/local/libexec/common/apt-mok-prehook",
           "hooks/target/usr/local/libexec/common/swap-fallback-setup.tmpl",
-          "hooks/target/usr/local/libexec/desktop/labwc-hyprpolkit-agent",
+          "hooks/target/usr/local/libexec/desktop/labwc-polkit-agent",
           "hooks/target/usr/local/libexec/desktop/labwc-wrap-desktop-files",
           "scripts/firstboot/assets/etc/apparmor.d/firstboot.tmpl"
         ]
@@ -30596,7 +30567,7 @@
           "scripts/native/application-log-supervisor.nim",
           "scripts/native/application/generic_prepare.nim",
           "scripts/native/application/profiles.lua",
-          "scripts/native/application/supervisor.nim",
+          "scripts/native/application/sandbox_command.nim",
           "scripts/native/application/torrent_session.nim",
           "scripts/native/application/webapp_prepare.nim",
           "scripts/native/application/webapp_supervisor.nim",
@@ -30859,9 +30830,9 @@
           "hooks/target/etc/systemd/desktop/user/hardware-tuning-nvidia-high.service",
           "hooks/target/etc/systemd/desktop/user/hardware-tuning-nvidia-performance.service",
           "hooks/target/etc/systemd/desktop/user/hardware-tuning-nvidia-silent.service",
-          "hooks/target/etc/systemd/desktop/user/hyprpolkitagent.service.d/10-labwc-session.conf",
           "hooks/target/etc/systemd/desktop/user/labwc-gvfs-volume-monitor.service",
           "hooks/target/etc/systemd/desktop/user/labwc-lock.service",
+          "hooks/target/etc/systemd/desktop/user/labwc-polkit-agent.service",
           "hooks/target/etc/systemd/desktop/user/llama-whisper-guard.path",
           "hooks/target/etc/systemd/desktop/user/llama-whisper-guard.service",
           "hooks/target/etc/systemd/desktop/user/xdg-desktop-portal-gtk.service.d/10-labwc-session.conf",
@@ -31181,8 +31152,7 @@
           "scripts/late/network-generate.pl",
           "scripts/late/software.sh.tmpl",
           "scripts/late/whisper.sh",
-          "scripts/native/application/supervisor.nim",
-          "scripts/native/application/webapp_supervisor.nim",
+          "scripts/native/application/sandbox_command.nim",
           "scripts/native/entrypoints/dbus_proxy_start.nim",
           "scripts/native/ipc/dbus_lifecycle.nim",
           "scripts/native/labwc-greeter-power.nim",
@@ -32852,7 +32822,6 @@
           "hooks/target/usr/local/libexec/desktop/labwc-greeter-session.tmpl",
           "hooks/target/usr/local/libexec/desktop/labwc-gvfs-volume-monitor",
           "hooks/target/usr/local/libexec/desktop/labwc-health-notify.tmpl",
-          "hooks/target/usr/local/libexec/desktop/labwc-hyprpolkit-agent",
           "hooks/target/usr/local/libexec/desktop/labwc-network-control-action",
           "hooks/target/usr/local/libexec/desktop/labwc-network-control-action-root",
           "hooks/target/usr/local/libexec/desktop/labwc-network-scan-action",
@@ -32862,6 +32831,7 @@
           "hooks/target/usr/local/libexec/desktop/labwc-notifications.tmpl",
           "hooks/target/usr/local/libexec/desktop/labwc-output-watch",
           "hooks/target/usr/local/libexec/desktop/labwc-panel-run",
+          "hooks/target/usr/local/libexec/desktop/labwc-polkit-agent",
           "hooks/target/usr/local/libexec/desktop/labwc-power-profile-menu",
           "hooks/target/usr/local/libexec/desktop/labwc-primary-gpg",
           "hooks/target/usr/local/libexec/desktop/labwc-recovery-action-root",
@@ -32915,8 +32885,8 @@
           "hooks/target/usr/local/sbin/desktop/labwc-notify.tmpl",
           "hooks/target/usr/local/sbin/desktop/nft-policy-generate.py",
           "hooks/target/usr/local/share/desktop/applications/code.desktop.tmpl",
-          "hooks/target/usr/local/share/desktop/applications/hyprpolkitagent.desktop.tmpl",
           "hooks/target/usr/local/share/desktop/applications/labwc-notifications.desktop.tmpl",
+          "hooks/target/usr/local/share/desktop/applications/labwc-polkit-agent.desktop.tmpl",
           "hooks/target/usr/local/share/desktop/applications/labwc-tweaks.desktop.tmpl",
           "hooks/target/usr/local/share/desktop/applications/micro.desktop.tmpl",
           "hooks/target/usr/local/share/desktop/doc/yt-dlp/CONFIGURATION.md",
@@ -57507,34 +57477,6 @@
     },
     {
       "consumer": {
-        "module": "hooks/target/usr/local/share/desktop/applications/hyprpolkitagent.desktop.tmpl",
-        "source_members": [
-          "hooks/target/usr/local/share/desktop/applications/hyprpolkitagent.desktop.tmpl"
-        ]
-      },
-      "default_policy": "fail-closed",
-      "encoding": "UTF-8",
-      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
-      "literal_members": [],
-      "must_be_absent_from_final_target": true,
-      "name": "THEME_HYPRPOLKITAGENT_LAUNCHER_ICON_NAME",
-      "namespace": "THEME",
-      "owner": {
-        "function": "installer_load_themes",
-        "module": "scripts/late/themes.sh",
-        "phase": "appearance"
-      },
-      "producer_map": "theme registry",
-      "publication_kind": "appearance",
-      "required": true,
-      "source_family": [
-        "target-asset"
-      ],
-      "syntax": "theme-schema-value",
-      "token": "__THEME_HYPRPOLKITAGENT_LAUNCHER_ICON_NAME__"
-    },
-    {
-      "consumer": {
         "module": "hooks/target/etc/skel-desktop/.config/labwc/menu.xml.tmpl",
         "source_members": [
           "hooks/target/etc/skel-desktop/.config/labwc/menu.xml.tmpl"
@@ -71122,6 +71064,34 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_OBSIDIAN_THEME__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/usr/local/share/desktop/applications/labwc-polkit-agent.desktop.tmpl",
+        "source_members": [
+          "hooks/target/usr/local/share/desktop/applications/labwc-polkit-agent.desktop.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_POLKIT_AGENT_LAUNCHER_ICON_NAME",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_POLKIT_AGENT_LAUNCHER_ICON_NAME__"
     },
     {
       "consumer": {
@@ -108175,9 +108145,9 @@
           "hooks/target/usr/local/libexec/desktop/labwc-firewall-menu",
           "hooks/target/usr/local/libexec/desktop/labwc-focuswriter-import",
           "hooks/target/usr/local/libexec/desktop/labwc-gvfs-volume-monitor",
-          "hooks/target/usr/local/libexec/desktop/labwc-hyprpolkit-agent",
           "hooks/target/usr/local/libexec/desktop/labwc-network-scan-menu",
           "hooks/target/usr/local/libexec/desktop/labwc-notifications.tmpl",
+          "hooks/target/usr/local/libexec/desktop/labwc-polkit-agent",
           "hooks/target/usr/local/libexec/desktop/labwc-recovery-action.tmpl",
           "hooks/target/usr/local/libexec/desktop/labwc-samsung-firmware-extract",
           "hooks/target/usr/local/libexec/desktop/labwc-session-state.tmpl",
@@ -108534,10 +108504,10 @@
           "hooks/target/usr/local/libexec/desktop/labwc-greeter-session.tmpl",
           "hooks/target/usr/local/libexec/desktop/labwc-gvfs-volume-monitor",
           "hooks/target/usr/local/libexec/desktop/labwc-health-notify.tmpl",
-          "hooks/target/usr/local/libexec/desktop/labwc-hyprpolkit-agent",
           "hooks/target/usr/local/libexec/desktop/labwc-network-scan-menu",
           "hooks/target/usr/local/libexec/desktop/labwc-notifications.tmpl",
           "hooks/target/usr/local/libexec/desktop/labwc-panel-run",
+          "hooks/target/usr/local/libexec/desktop/labwc-polkit-agent",
           "hooks/target/usr/local/libexec/desktop/labwc-power-profile-menu",
           "hooks/target/usr/local/libexec/desktop/labwc-primary-gpg",
           "hooks/target/usr/local/libexec/desktop/labwc-recovery-action.tmpl",
@@ -108722,10 +108692,10 @@
           "hooks/target/usr/local/libexec/desktop/labwc-greeter-session.tmpl",
           "hooks/target/usr/local/libexec/desktop/labwc-gvfs-volume-monitor",
           "hooks/target/usr/local/libexec/desktop/labwc-health-notify.tmpl",
-          "hooks/target/usr/local/libexec/desktop/labwc-hyprpolkit-agent",
           "hooks/target/usr/local/libexec/desktop/labwc-network-scan-menu",
           "hooks/target/usr/local/libexec/desktop/labwc-notifications.tmpl",
           "hooks/target/usr/local/libexec/desktop/labwc-panel-run",
+          "hooks/target/usr/local/libexec/desktop/labwc-polkit-agent",
           "hooks/target/usr/local/libexec/desktop/labwc-power-profile-menu",
           "hooks/target/usr/local/libexec/desktop/labwc-primary-gpg",
           "hooks/target/usr/local/libexec/desktop/labwc-recovery-action.tmpl",
@@ -108894,7 +108864,7 @@
     }
   ],
   "format": 2,
-  "source_fingerprint": "a7dd2a23b9f9d93813b67790b25f2f8e637f60e7cef012c1d2f6699c2f1bb178",
+  "source_fingerprint": "b520223b0be8b2fcded89ebbacc762cb7cb866744f8c41760a5731bd09e82f18",
   "source_root": "d-i/debian",
   "token_grammar": "__[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*__ with exact closing delimiters",
   "version": "2026-11-17"

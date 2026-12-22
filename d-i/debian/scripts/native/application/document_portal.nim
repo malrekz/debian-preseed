@@ -2,7 +2,7 @@
 ## Bounded response, exact account socket and mounted filesystem validation;
 ## child retirement is mandatory even when portal availability is optional.
 import std/[json,posix]
-import native_session_account, native_trusted_paths, native_serialization
+import native_session_account, native_serialization
 import native_sandbox_process, native_deadlines
 
 type PortalInterrupted* = object of CatchableError

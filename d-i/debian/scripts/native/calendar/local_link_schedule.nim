@@ -79,7 +79,9 @@ proc localLinkEpochs*(form:RemoteForm; kind:CalendarKind; zoneName:string; wall:
     candidate=following(utc,original,recurrence,max(0'i64,threshold-1))
   # Daily is the shortest recurrence; extra candidates permit a skipped
   # nonexistent/ambiguous midnight without guessing its delivery time.
-  for _ in 0..<8:
+  var dayRem = 8
+  while dayRem > 0:
+    dec dayRem
     if candidate.isNone:return
     let start=candidate.get().epoch
     if start>MaxLinkEpoch:return

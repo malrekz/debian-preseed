@@ -3,7 +3,7 @@
 import ./[private_worker, borrowed_text]
 {.compile:"ui_async.c".}
 type UiTransportCallback* = proc(transport:cint; output:BorrowedText; length:csize_t;
-                                 data:pointer) {.cdecl.}
+                                 data:pointer) {.cdecl, raises: [].}
 proc startRaw(runtime,input:cstring; length:csize_t; callback:UiTransportCallback;
               data:pointer):cint {.importc:"lc_ui_start",cdecl,header:"\"ui_async.h\"".}
 

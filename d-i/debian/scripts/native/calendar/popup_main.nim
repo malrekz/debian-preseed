@@ -19,7 +19,10 @@ type
   GtkPopupRow {.importc: "struct lc_popup_row", header: "popup_gtk.h", bycopy.} = object
     label, kind: BorrowedText
     stale, incomplete: cint
-  PopupEvent = proc(view: pointer; event: cint; value: BorrowedText; data: pointer) {.cdecl.}
+  PopupEvent = proc(view: pointer; event: cint; value: BorrowedText; data: pointer) {.cdecl, raises: [].}
+
+proc cbool(value: bool): cint {.inline.} =
+  if value: 1.cint else: 0.cint
 
 {.push importc, cdecl, header: "popup_gtk.h".}
 proc lc_popup_run(argc: cint; argv: cstringArray; callback: PopupEvent; data: pointer): cint
@@ -117,11 +120,11 @@ proc render() =
       var counts:DaySummary
       if state.monthReady:counts=state.monthReply.days[index].summary
       native[index] = GtkPopupDay(label: borrowText(labels[index].cstring),date:borrowText(dates[index].cstring),
-        outsideMonth: cint(cell.outsideMonth), today: cint(cell.today),
-        selected: cint(cell.selected), weekend: cint(cell.weekend),
+        outsideMonth: cbool(cell.outsideMonth), today: cbool(cell.today),
+        selected: cbool(cell.selected), weekend: cbool(cell.weekend),
         eventCount: cint(counts.eventCount), pendingTaskCount: cint(counts.pendingTaskCount),
         completedTaskCount: cint(counts.completedTaskCount),
-        incomplete: cint(state.monthReady and counts.completeness!=completeRange),known:cint(state.monthReady))
+        incomplete: cbool(state.monthReady and counts.completeness!=completeRange),known:cbool(state.monthReady))
     const names=["January","February","March","April","May","June","July","August","September","October","November","December"]
     lc_popup_set_month(state.view,(names[state.month.month-1] & " " & $state.month.year).cstring)
     lc_popup_set_days(state.view, addr native[0], csize_t(native.len))
@@ -136,7 +139,7 @@ proc render() =
       (if state.source==deviceLocalPopup:"Local · Calix · " else:"Fruux · ") & state.monthReply.lastUpdated
     else:"Not synced — showing the local calendar grid"
   if not state.statusRendered or status!=state.renderedStatus or pending!=state.renderedBusy:
-    lc_popup_set_status(state.view,status.cstring,cint(pending))
+    lc_popup_set_status(state.view,status.cstring,cbool(pending))
     state.renderedStatus=status
     state.renderedBusy=pending
     state.statusRendered=true
@@ -162,7 +165,7 @@ proc render() =
       rowLabels[index]=rowText(row)
       rows[index]=GtkPopupRow(label:borrowText(rowLabels[index].cstring),
         kind:borrowText(if row.kind==taskOccurrence:"task".cstring else:"event".cstring),
-        stale:0,incomplete:cint(state.dayReply.completeness!=completeRange))
+        stale:0,incomplete:cbool(state.dayReply.completeness!=completeRange))
   # GTK copies these borrowed strings synchronously; the arrays remain
   # live through the call and are never handed to a worker.
   lc_popup_set_agenda(state.view, (if rowCount > 0: addr rows[0] else: nil),
@@ -184,7 +187,7 @@ proc failPopup() {.raises: [].} =
   state.failed=true
   closePopup(state.view)
 
-proc fetch()
+proc fetch() {.raises: [CatchableError].}
 
 proc completeTransport(transport:cint; output:BorrowedText; length:csize_t; data:pointer) =
   let flight=cast[ptr PopupFlight](data)
@@ -258,10 +261,10 @@ proc completeTransport(transport:cint; output:BorrowedText; length:csize_t; data
 proc transportDone(transport:cint; output:BorrowedText; length:csize_t; data:pointer) {.cdecl, raises: [].} =
   try:
     completeTransport(transport,output,length,data)
-  except:
+  except CatchableError:
     failPopup()
 
-proc fetch() =
+proc fetch() {.raises: [CatchableError].} =
   if state.view==nil or busy() or not state.pending:return
   state.pending=false
   if not state.zoneReady or state.runtime.len==0:
@@ -408,7 +411,7 @@ proc handleEvent(view: pointer; eventCode: cint; value: BorrowedText; data: poin
 proc event(view: pointer; eventCode: cint; value: BorrowedText; data: pointer) {.cdecl, raises: [].} =
   try:
     handleEvent(view,eventCode,value,data)
-  except:
+  except CatchableError:
     failPopup()
 
 proc checkArguments(): bool =

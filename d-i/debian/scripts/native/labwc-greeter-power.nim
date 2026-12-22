@@ -14,8 +14,8 @@ const
   confirmationUs = 5_000_000'i64
 
 type
-  SourceFn = proc(data: pointer): cint {.cdecl.}
-  WatchFn = proc(pid, status: cint; data: pointer) {.cdecl.}
+  SourceFn = proc(data: pointer): cint {.cdecl, raises: [].}
+  WatchFn = proc(pid, status: cint; data: pointer) {.cdecl, raises: [].}
   Action = enum noAction, reboot, poweroff
   PowerState = object
     pending: Action
@@ -160,10 +160,12 @@ proc reportFailure(action: Action, stage: string, status: cint) =
   clearButtons()
   buttonLabel(buttons[action], if action == reboot: "Reboot failed".cstring else: "Shutdown failed".cstring)
   tooltip(buttons[action],"The power request failed. Ask an administrator to check the greeter power log.")
-  stderr.writeLine("event=greeter_power_request action=", $action,
-                   " status=failed stage=",stage," status_code=",status)
+  try:
+    stderr.writeLine("event=greeter_power_request action=", $action,
+                     " status=failed stage=",stage," status_code=",status)
+  except IOError: discard
 
-proc expired(data: pointer): cint {.cdecl.} =
+proc expired(data: pointer): cint {.cdecl, raises: [].} =
   if state.expire(monotonicUs()):
     confirmation = 0
     clearButtons()
@@ -175,7 +177,7 @@ proc expired(data: pointer): cint {.cdecl.} =
   # arrives early or GTK has been busy. This source is never a child poll.
   1
 
-proc childDone(pid, status: cint; data: pointer) {.cdecl.} =
+proc childDone(pid, status: cint; data: pointer) {.cdecl, raises: [].} =
   if pid != ownedPid or not state.running: return
   watch = 0
   ownedPid = 0
@@ -188,7 +190,7 @@ proc childDone(pid, status: cint; data: pointer) {.cdecl.} =
     state.reset()
     clearButtons()
 
-proc request(button, data: pointer) {.cdecl.} =
+proc request(button, data: pointer) {.cdecl, raises: [].} =
   let action = case cast[uint](data)
     of uint(ord(reboot)): reboot
     of uint(ord(poweroff)): poweroff
@@ -218,9 +220,11 @@ proc request(button, data: pointer) {.cdecl.} =
     if watch == 0:
       # Outcome unknown. Disable further dispatch; the fixed helper/systemd
       # owns the submitted transaction. Never cancel it or retry implicitly.
-      stderr.writeLine("event=greeter_power_request status=unknown stage=child-watch")
+      try:
+        stderr.writeLine("event=greeter_power_request status=unknown stage=child-watch")
+      except IOError: discard
 
-proc closed(widget, data: pointer) {.cdecl.} =
+proc closed(widget, data: pointer) {.cdecl, raises: [].} =
   window = nil
   cancelTimer()
   # A submitted system power request is independent of greeter presentation.

@@ -4,7 +4,7 @@ __pycache__/
 .pytest_cache/
 todo
 downloads
-
+.serena/
 # Operator-specific cloud setup script (distributed separately).
 /scripts/cloud-env-install.sh
 

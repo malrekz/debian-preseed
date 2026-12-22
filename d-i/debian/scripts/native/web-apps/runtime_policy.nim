@@ -111,25 +111,27 @@ proc decodePermissionMap(raw: string): Table[string, string] =
 proc permittedNavigation*(r: RuntimeRequest; raw: string): bool =
   ## Exact canonical origin matching for main-frame navigation.
   ## Applies navigationScope ("app" | "origins" | "http") plus authOrigins.
+  result = false
   try:
     let url = webUrl(raw)
     if url.insecure and not r.allowHttp: return false
     if url.origin == r.url.origin: return true
     if url.origin in r.authOrigins: return true
     case r.navigationScope
-    of "app": false
-    of "origins": url.origin in r.origins
-    of "http": true
-    else: false
-  except ValueError: false
+    of "app": result = false
+    of "origins": result = url.origin in r.origins
+    of "http": result = true
+    else: result = false
+  except ValueError: result = false
 
 proc permittedAuthOrigin*(r: RuntimeRequest; raw: string): bool =
   ## Restrict OAuth / login popups strictly to app origin or declared auth_origins.
+  result = false
   try:
     let url = webUrl(raw)
     if url.insecure and not r.allowHttp: return false
-    url.origin == r.url.origin or url.origin in r.authOrigins
-  except ValueError: false
+    result = url.origin == r.url.origin or url.origin in r.authOrigins
+  except ValueError: result = false
 
 proc encodeRuntime*(r: RuntimeRequest): string =
   ## Deterministic NUL-delimited encoder matching decodeRuntime().
@@ -256,7 +258,9 @@ proc decodeRuntime*(raw: string; uid: uint32): RuntimeRequest =
   let originCount = int(integerField(f[idx], 0, maxRuntimeOrigins))
   inc idx
   if idx + originCount + 2 > f.len: invalid()
-  for _ in 0..<originCount:
+  var originRem = originCount
+  while originRem > 0:
+    dec originRem
     let origin = exactOrigin(f[idx] & "/")
     if origin != f[idx] or origin == result.url.origin or origin in result.origins or
         (origin.startsWith("http://") and not result.allowHttp): invalid()
@@ -265,7 +269,9 @@ proc decodeRuntime*(raw: string; uid: uint32): RuntimeRequest =
   let authCount = int(integerField(f[idx], 0, maxRuntimeOrigins))
   inc idx
   if idx + authCount + 2 > f.len: invalid()
-  for _ in 0..<authCount:
+  var authRem = authCount
+  while authRem > 0:
+    dec authRem
     let origin = exactOrigin(f[idx] & "/")
     if origin != f[idx] or origin in result.authOrigins or
         (origin.startsWith("http://") and not result.allowHttp): invalid()
@@ -275,7 +281,9 @@ proc decodeRuntime*(raw: string; uid: uint32): RuntimeRequest =
   inc idx
   if idx + opCount * 2 + 1 != f.len: invalid()
   var seenOrigins: seq[string]
-  for _ in 0..<opCount:
+  var opRem = opCount
+  while opRem > 0:
+    dec opRem
     let origin = exactOrigin(f[idx] & "/")
     if origin != f[idx] or origin in seenOrigins: invalid()
     seenOrigins.add(origin)

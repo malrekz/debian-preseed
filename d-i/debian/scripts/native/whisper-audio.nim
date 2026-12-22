@@ -121,7 +121,9 @@ proc validWave(reader:WaveRead; size:int):bool =
       little(header,4,4)+8!=uint64(size):return false
   var offset=12
   var formatSeen,dataSeen=false
-  for _ in 0..<1024:
+  var chunkRem=1024
+  while chunkRem>0:
+    dec chunkRem
     if offset==size:break
     if offset+8>size:return false
     let chunk=reader(offset,8)
@@ -151,6 +153,7 @@ proc validWave(reader:WaveRead; size:int):bool =
   formatSeen and dataSeen and offset==size
 
 proc completedWav*(path:string):bool =
+  result = false
   let fd=posix.open(path.cstring,O_RDONLY or linuxOpenNoFollow or O_NONBLOCK or O_CLOEXEC)
   if fd<0:return false
   defer:discard posix.close(fd)
@@ -158,13 +161,13 @@ proc completedWav*(path:string):bool =
   if fstat(fd,st)!=0 or not S_ISREG(st.st_mode) or st.st_uid!=getuid() or
       st.st_nlink!=1 or st.st_size<=44 or st.st_size>16*1024*1024:return false
   proc reader(offset,count:int):string =
-    result=newString(count)
+    result = newString(count)
     if waveReadRaw(fd,addr result[0],csize_t(count),int64(offset))!=0:result.setLen(0)
   if not validWave(reader,int(st.st_size)):return false
   # Reject changes and replacements observed during validation; not a writer lock.
   var after,named: Stat
   if fstat(fd,after)!=0 or lstat(path.cstring,named)!=0:return false
-  after.st_dev==st.st_dev and after.st_ino==st.st_ino and after.st_size==st.st_size and
+  result = after.st_dev==st.st_dev and after.st_ino==st.st_ino and after.st_size==st.st_size and
     after.st_uid==st.st_uid and after.st_mode==st.st_mode and after.st_nlink==1 and
     after.st_mtim.tv_sec==st.st_mtim.tv_sec and after.st_mtim.tv_nsec==st.st_mtim.tv_nsec and
     after.st_ctim.tv_sec==st.st_ctim.tv_sec and after.st_ctim.tv_nsec==st.st_ctim.tv_nsec and

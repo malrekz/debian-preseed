@@ -16,9 +16,12 @@ type
     red, green, blue, alpha: cfloat
   ConstRGBA {.importc: "const GdkRGBA*".} = ptr GdkRGBA
   GtkRgba = distinct ConstRGBA
-  GCallback = proc() {.cdecl.}
+  GCallback = proc() {.cdecl, raises: [].}
   WorkerCallback = proc(transport, status: cint; output: cstring; outputLen: csize_t;
-    diagnostics: cstring; diagnosticLen: csize_t; data: pointer) {.cdecl.}
+    diagnostics: cstring; diagnosticLen: csize_t; data: pointer) {.cdecl, raises: [].}
+
+proc cbool(value: bool): cint {.inline.} =
+  if value: 1.cint else: 0.cint
 
 proc editorStart(worker, input: cstring; length: csize_t; mutation: cint;
   callback: WorkerCallback; data: pointer): cint
@@ -180,28 +183,28 @@ proc updateControls(counts: tuple[dirty, blocked: int]) =
   if window == nil: return
   let loaded = state.fields.len > 0
   let ready = loaded and not busy and not mustRefresh and state.recovery == "none"
-  setSensitive(controls, cint(loaded and not busy))
-  setSensitive(refreshButton, cint(not busy))
-  setSensitive(saveButton, cint(ready and counts.dirty > 0 and counts.blocked == 0))
-  setSensitive(recoverButton, cint(recoveryReady(state, busy, mustRefresh)))
-  setSensitive(discardAllButton, cint(not busy and counts.dirty > 0))
-  setSensitive(closeButton, cint(not busy))
-  setSensitive(previewButton, cint(ready and component() notin ["", "DESKTOP"] and
+  setSensitive(controls, cbool(loaded and not busy))
+  setSensitive(refreshButton, cbool(not busy))
+  setSensitive(saveButton, cbool(ready and counts.dirty > 0 and counts.blocked == 0))
+  setSensitive(recoverButton, cbool(recoveryReady(state, busy, mustRefresh)))
+  setSensitive(discardAllButton, cbool(not busy and counts.dirty > 0))
+  setSensitive(closeButton, cbool(not busy))
+  setSensitive(previewButton, cbool(ready and component() notin ["", "DESKTOP"] and
     selection(presetDrop) >= 0))
-  setSensitive(extensionButton, cint(ready))
+  setSensitive(extensionButton, cbool(ready))
   let desktopIndex = selection(desktopChoice)
-  setSensitive(desktopApply, cint(ready and counts.dirty == 0 and
+  setSensitive(desktopApply, cbool(ready and counts.dirty == 0 and
     desktopIndex >= 0 and desktopIndex < desktopIds.len))
-  setSensitive(desktopReset, cint(ready and counts.dirty == 0))
+  setSensitive(desktopReset, cbool(ready and counts.dirty == 0))
   let key = fieldKey()
   if key != "" and state.fields.hasKey(key):
-    let field = state.fields[key]
+    let field = state.fields.getOrDefault(key)
     let editable = fieldEditable(field)
-    setSensitive(valueEntry, cint(editable))
-    setSensitive(picker, cint(editable and field.kind notin {fkAlpha, fkDecimal}))
-    setSensitive(resetField, cint(editable))
-    setSensitive(discardField, cint(not busy and field.dirty))
-    setSensitive(keepConflict, cint(editable and field.conflict))
+    setSensitive(valueEntry, cbool(editable))
+    setSensitive(picker, cbool(editable and field.kind notin {fkAlpha, fkDecimal}))
+    setSensitive(resetField, cbool(editable))
+    setSensitive(discardField, cbool(not busy and field.dirty))
+    setSensitive(keepConflict, cbool(editable and field.conflict))
   else:
     for widget in [valueEntry, picker, resetField, discardField, keepConflict]:
       setSensitive(widget, 0)
@@ -279,10 +282,10 @@ proc showField() =
   let key = fieldKey()
   withSync:
     if key != "" and state.fields.hasKey(key):
-      let field = state.fields[key]
+      let field = state.fields.getOrDefault(key)
       editableSet(valueEntry, field.draft.cstring)
-      setVisible(picker, cint(field.kind notin {fkAlpha, fkDecimal}))
-      dialogAlpha(colorButtonDialog(picker), cint(field.kind notin {fkHash6, fkHex6, fkSwaylockRgb}))
+      setVisible(picker, cbool(field.kind notin {fkAlpha, fkDecimal}))
+      dialogAlpha(colorButtonDialog(picker), cbool(field.kind notin {fkHash6, fkHex6, fkSwaylockRgb}))
       let previewable = validDraft(field, field.draft) and previewColor(field)
       if not previewable:
         var fallback: GdkRGBA
@@ -309,7 +312,7 @@ proc rebuildFields() =
     labels.add(if category.len == 0: field.category & " - " & field.label else: field.label)
   withSync:
     setOptions(fieldDrop, labels, identityIndex(visibleKeys, previous, 0))
-    setSensitive(fieldDrop, cint(visibleKeys.len > 0))
+    setSensitive(fieldDrop, cbool(visibleKeys.len > 0))
   showField()
 
 proc rebuildCategories() =
@@ -357,9 +360,9 @@ proc rebuildPresets() =
 
 proc switchComponent() =
   let desktop = component() == "DESKTOP"
-  setVisible(desktopPanel, cint(desktop))
-  setVisible(fieldPanel, cint(not desktop))
-  setVisible(fieldNavigation, cint(not desktop))
+  setVisible(desktopPanel, cbool(desktop))
+  setVisible(fieldPanel, cbool(not desktop))
+  setVisible(fieldNavigation, cbool(not desktop))
   if desktop: rebuildDesktop()
   else:
     rebuildPresets()
@@ -383,7 +386,7 @@ proc nextGeneration(): int =
 
 proc startRequest(request: JsonNode)
 proc workerDone(transport, exitStatus: cint; output: cstring; outputLen: csize_t;
-    diagnostics: cstring; diagnosticLen: csize_t; data: pointer) {.cdecl.}
+    diagnostics: cstring; diagnosticLen: csize_t; data: pointer) {.cdecl, raises: [].}
 
 proc startRequest(request: JsonNode) =
   if busy: return
@@ -394,7 +397,7 @@ proc startRequest(request: JsonNode) =
   let mutation = pendingAction in ["apply", "desktop", "recover", "recover-desktop"]
   busy = true
   applicationHold(app)
-  if editorStart(WorkerPath.cstring, raw.cstring, csize_t(raw.len), cint(mutation),
+  if editorStart(WorkerPath.cstring, raw.cstring, csize_t(raw.len), cbool(mutation),
                  workerDone, nil) == 0:
     busy = false
     applicationRelease(app)
@@ -414,7 +417,7 @@ proc responseBytes(data: cstring; count: csize_t): string =
   if count > 0: copyMem(addr result[0], cast[pointer](data), int(count))
 
 proc workerDone(transport, exitStatus: cint; output: cstring; outputLen: csize_t;
-    diagnostics: cstring; diagnosticLen: csize_t; data: pointer) {.cdecl.} =
+    diagnostics: cstring; diagnosticLen: csize_t; data: pointer) {.cdecl, raises: [].} =
   let heldApp=app
   defer:applicationRelease(heldApp)
   let action = pendingAction
@@ -480,10 +483,10 @@ proc workerDone(transport, exitStatus: cint; output: cstring; outputLen: csize_t
     if window!=nil:
       setSensitive(controls,0)
       setSensitive(saveButton,0)
-      setSensitive(refreshButton,cint(not busy))
+      setSensitive(refreshButton,cbool(not busy))
       status("Interface update failed; refresh before retrying.")
 
-proc onComponent(widget, spec, data: pointer) {.cdecl.} =
+proc onComponent(widget, spec, data: pointer) {.cdecl, raises: [].} =
   if not syncing and not busy:
     try:
       # Search is scoped to the current component, not a hidden global
@@ -494,14 +497,14 @@ proc onComponent(widget, spec, data: pointer) {.cdecl.} =
     except CatchableError:
       status("Component selection could not be loaded.")
 
-proc onCategory(widget, spec, data: pointer) {.cdecl.} =
+proc onCategory(widget, spec, data: pointer) {.cdecl, raises: [].} =
   if not syncing and not busy:
     try:
       rememberedCategories[component()] = currentCategory()
       rebuildFields()
     except CatchableError: status("Category selection could not be loaded.")
 
-proc onField(widget, spec, data: pointer) {.cdecl.} =
+proc onField(widget, spec, data: pointer) {.cdecl, raises: [].} =
   if not syncing and not busy:
     try:
       let key = fieldKey()
@@ -509,12 +512,12 @@ proc onField(widget, spec, data: pointer) {.cdecl.} =
       showField()
     except CatchableError: status("Field selection could not be loaded.")
 
-proc onSearch(widget, data: pointer) {.cdecl.} =
+proc onSearch(widget, data: pointer) {.cdecl, raises: [].} =
   if not syncing and not busy:
     try: rebuildFields()
     except CatchableError: status("Field search could not be updated.")
 
-proc onValue(widget, data: pointer) {.cdecl.} =
+proc onValue(widget, data: pointer) {.cdecl, raises: [].} =
   if syncing or busy: return
   try:
     let key = fieldKey()
@@ -537,7 +540,7 @@ proc onValue(widget, data: pointer) {.cdecl.} =
       setSensitive(controls,0)
       setSensitive(saveButton,0)
 
-proc onColor(widget, spec, data: pointer) {.cdecl.} =
+proc onColor(widget, spec, data: pointer) {.cdecl, raises: [].} =
   if syncing or busy: return
   try:
     let key = fieldKey()
@@ -552,35 +555,35 @@ proc onColor(widget, spec, data: pointer) {.cdecl.} =
     editableSet(valueEntry, value.cstring) # normal edit path
   except CatchableError: status("Picker value is not supported by this native field.")
 
-proc onResetField(widget, data: pointer) {.cdecl.} =
+proc onResetField(widget, data: pointer) {.cdecl, raises: [].} =
   try:
     let key = fieldKey()
     if key != "" and fieldEditable(state.fields[key]):
       editableSet(valueEntry, state.fields[key].defaultValue.cstring)
   except CatchableError: status("Field reset was not staged.")
 
-proc onDiscardField(widget, data: pointer) {.cdecl.} =
+proc onDiscardField(widget, data: pointer) {.cdecl, raises: [].} =
   try:
     let key = fieldKey()
     if key != "" and not busy: resolveField(state, key, false)
     showField()
   except CatchableError: status("Draft could not be discarded.")
 
-proc onKeepField(widget, data: pointer) {.cdecl.} =
+proc onKeepField(widget, data: pointer) {.cdecl, raises: [].} =
   try:
     let key = fieldKey()
     if key != "" and not busy: resolveField(state, key, true)
     showField()
   except CatchableError: status("Field conflict could not be resolved.")
 
-proc onPreset(widget, spec, data: pointer) {.cdecl.} =
+proc onPreset(widget, spec, data: pointer) {.cdecl, raises: [].} =
   if not syncing and not busy:
     let index = selection(presetDrop)
     if index >= 0 and index < presetIds.len:
       rememberedPresets[component()] = presetIds[index]
     updateControls()
 
-proc onPreview(widget, data: pointer) {.cdecl.} =
+proc onPreview(widget, data: pointer) {.cdecl, raises: [].} =
   try:
     if busy or mustRefresh or state.recovery != "none": return
     previewComponent = component()
@@ -592,18 +595,18 @@ proc onPreview(widget, data: pointer) {.cdecl.} =
     startRequest(request)
   except CatchableError: status("Preset could not be staged.")
 
-proc onExtension(widget, data: pointer) {.cdecl.} =
+proc onExtension(widget, data: pointer) {.cdecl, raises: [].} =
   try:
     if not busy and not mustRefresh and state.recovery == "none":
       startRequest(reply(nextGeneration(), "extension"))
   except CatchableError: status("Extension preview could not be started.")
 
-proc onDesktopTarget(widget, spec, data: pointer) {.cdecl.} =
+proc onDesktopTarget(widget, spec, data: pointer) {.cdecl, raises: [].} =
   if not syncing and not busy:
     try: rebuildDesktop()
     except CatchableError: status("Desktop choice could not be loaded.")
 
-proc onDesktopChoice(widget, spec, data: pointer) {.cdecl.} =
+proc onDesktopChoice(widget, spec, data: pointer) {.cdecl, raises: [].} =
   if not syncing and not busy: updateControls()
 
 proc applyDesktopChoice(resetAll: bool) =
@@ -618,31 +621,31 @@ proc applyDesktopChoice(resetAll: bool) =
   request["proof"] = %state.selectionProof
   startRequest(request)
 
-proc onDesktopApply(widget, data: pointer) {.cdecl.} =
+proc onDesktopApply(widget, data: pointer) {.cdecl, raises: [].} =
   try: applyDesktopChoice(false)
   except CatchableError: status("Desktop choice could not be applied.")
 
-proc onDesktopReset(widget, data: pointer) {.cdecl.} =
+proc onDesktopReset(widget, data: pointer) {.cdecl, raises: [].} =
   try: applyDesktopChoice(true)
   except CatchableError: status("Desktop reset could not be applied.")
 
-proc onRefresh(widget, data: pointer) {.cdecl.} =
+proc onRefresh(widget, data: pointer) {.cdecl, raises: [].} =
   if not busy:
     try: refresh()
     except CatchableError: status("Refresh could not be started.")
 
-proc onSave(widget, data: pointer) {.cdecl.} =
+proc onSave(widget, data: pointer) {.cdecl, raises: [].} =
   try:
     if not busy and not mustRefresh: startRequest(applyRequest(state, nextGeneration()))
   except CatchableError: status("Resolve incomplete or conflicting drafts before saving.")
 
-proc onRecover(widget, data: pointer) {.cdecl.} =
+proc onRecover(widget, data: pointer) {.cdecl, raises: [].} =
   try:
     if recoveryReady(state, busy, mustRefresh):
       startRequest(reply(nextGeneration(), if state.recovery == "fields": "recover" else: "recover-desktop"))
   except CatchableError: status("Recovery could not be started.")
 
-proc onDiscardAll(widget, data: pointer) {.cdecl.} =
+proc onDiscardAll(widget, data: pointer) {.cdecl, raises: [].} =
   if not busy:
     for key, field in state.fields.mpairs:
       field.draft = field.baseline
@@ -651,10 +654,10 @@ proc onDiscardAll(widget, data: pointer) {.cdecl.} =
     showField()
     status("All unsaved drafts discarded.")
 
-proc onClose(widget, data: pointer) {.cdecl.} =
+proc onClose(widget, data: pointer) {.cdecl, raises: [].} =
   if window != nil: windowClose(window)
 
-proc closeRequest(widget, data: pointer): cint {.cdecl.} =
+proc closeRequest(widget, data: pointer): cint {.cdecl, raises: [].} =
   if busy:
     status("Wait for the current operation to finish; it will not be cancelled by closing.")
     return 1
@@ -663,7 +666,7 @@ proc closeRequest(widget, data: pointer): cint {.cdecl.} =
     return 1
   0
 
-proc removed(application, gone, data: pointer) {.cdecl.} =
+proc removed(application, gone, data: pointer) {.cdecl, raises: [].} =
   if gone == window:
     window = nil
     statusLabel = nil
@@ -690,7 +693,7 @@ proc makeButton(parent: pointer; title: cstring; cb: GCallback): pointer =
   append(parent, result)
   connect(result, "clicked", cb)
 
-proc activate(application, data: pointer) {.cdecl.} =
+proc activate(application, data: pointer) {.cdecl, raises: [].} =
   if window != nil:
     windowPresent(window)
     return

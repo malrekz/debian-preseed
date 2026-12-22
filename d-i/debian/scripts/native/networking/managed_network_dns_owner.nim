@@ -244,13 +244,15 @@ proc observeDnsRole*(graph:DnsGraphOwner; role:DnsOwnerRole):ServiceExecState =
     failGraph(graph,graph.deadline)
   of sePending:discard
 
-proc dnsProbeOperation(raw:pointer):cint {.cdecl.} =
+proc dnsProbeOperation(raw:pointer):cint {.cdecl, raises: [].} =
+  result = -1
   if raw==nil:return -1
   let context=cast[ptr DnsProbeContext](raw)
   try:
     if remainingMillis(context.deadline)<=0 or qualifyDescriptorReceipt()!=0:return -1
-    if probeDnsService(context.dns,context.role,-1.cint,context.deadline):0 else: -1
-  except CatchableError: -1
+    result = (if probeDnsService(context.dns,context.role,-1.cint,context.deadline): 0.cint else: -1.cint)
+  except CatchableError:
+    result = -1
 
 proc startDnsQualification*(graph:DnsGraphOwner; role:DnsOwnerRole;
                              identity:DnsServiceIdentity; sink:cint) =
@@ -372,7 +374,7 @@ proc dnsRoleNftIdentity*(graph:DnsGraphOwner; role:DnsOwnerRole):DnsNftIdentity 
   let row=graph.roles[roleIndex(role)]
   check(row.phase in {drListeners,drProbing,drVerified} and row.identity.pin.fd>=3 and
     row.identity.pin.inode!=0 and row.identity.uid!=0,"dns.owner","DNS role cgroup identity unavailable")
-  row.identity
+  DnsNftIdentity(pin:row.identity.pin,uid:row.identity.uid)
 
 proc dnsRoleProcessIdentity*(graph:DnsGraphOwner; role:DnsOwnerRole;
                               deadline:int64):tuple[scope,device,inode:uint64] =

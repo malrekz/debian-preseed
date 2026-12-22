@@ -1,4 +1,7 @@
 /* Public GLib/GIO identity and URI ABI; no browser, file or bus access. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <gio/gio.h>
 #include <string.h>
 

@@ -1079,8 +1079,8 @@ proc transportSelfTest*(): bool =
       @[@[0,1,2,3],@[4,5,6,7]]:return false
   let smallPlan=DataPlanePlan(privateProxy:true,workers:1,processes: @[
     EngineProcess(group:0,backend:BackendStrategy(driver:dkTproxy,workers:1))])
-  if engineCpuPlan(smallPlan,[0,1,2,3],[0,0,1,2,3,65])!= @[@[1]]:return false
-  if engineCpuPlan(smallPlan,[0],[0,0,0,0])!= @[@[0]]:return false
+  if engineCpuPlan(smallPlan,[0,1,2,3],[0,0,1,2,3,65]) != @[@[1]]:return false
+  if engineCpuPlan(smallPlan,[0],[0,0,0,0]) != @[@[0]]:return false
   var cpuRefused=false
   try:discard engineCpuPlan(groupPlan,[0,1,2,3,4,5,6],[])
   except ValueError:cpuRefused=true

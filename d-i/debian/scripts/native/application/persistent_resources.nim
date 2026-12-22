@@ -1411,7 +1411,7 @@ proc obsidianRegistryUpdate*(data,vaultPath:string; timestamp:int64):string =
   let vaults=if registry.hasKey("vaults"):registry["vaults"] else:newJObject()
   if vaults.kind!=JObject:reject()
   var found,alreadyOpen:bool
-  for _,entry in vaults.pairs:
+  for entry in vaults.fields.values:
     if entry.kind!=JObject:reject()
     if entry.hasKey("path") and entry["path"].kind==JString and
         entry["path"].getStr()==vaultPath:found=true
@@ -1506,9 +1506,6 @@ proc bindDirectory(mounts:var seq[string]; path:string) =
 
 proc isDirectory(mount:HomeMount):bool =
   mount.kind in {homeOptionalRoDirectory,homeOptionalRwDirectory}
-
-proc isWritable(mount:HomeMount):bool =
-  mount.kind in {homeRequiredRwFile,homeOptionalRwDirectory}
 
 proc mediaDirectory(account:DesktopAccount; systemUid:uint32; root:string):string =
   if account.name.len notin 1..64 or
@@ -1681,22 +1678,6 @@ proc ensureDatabaseState*(directory:string; account:DesktopAccount; systemUid,gi
   discard databasePath(directory,account,pool)
   if databasePrepareRaw(pool.cstring,account.name.cstring,directory.cstring,
                         account.uid,systemUid,gid)!=0:reject()
-
-proc hasWritableBind*(mounts:openArray[string]; path:string):bool =
-  # Native mount vectors contain ordered option/operand groups. Match exact
-  # self-binds; a read-only parent or a different destination is insufficient.
-  var i=0
-  while i<mounts.len:
-    case mounts[i]
-    of "--bind","--ro-bind","--dev-bind","--bind-try","--ro-bind-try","--dev-bind-try","--symlink","--chmod":
-      if i+2>=mounts.len:reject()
-      if mounts[i]=="--bind" and mounts[i+1]==path and mounts[i+2]==path:return true
-      i+=3
-    of "--dir","--tmpfs","--proc","--dev","--perms":
-      if i+1>=mounts.len:reject()
-      i+=2
-    else:reject()
-  false
 
 proc prepareAbsoluteResources*(profile:AppProfile; account:DesktopAccount; systemUid:uint32;
     databasePool="__INSTALLER_PATH_DIR_POOL__";
@@ -1976,17 +1957,19 @@ proc privacyMountLayout*(profile:AppProfile; account:DesktopAccount; backend,mod
         "__INSTALLER_PATH_DIR_SYS__/devices/virtual/block","__INSTALLER_PATH_DIR_SYS__/devices/virtual/dmi/id",
         "__INSTALLER_PATH_DIR_SYS__/devices/virtual/net","__INSTALLER_PATH_DIR_SYS__/firmware"]:
       if dirExists(path) and not symlinkExists(path):result.add(["--tmpfs",path])
-    if not audioDenied(preferences):
-      let root=rootRaw(account.runtime.cstring,account.uid)
-      if root<0:reject()
-      defer:discard closeRaw(root)
-      for path in ["pipewire-0","pulse/native"]:
-        let status=runtimeMountRaw(root,account.runtime.cstring,path.cstring,account.uid,0)
-        if status<0:reject()
-        if status==1:
-          let source=account.runtime & "/" & path
-          addDirectoryChain(result,source.parentDir)
-          result.add(["--bind",source,source])
+    # Fixed PipeWire/Pulse sockets are backend-owned outside Schema 2
+    # runtime_members (audio_playback/microphone keys are rejected by policy).
+    # PurePrivacy (backend=="privacy" or mode=="pure-privacy") never reaches this block.
+    let root=rootRaw(account.runtime.cstring,account.uid)
+    if root<0:reject()
+    defer:discard closeRaw(root)
+    for path in ["pipewire-0","pulse/native"]:
+      let status=runtimeMountRaw(root,account.runtime.cstring,path.cstring,account.uid,0)
+      if status<0:reject()
+      if status==1:
+        let source=account.runtime & "/" & path
+        addDirectoryChain(result,source.parentDir)
+        result.add(["--bind",source,source])
 
 ## Native-owned launch-local browser policy snapshots. Every created object
 ## is recorded and retired by inode, in reverse order, without recursive
@@ -2155,7 +2138,7 @@ proc stageBrowserEntry(stage:var BrowserResources; parent:cint; name,data:string
                        directory:bool; uid:uint32):cint =
   if not validRelative(name) or '/' in name or stage.entries.len>=140:reject()
   var entry=BrowserEntry(parent:parent,name:name,directory:directory)
-  result=browserEntry(parent,name.cstring,cint(ord(directory)),uid,addr entry.device,
+  result=browserEntry(parent,name.cstring,(if directory: 1.cint else: 0.cint),uid,addr entry.device,
     addr entry.inode,data.cstring,csize_t(data.len))
   # An identity is recorded even if a partial write failed, so cleanup can
   # safely retire the exact file; creation with unknown identity is retained.
@@ -2172,7 +2155,7 @@ proc verifyBrowserResources*(stage:BrowserResources; uid:uint32) =
   if stage.entries.len==0 or browserMatches(current,stage.leaf.cstring,1,uid,
       stage.entries[0].device,stage.entries[0].inode)!=0:reject()
   for entry in stage.entries:
-    if browserMatches(entry.parent,entry.name.cstring,cint(ord(entry.directory)),uid,
+    if browserMatches(entry.parent,entry.name.cstring,(if entry.directory: 1.cint else: 0.cint),uid,
         entry.device,entry.inode)!=0:reject()
 
 proc closeBrowserResources*(stage:var BrowserResources; uid:uint32; confirmed:bool):bool =
@@ -2183,7 +2166,7 @@ proc closeBrowserResources*(stage:var BrowserResources; uid:uint32; confirmed:bo
   if result and stage.entries.len>0:
     for i in countdown(stage.entries.high,0):
       let entry=stage.entries[i]
-      if browserRemove(entry.parent,entry.name.cstring,cint(ord(entry.directory)),uid,
+      if browserRemove(entry.parent,entry.name.cstring,(if entry.directory: 1.cint else: 0.cint),uid,
           entry.device,entry.inode)!=0:
         result=false
         break
@@ -2250,7 +2233,8 @@ proc prepareBrowserResources*(stage:var BrowserResources; profile:AppProfile;
   var vendorMounts:seq[string]
   if profile.id=="mullvad-browser":
     var members:seq[string]
-    for kind,leaf in walkDir(target,relative=true,checkDir=true):
+    for entry in walkDir(target,relative=true,checkDir=true):
+      let leaf = entry.path
       if members.len>=128 or not validRelative(leaf) or '/' in leaf:reject()
       members.add(leaf)
     members.sort()

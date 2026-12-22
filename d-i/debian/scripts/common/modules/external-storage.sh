@@ -9,11 +9,12 @@
 
 
 external_tools_ready() (
-  if ! command -v blkid >/dev/null 2>&1; then
+  if ! external_blkid_supports_lowlevel_export; then
     command -v anna-install >/dev/null 2>&1 || exit 1
     anna-install util-linux-udeb >/dev/null 2>&1 || exit 1
+    hash -r 2>/dev/null || true
   fi
-  command -v blkid >/dev/null 2>&1 || exit 1
+  external_blkid_supports_lowlevel_export || exit 1
   if ! grep -qw btrfs /proc/filesystems; then
     command -v modprobe >/dev/null 2>&1 || exit 1
     modprobe btrfs >/dev/null 2>&1 || exit 1
@@ -458,7 +459,10 @@ installer_external_cache_prepare() (
   [ "${EXTERNAL_CACHE_LABEL:-DEBIAN_CACHE}" = DEBIAN_CACHE ] || exit 2
   if [ "$stage" = preflight ] || [ "$acquisition_mode" = offline ]; then
     # Do not ask anna to retrieve tools from a network before deciding offline.
-    command -v blkid >/dev/null 2>&1 || exit 1
+    if ! external_blkid_supports_lowlevel_export; then
+      command -v blkid >/dev/null 2>&1 || exit 1
+      installer_warn 'util-linux blkid (-p -o export) unavailable in preflight/offline; using bounded fallback parser' || :
+    fi
     if ! grep -qw btrfs /proc/filesystems; then
       command -v modprobe >/dev/null 2>&1 && modprobe btrfs >/dev/null 2>&1 || exit 1
     fi

@@ -17,7 +17,7 @@ proc electronArguments*(app: string; mode: LaunchMode; graphics: EffectiveGraphi
   let jsFlags = "--js-flags=--max-old-space-size=" & $policy.oldSpace
   let software = (not graphics.acceleration) or (graphics.renderer == "software")
   let useVulkan = (not software) and graphics.vulkan
-  var disabled = if mode == modePurePrivacy: newSeq[string]() else: @policy.disabled
+  var disabled = if mode == modePurePrivacy: newSeq[string]() else: policy.disabled
   const vulkanDisable = ["Vulkan", "DefaultANGLEVulkan", "VulkanFromANGLE"]
   if useVulkan:
     disabled = filterOut(disabled, vulkanDisable)
@@ -63,7 +63,7 @@ proc electronArguments*(app: string; mode: LaunchMode; graphics: EffectiveGraphi
         for flag in policy.intelExtra: result.addUnique(flag)
       elif mode == modeNvidia:
         for flag in policy.nvidiaExtra: result.addUnique(flag)
-        result.addUnique(nvidiaVideo)
+        for flag in nvidiaVideo: result.addUnique(flag)
       if not graphics.videoDecode:
         result.addUnique("--disable-accelerated-video-decode")
       if not graphics.videoEncode:
@@ -75,7 +75,7 @@ proc electronArguments*(app: string; mode: LaunchMode; graphics: EffectiveGraphi
         for flag in policy.intelExtra: result.addUnique(flag)
       elif mode == modeNvidia:
         for flag in policy.nvidiaExtra: result.addUnique(flag)
-        result.addUnique(nvidiaVideo)
+        for flag in nvidiaVideo: result.addUnique(flag)
       if not graphics.videoDecode:
         result.addUnique("--disable-accelerated-video-decode")
       if not graphics.videoEncode:

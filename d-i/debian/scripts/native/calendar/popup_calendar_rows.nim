@@ -96,7 +96,9 @@ proc expandLocal*(record:CalendarSeries; first,last:CivilDate; zone,utc:LocalZon
     of remoteOnce:0
   # Bounded by actual candidates, not elapsed years. Missing calendar dates
   # (31st in shorter months, February 29 in nonleap years) are skipped.
-  for _ in 0..MaxRows:
+  var rowRem = MaxRows + 1
+  while rowRem > 0:
+    dec rowRem
     var date: CivilDate
     case record.form.recurrence
     of remoteDaily,remoteWeekly:

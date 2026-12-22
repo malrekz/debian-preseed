@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 MAX_ARCHIVE = 128 * 1024 * 1024
 MAX_ARCHIVES = 2 * 1024 * 1024 * 1024
@@ -288,57 +289,59 @@ def configure(work):
             raise ValueError("invalid selected package")
         selected.append((name, version, arch, filename))
     # No live repository configuration, download, upgrade or removal.
-    options = ["/usr/bin/apt-get", "--no-download", "--no-remove", "--no-install-recommends",
-               "-o", "Dir::Etc::sourcelist=/dev/null", "-o", "Dir::Etc::sourceparts=-",
-               "-o", "DPkg::Lock::Timeout=0"]
-    # Prefer the largest satisfiable group. If it contains an unavailable
-    # dependency, try only a bounded number of smaller independent cohorts.
-    groups = [selected]
-    attempts = configured = 0
-    expected = dict(before)
-    wanted_manual = {name.removesuffix(":amd64") for name in initial_manual}
-    while groups and attempts < 16:
-        group = groups.pop(0)
-        attempts += 1
-        args = [str(work / "packages" / item[3]) for item in group]
-        simulation = native(options + ["-s", "install"] + args, check=False)
-        text = simulation.stdout.decode("ascii", errors="strict")
-        wanted = {item[0] for item in group}
-        proposed = set()
-        safe = simulation.returncode == 0
-        for line in text.splitlines():
-            if line.startswith(("Remv ", "Purg ")):
-                safe = False
-            if line.startswith("Inst "):
-                fields = line.split()
-                package = fields[1].split(":")[0]
-                if package not in wanted or fields[2].startswith("["):
+    with tempfile.TemporaryDirectory(prefix="apt-empty-sourceparts-") as empty_parts:
+        options = ["/usr/bin/apt-get", "--no-download", "--no-remove", "--no-install-recommends",
+                   "-o", "Dir::Etc::sourcelist=/dev/null",
+                   "-o", f"Dir::Etc::sourceparts={empty_parts}",
+                   "-o", "DPkg::Lock::Timeout=0"]
+        # Prefer the largest satisfiable group. If it contains an unavailable
+        # dependency, try only a bounded number of smaller independent cohorts.
+        groups = [selected]
+        attempts = configured = 0
+        expected = dict(before)
+        wanted_manual = {name.removesuffix(":amd64") for name in initial_manual}
+        while groups and attempts < 16:
+            group = groups.pop(0)
+            attempts += 1
+            args = [str(work / "packages" / item[3]) for item in group]
+            simulation = native(options + ["-s", "install"] + args, check=False)
+            text = simulation.stdout.decode("ascii", errors="strict")
+            wanted = {item[0] for item in group}
+            proposed = set()
+            safe = simulation.returncode == 0
+            for line in text.splitlines():
+                if line.startswith(("Remv ", "Purg ")):
                     safe = False
-                proposed.add(package)
-        if not safe or proposed != wanted:
-            if len(group) > 1:
-                middle = len(group) // 2
-                groups.extend([group[:middle], group[middle:]])
-            continue
-        # No retry after an actual native package mutation. A failed stage
-        # is discarded wholesale by the shell owner.
-        native(options + ["-y", "install"] + args)
-        expected.update({(name, arch): version for name, version, arch, _ in group})
-        if installed() != expected or native(["/usr/bin/dpkg", "--audit"]).stdout:
-            raise ValueError("configured package set differs from planned cohort")
-        auto = [name if arch == "all" else f"{name}:{arch}"
-                for name, _, arch, _ in group
-                if name not in manual and f"{name}:{arch}" not in manual]
-        if auto:
-            native(["/usr/bin/apt-mark", "auto"] + auto)
-        def canonical(names):
-            return {name.removesuffix(":amd64") for name in names}
-        wanted_manual.update(name for name, _, arch, _ in group
-                             if name in manual or f"{name}:{arch}" in manual)
-        observed = native(["/usr/bin/apt-mark", "showmanual"]).stdout.decode("ascii").splitlines()
-        if canonical(observed) != wanted_manual:
-            raise ValueError("configured package manual selection differs")
-        configured += len(group)
+                if line.startswith("Inst "):
+                    fields = line.split()
+                    package = fields[1].split(":")[0]
+                    if package not in wanted or fields[2].startswith("["):
+                        safe = False
+                    proposed.add(package)
+            if not safe or proposed != wanted:
+                if len(group) > 1:
+                    middle = len(group) // 2
+                    groups.extend([group[:middle], group[middle:]])
+                continue
+            # No retry after an actual native package mutation. A failed stage
+            # is discarded wholesale by the shell owner.
+            native(options + ["-y", "install"] + args)
+            expected.update({(name, arch): version for name, version, arch, _ in group})
+            if installed() != expected or native(["/usr/bin/dpkg", "--audit"]).stdout:
+                raise ValueError("configured package set differs from planned cohort")
+            auto = [name if arch == "all" else f"{name}:{arch}"
+                    for name, _, arch, _ in group
+                    if name not in manual and f"{name}:{arch}" not in manual]
+            if auto:
+                native(["/usr/bin/apt-mark", "auto"] + auto)
+            def canonical(names):
+                return {name.removesuffix(":amd64") for name in names}
+            wanted_manual.update(name for name, _, arch, _ in group
+                                 if name in manual or f"{name}:{arch}" in manual)
+            observed = native(["/usr/bin/apt-mark", "showmanual"]).stdout.decode("ascii").splitlines()
+            if canonical(observed) != wanted_manual:
+                raise ValueError("configured package manual selection differs")
+            configured += len(group)
     if configured:
         return expected, configured
     raise ValueError("no satisfiable public package cohort")

@@ -30,8 +30,12 @@ Pin: origin apt.llvm.org
 Pin-Priority: -1
 
 Package: clang-21 clang-21-* clangd-21 clang-format-21 clang-tidy-21 clang-tools-21 libclang-21-* libclang-rt-21-dev libclang-common-21-dev libclang1-21 libclang-cpp21 llvm-21 llvm-21-* libllvm21 libllvm-21-* lld-21 lldb-21 liblldb-21* python3-lldb-21 libpolly-21-*
-Pin: release o=Debian Backports,n=trixie-backports
+Pin: release o=Debian,n=forky
 Pin-Priority: 1001
+
+Package: clang-21 clang-21-* clangd-21 clang-format-21 clang-tidy-21 clang-tools-21 libclang-21-* libclang-rt-21-dev libclang-common-21-dev libclang1-21 libclang-cpp21 llvm-21 llvm-21-* libllvm21 libllvm-21-* lld-21 lldb-21 liblldb-21* python3-lldb-21 libpolly-21-*
+Pin: release o=Debian Backports,n=trixie-backports
+Pin-Priority: -1
 
 Package: clang-22 clang-22-* clangd-22 clang-format-22 clang-tidy-22 clang-tools-22 libclang-22-* libclang-rt-22-dev libclang-common-22-dev libclang1-22 libclang-cpp22 llvm-22 llvm-22-* libllvm22 libllvm-22-* lld-22 lldb-22 liblldb-22* python3-lldb-22 libpolly-22-*
 Pin: release o=Debian,n=forky
@@ -107,3 +111,7 @@ Pin-Priority: -1
 Package: libavcodec62 libavutil60 libswresample6
 Pin: release o=Debian,n=sid
 Pin-Priority: 990
+
+Package: libavcodec62 libavutil60 libswresample6
+Pin: version *
+Pin-Priority: -1

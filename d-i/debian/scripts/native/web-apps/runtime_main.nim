@@ -1,14 +1,14 @@
 ## Fixed WPE WebKit 2.54+ runtime entry. No user-facing URL or path arguments.
 ## Supports --supervised (Wayland UI) and --maintenance <op> (headless data manager).
-import std/[os, posix, strutils, tables]
+import std/[os, posix, tables]
 import identity, runtime_policy
 {.compile: "engine_wpe.c".}
 
 type
-  NavigationCheck = proc(raw: cstring; data: pointer): cint {.cdecl.}
-  PermissionCheck = proc(origin, feature: cstring; data: pointer): cint {.cdecl.}
-  PermissionRememberCb = proc(origin, feature: cstring; allow: cint; data: pointer) {.cdecl.}
-  PermissionResetCb = proc(data: pointer) {.cdecl.}
+  NavigationCheck = proc(raw: cstring; data: pointer): cint {.cdecl, raises: [].}
+  PermissionCheck = proc(origin, feature: cstring; data: pointer): cint {.cdecl, raises: [].}
+  PermissionRememberCb = proc(origin, feature: cstring; allow: cint; data: pointer) {.cdecl, raises: [].}
+  PermissionResetCb = proc(data: pointer) {.cdecl, raises: [].}
 
   EngineConfig {.bycopy.} = object
     app_id: cstring
@@ -73,20 +73,23 @@ proc boundedCString(raw: cstring; limit: int): string =
   result = newString(n)
   copyMem(addr result[0], raw, n)
 
-proc navigationCb(raw: cstring; data: pointer): cint {.cdecl.} =
+func cbool(v: bool): cint {.inline.} =
+  if v: 1.cint else: 0.cint
+
+proc navigationCb(raw: cstring; data: pointer): cint {.cdecl, raises: [].} =
   if raw == nil or data == nil: return 0
   let s = boundedCString(raw, maxUrlBytes)
   if s.len == 0: return 0
   try:
-    cint(ord(permittedNavigation(cast[ptr RuntimeState](data).request, s)))
+    cbool(permittedNavigation(cast[ptr RuntimeState](data).request, s))
   except CatchableError: 0
 
-proc authOriginCb(raw: cstring; data: pointer): cint {.cdecl.} =
+proc authOriginCb(raw: cstring; data: pointer): cint {.cdecl, raises: [].} =
   if raw == nil or data == nil: return 0
   let s = boundedCString(raw, maxUrlBytes)
   if s.len == 0: return 0
   try:
-    cint(ord(permittedAuthOrigin(cast[ptr RuntimeState](data).request, s)))
+    cbool(permittedAuthOrigin(cast[ptr RuntimeState](data).request, s))
   except CatchableError: 0
 
 proc decisionCode(d: string): cint =
@@ -95,7 +98,7 @@ proc decisionCode(d: string): cint =
   of "ask": 2
   else: 0
 
-proc permissionCb(originRaw, featureRaw: cstring; data: pointer): cint {.cdecl.} =
+proc permissionCb(originRaw, featureRaw: cstring; data: pointer): cint {.cdecl, raises: [].} =
   ## Unified O(1) origin-bound evaluator:
   ##   0 = DENY, 1 = ALLOW, 2 = ASK (trusted out-of-content consent IPC).
   if featureRaw == nil or data == nil: return 0
@@ -116,7 +119,7 @@ proc permissionCb(originRaw, featureRaw: cstring; data: pointer): cint {.cdecl.}
     decisionCode(defaultDec)
   except CatchableError: 0
 
-proc rememberCb(originRaw, featureRaw: cstring; allow: cint; data: pointer) {.cdecl.} =
+proc rememberCb(originRaw, featureRaw: cstring; allow: cint; data: pointer) {.cdecl, raises: [].} =
   if originRaw == nil or featureRaw == nil or data == nil: return
   try:
     let st = cast[ptr RuntimeState](data)
@@ -131,7 +134,7 @@ proc rememberCb(originRaw, featureRaw: cstring; allow: cint; data: pointer) {.cd
   except CatchableError:
     discard
 
-proc resetPermsCb(data: pointer) {.cdecl.} =
+proc resetPermsCb(data: pointer) {.cdecl, raises: [].} =
   if data == nil: return
   try:
     let st = cast[ptr RuntimeState](data)
@@ -157,7 +160,7 @@ proc main(): int =
 
   var bytes = newString(maxRuntimePacket)
   let count = readAdmissionRaw(3, 4, addr bytes[0], csize_t(bytes.len),
-    cint(ord(maintenanceOp.len > 0)))
+    cbool(maintenanceOp.len > 0))
   if count <= 0 or count > cint(bytes.len): return 64
   defer: discard posix.close(4)
   bytes.setLen(int(count))
@@ -183,26 +186,26 @@ proc main(): int =
     autoplay: st.request.autoplay.cstring,
     user_agent: st.request.userAgent.cstring,
     gpu_mode: st.request.gpuMode.cstring,
-    ephemeral: cint(ord(st.request.ephemeral)),
-    allow_http: cint(ord(st.request.allowHttp)),
-    javascript: cint(ord(st.request.javascript)),
-    webassembly: cint(ord(st.request.webassembly)),
-    webgl: cint(ord(st.request.webgl)),
-    webgpu: cint(ord(st.request.webgpu)),
-    webrtc: cint(ord(st.request.webrtc)),
-    site_storage: cint(ord(st.request.siteStorage)),
-    service_workers: cint(ord(st.request.serviceWorkers)),
-    tracking: cint(ord(st.request.tracking)),
-    spellcheck: cint(ord(st.request.spellcheck)),
-    audio: cint(ord(st.request.audio)),
-    background_audio: cint(ord(st.request.backgroundAudio)),
-    developer_extras: cint(ord(st.request.developerExtras)),
-    maximized: cint(ord(st.request.maximized)),
-    fullscreen: cint(ord(st.request.fullscreen)),
-    resizable: cint(ord(st.request.resizable)),
-    restore_window: cint(ord(st.request.restoreWindow)),
-    video_decode: cint(ord(st.request.videoDecode)),
-    video_encode: cint(ord(st.request.videoEncode)),
+    ephemeral: cbool(st.request.ephemeral),
+    allow_http: cbool(st.request.allowHttp),
+    javascript: cbool(st.request.javascript),
+    webassembly: cbool(st.request.webassembly),
+    webgl: cbool(st.request.webgl),
+    webgpu: cbool(st.request.webgpu),
+    webrtc: cbool(st.request.webrtc),
+    site_storage: cbool(st.request.siteStorage),
+    service_workers: cbool(st.request.serviceWorkers),
+    tracking: cbool(st.request.tracking),
+    spellcheck: cbool(st.request.spellcheck),
+    audio: cbool(st.request.audio),
+    background_audio: cbool(st.request.backgroundAudio),
+    developer_extras: cbool(st.request.developerExtras),
+    maximized: cbool(st.request.maximized),
+    fullscreen: cbool(st.request.fullscreen),
+    resizable: cbool(st.request.resizable),
+    restore_window: cbool(st.request.restoreWindow),
+    video_decode: cbool(st.request.videoDecode),
+    video_encode: cbool(st.request.videoEncode),
     width: cint(st.request.width),
     height: cint(st.request.height),
     zoom: cint(st.request.zoom),

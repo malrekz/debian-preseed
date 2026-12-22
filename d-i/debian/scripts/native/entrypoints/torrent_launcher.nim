@@ -5,7 +5,7 @@ import std/[os,posix]
 import native_supervisor, native_process, native_session_account
 try:
   let args=commandLineParams()
-  if args== @["--installer-self-test"]:quit(if torrentLauncherSelfTest():0 else:1)
+  if args == @["--installer-self-test"]:quit(if torrentLauncherSelfTest():0 else:1)
   if getuid()==0 or getuid()!=geteuid():quit(1)
   requireTorrentConfinement()
   if args.len>0 and args[0]=="--broker-session":

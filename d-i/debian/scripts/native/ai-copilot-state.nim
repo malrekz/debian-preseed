@@ -250,7 +250,8 @@ proc mutateSettings*(account:DesktopAccount; change:proc(doc:JsonNode) {.closure
     lock=lockRaw(dir)
     if lock>=0:break
     if lock != -2 or getMonoTime().ticks>=deadline:reject("settings lock unavailable")
-    sleep(25)
+    let remaining=(deadline-getMonoTime().ticks) div 1_000_000
+    if remaining>0:sleep(int(min(25'i64,remaining)))
   defer:discard posix.close(lock)
   var raw=newString(SettingsLimits.bytes+1)
   let count=readRaw(dir,addr raw[0],csize_t(raw.len))

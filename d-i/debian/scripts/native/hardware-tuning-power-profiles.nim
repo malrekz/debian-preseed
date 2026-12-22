@@ -15,11 +15,11 @@ type
   GVariantType {.importc,header:"<glib.h>",incompleteStruct.} = object
   GError {.importc,header:"<glib.h>",incompleteStruct.} = object
   GMainLoop {.importc,header:"<glib.h>",incompleteStruct.} = object
-  SourceFn = proc(data:pointer):cint {.cdecl.}
-  FdFn = proc(fd,condition:cint; data:pointer):cint {.cdecl.}
-  MethodFn = proc(sender,path,iface,member:cstring; value:ptr GVariant; inv:ptr GDBusMethodInvocation) {.cdecl.}
-  OwnerFn = proc(value:ptr GVariant) {.cdecl.}
-  ClosedFn = proc(c:ptr GDBusConnection; remote:cint; error:ptr GError; data:pointer) {.cdecl.}
+  SourceFn = proc(data:pointer):cint {.cdecl, raises: [].}
+  FdFn = proc(fd,condition:cint; data:pointer):cint {.cdecl, raises: [].}
+  MethodFn = proc(sender,path,iface,member:cstring; value:ptr GVariant; inv:ptr GDBusMethodInvocation) {.cdecl, raises: [].}
+  OwnerFn = proc(value:ptr GVariant) {.cdecl, raises: [].}
+  ClosedFn = proc(c:ptr GDBusConnection; remote:cint; error:ptr GError; data:pointer) {.cdecl, raises: [].}
 
 {.push importc,header:"<gio/gio.h>".}
 proc g_main_loop_new(context:pointer; running:cint):ptr GMainLoop
@@ -373,7 +373,7 @@ proc decodeStatus(data:string):Status =
     else: invalid()
   else: invalid()
   var thermal=false
-  for _,reason in s["faults"]:
+  for reason in s["faults"].fields.values:
     if reason.kind!=JString: invalid()
     if "thermal" in reason.getStr().toLowerAscii(): thermal=true
   if truthy(s{"recovery_pending"}) or truthy(s{"policy_release_pending"}): result.degraded="unavailable"
@@ -428,35 +428,43 @@ proc allProperties():ptr GVariant =
     g_variant_builder_add_value(b,g_variant_new("{sv}",key.cstring,property(key)))
   g_variant_builder_end(b)
 
-proc changed() =
+proc changed() {.raises: [].} =
   if not ready or stopping: return
-  for i in 0..<paths.len:
-    discard g_dbus_connection_emit_signal(bus,nil,paths[i].cstring,propertiesIface,"PropertiesChanged",
-      g_variant_new("(s@a{sv}@as)",interfaces[i].cstring,allProperties(),property("Actions")),nil)
+  try:
+    for i in 0..<paths.len:
+      discard g_dbus_connection_emit_signal(bus,nil,paths[i].cstring,propertiesIface,"PropertiesChanged",
+        g_variant_new("(s@a{sv}@as)",interfaces[i].cstring,allProperties(),property("Actions")),nil)
+  except CatchableError:
+    discard
 proc failure(inv:ptr GDBusMethodInvocation; kind,message:string) =
-  if inv!=nil: g_dbus_method_invocation_return_dbus_error(inv,("org.freedesktop.DBus.Error." & kind).cstring,message.cstring)
+  if inv!=nil:
+    let errName = "org.freedesktop.DBus.Error." & kind
+    g_dbus_method_invocation_return_dbus_error(inv,errName.cstring,message.cstring)
 proc syncBus(member,signature:string; parameters:ptr GVariant):ptr GVariant =
   var error:ptr GError
   let kind=g_variant_type_new(signature.cstring)
   defer: g_variant_type_free(kind)
   result=g_dbus_connection_call_sync(bus,dbus,"/org/freedesktop/DBus",dbus,member.cstring,parameters,kind,0,2000,nil,addr error)
   freeError(error)
-proc authorized(sender:string):bool =
+proc authorized(sender:string):bool {.raises: [].} =
   if sender.len==0 or sender[0]!=':': return false
   let reply=syncBus("GetConnectionUnixUser","(u)",g_variant_new("(s)",sender.cstring))
   if reply==nil: return false
   defer: unref(reply)
-  uintField(reply,0) in [0'u32,uint32(getuid())]
+  try:
+    uintField(reply,0) in [0'u32,uint32(getuid())]
+  except CatchableError:
+    false
 
-proc requestStatus()
-proc schedule()
-proc finish(ok:bool; status:Status)
-proc jobEvent(fd,condition:cint; data:pointer):cint {.cdecl.}
-proc holdEvent(fd,condition:cint; data:pointer):cint {.cdecl.}
+proc requestStatus() {.raises: [].}
+proc schedule() {.raises: [].}
+proc finish(ok:bool; status:Status) {.raises: [].}
+proc jobEvent(fd,condition:cint; data:pointer):cint {.cdecl, raises: [].}
+proc holdEvent(fd,condition:cint; data:pointer):cint {.cdecl, raises: [].}
 
-proc release(id:uint32; notify:bool) =
+proc release(id:uint32; notify:bool) {.raises: [].} =
   if not holds.hasKey(id): return
-  var h=holds[id]
+  var h = holds.getOrDefault(id)
   holds.del(id)
   removeSource(h.watch)
   closeFd(h.fd)
@@ -466,12 +474,15 @@ proc release(id:uint32; notify:bool) =
       discard g_dbus_connection_emit_signal(bus,h.sender.cstring,h.objectPath.cstring,interfaces[index].cstring,
         "ProfileReleased",g_variant_new("(u)",id),nil)
 
-proc holdEvent(fd,condition:cint; data:pointer):cint {.cdecl.} =
+proc holdEvent(fd,condition:cint; data:pointer):cint {.cdecl, raises: [].} =
   let id=uint32(cast[uint](data))
-  if not holds.hasKey(id) or holds[id].fd!=fd: return 0
+  if not holds.hasKey(id): return 0
+  var h = holds.getOrDefault(id)
+  if h.fd != fd: return 0
   # The broker sends no bytes after a hold acknowledgement. Any readability,
   # error or hangup invalidates that lease, never triggers a mutation retry.
-  holds[id].watch=0
+  h.watch = 0
+  holds[id] = h
   release(id,true)
   changed()
   requestStatus()
@@ -487,7 +498,7 @@ proc update(s:Status) =
   for id in expired: release(id,true)
   if before!=state or wasUnavailable or expired.len>0: changed()
 
-proc finish(ok:bool; status:Status) =
+proc finish(ok:bool; status:Status) {.raises: [].} =
   if active==nil: return
   let job=active
   active=nil
@@ -533,12 +544,12 @@ proc finish(ok:bool; status:Status) =
   if not ok and job.kind!=statusQuery: requestStatus()
   schedule()
 
-proc timeout(data:pointer):cint {.cdecl.} =
+proc timeout(data:pointer):cint {.cdecl, raises: [].} =
   deadlineSource=0
   finish(false,Status())
   0
 
-proc jobEvent(fd,condition:cint; data:pointer):cint {.cdecl.} =
+proc jobEvent(fd,condition:cint; data:pointer):cint {.cdecl, raises: [].} =
   if active==nil or fd!=activeFd: return 0
   try:
     if nowMs()>=active.deadline: invalid()
@@ -574,7 +585,7 @@ proc jobEvent(fd,condition:cint; data:pointer):cint {.cdecl.} =
     finish(false,Status())
     0
 
-proc startNext(data:pointer):cint {.cdecl.} =
+proc startNext(data:pointer):cint {.cdecl, raises: [].} =
   idleSource=0
   if stopping or active!=nil or queue.len==0: return 0
   active=queue.popFirst()
@@ -594,7 +605,7 @@ proc startNext(data:pointer):cint {.cdecl.} =
     finish(false,Status())
   0
 
-proc schedule() =
+proc schedule() {.raises: [].} =
   if not stopping and active==nil and queue.len>0 and idleSource==0:
     idleSource=g_idle_add(startNext,nil)
 
@@ -604,9 +615,9 @@ proc submit(job:Job):bool =
   queue.addLast(job)
   schedule()
   true
-proc requestStatus() =
+proc requestStatus() {.raises: [].} =
   if not statusPending and submit(Job(kind:statusQuery)): statusPending=true
-proc poll(data:pointer):cint {.cdecl.} =
+proc poll(data:pointer):cint {.cdecl, raises: [].} =
   requestStatus()
   if stopping: 0 else: 1
 
@@ -616,7 +627,7 @@ proc validMetadata(value:string):bool =
     if ord(ch)<32: return false
   true
 
-proc call(sender,objectPath,iface,member:cstring; params:ptr GVariant; inv:ptr GDBusMethodInvocation) {.cdecl.} =
+proc call(sender,objectPath,iface,member:cstring; params:ptr GVariant; inv:ptr GDBusMethodInvocation) {.cdecl, raises: [].} =
   try:
     if stopping or params==nil or g_variant_get_size(params)>4096:
       failure(inv,"InvalidArgs","Invalid or oversized Power Profiles request.");return
@@ -674,22 +685,25 @@ proc call(sender,objectPath,iface,member:cstring; params:ptr GVariant; inv:ptr G
   except CatchableError:
     failure(inv,"InvalidArgs","Unsupported Power Profiles request.")
 
-proc ownerChanged(params:ptr GVariant) {.cdecl.} =
-  if params==nil or $vType(params)!="(sss)": return
-  let owner=textField(params,0)
-  if owner.len==0 or owner[0]!=':' or textField(params,2).len!=0: return
-  var expired:seq[uint32]
-  for id,h in holds:
-    if h.sender==owner: expired.add(id)
-  for id in expired: release(id,false)
-  if expired.len>0:
-    changed();requestStatus()
+proc ownerChanged(params:ptr GVariant) {.cdecl, raises: [].} =
+  try:
+    if params==nil or $vType(params)!="(sss)": return
+    let owner=textField(params,0)
+    if owner.len==0 or owner[0]!=':' or textField(params,2).len!=0: return
+    var expired:seq[uint32]
+    for id,h in holds:
+      if h.sender==owner: expired.add(id)
+    for id in expired: release(id,false)
+    if expired.len>0:
+      changed();requestStatus()
+  except CatchableError:
+    discard
 
-proc stop(data:pointer):cint {.cdecl.} =
+proc stop(data:pointer):cint {.cdecl, raises: [].} =
   stopping=true
   g_main_loop_quit(loop)
   1
-proc busClosed(c:ptr GDBusConnection; remote:cint; error:ptr GError; data:pointer) {.cdecl.} =
+proc busClosed(c:ptr GDBusConnection; remote:cint; error:ptr GError; data:pointer) {.cdecl, raises: [].} =
   if not stopping: failed=true
   discard stop(nil)
 

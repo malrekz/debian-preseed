@@ -164,7 +164,7 @@ proc selfTest():bool =
   for bad in [("", "1"), ("042", "1"), ("43", "1"), ("42", ""), ("42", "2"), ("42", "01")]:
     if activationEnvValid(bad[0],bad[1],42):return false
   let plan=controllerPlan("cpu memory pids io cpuset","cpu pids")
-  if plan.wanted!= @["cpu","cpuset","io","memory","pids"] or
+  if plan.wanted != @["cpu","cpuset","io","memory","pids"] or
       plan.write!="+cpuset +io +memory\n":return false
   if controllerPlan("cpu memory pids","cpu memory pids").write.len!=0:return false
   for value in ["", "0::/system.slice/podman-api", "0::/../podman-devops.service/podman-api",
@@ -184,7 +184,7 @@ proc selfTest():bool =
 
 try:
   let args=commandLineParams()
-  if args== @["--installer-self-test"]:quit(if selfTest():0 else:1)
+  if args == @["--installer-self-test"]:quit(if selfTest():0 else:1)
   if args.len!=0:reject()
   serve()
 except CatchableError:

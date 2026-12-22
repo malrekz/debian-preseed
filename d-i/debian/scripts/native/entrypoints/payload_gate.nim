@@ -3,7 +3,7 @@ import std/[os, posix, strutils]
 import native_sandbox_command, native_descriptors, native_process, native_sandbox_admission, native_app_capabilities, native_app_plan, native_chromium_adapter
 import native_session_account, native_dbus_lifecycle, native_app_preferences
 import native_private_display, native_trusted_paths
-import native_sandbox_process, native_child_process, native_family_arguments, native_deadlines
+import native_sandbox_process, native_child_process, native_family_arguments
 import managed_network_workload_ipc
 
 const

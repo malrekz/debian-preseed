@@ -1,7 +1,7 @@
 # Operator-operated source tooling
 
 ## Ownership and skill
-- Use preseed-tools; start at the actual tool, callers, source inputs/outputs and relevant fixtures. [Operator validation](../.agents/skills/preseed-tools/references/user-validation.md) is handoff only.
+- Use preseed-tools; start at the actual tool, callers, source inputs/outputs and relevant fixtures. Operator validation is handoff only.
 
 ## Requirements
 - Never execute/import/delegate to tools/ scripts, including dry runs, copied or isolated workarounds. Optional prepared external data-only parsing of explicit files, no project execution.
@@ -9,3 +9,4 @@
 
 ## Change closure
 - Update affected callers, fixture source and operator docs for changed contracts.
+- **Production code is authoritative:** align all affected tests and fixtures under `tools/tests/` and `d-i/debian/tests/` to the codebase before checkpointing/publication (never weaken production code to fit stale tests).

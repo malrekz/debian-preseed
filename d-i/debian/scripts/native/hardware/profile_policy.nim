@@ -162,7 +162,7 @@ proc buildPlan*(vendor:Vendor; policy:VendorPolicy; profile:Profile;
   if profile==noProfile: fail("invalid tuning profile")
   let factoryDefaults = defaults(vendor)
   var supported=initHashSet[string]()
-  for id,cap in capabilities.pairs: supported.incl(cap.setting)
+  for cap in capabilities.values: supported.incl(cap.setting)
   for setting,value in policy.knobs[profile].pairs:
     if value=="keep" or setting in supported: continue
     if value==defaultValue(factoryDefaults,setting,profile) or value in ["supported-min","supported-max","supported-1"]:

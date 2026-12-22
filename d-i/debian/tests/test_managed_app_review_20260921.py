@@ -299,6 +299,18 @@ class ChatGPTDownloadTests(unittest.TestCase):
             optional.symlink_to(home / 'missing')
             run('chatgpt', 1)
 
+    def test_pure_privacy_omits_audio_sockets_and_schema2_rejects_retired_audio_keys(self):
+        resources = (Path(__file__).resolve().parents[1] /
+                     'scripts/native/application/persistent_resources.nim').read_text(encoding='utf-8')
+        privacy_body = resources.split('proc privacyMountLayout*(', 1)[1].split('\n## Native-owned launch-local', 1)[0]
+        guard_index = privacy_body.index('if backend=="ram" and mode!="pure-privacy":')
+        audio_index = privacy_body.index('for path in ["pipewire-0","pulse/native"]:')
+        self.assertLess(guard_index, audio_index)
+        prefs = (Path(__file__).resolve().parents[1] /
+                 'scripts/native/application/preferences.nim').read_text(encoding='utf-8')
+        self.assertIn('"return {schema=2, resources={audio_playback=true}}"', prefs)
+        self.assertIn('"return {schema=2, resources={microphone=false}}"', prefs)
+
     def test_cold_document_portal_is_activated_before_its_required_mount(self):
         runtime = '/run/user/1000'
         result = subprocess.CompletedProcess([], 0,

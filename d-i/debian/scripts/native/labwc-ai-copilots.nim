@@ -26,7 +26,7 @@ proc strings(value:JsonNode):seq[string] =
     result.add(item.getStr())
 proc labels(value:JsonNode):seq[string] =
   if value.kind!=JObject:invalid()
-  for name,_ in value:result.add(name)
+  for name in value.keys:result.add(name)
 
 proc selectRows(prompt:string;rows:seq[string];headers=0):string =
   if rows.len>8192 or headers<0 or headers>rows.len:invalid()
@@ -114,7 +114,8 @@ proc discover(home:string;audio:bool):seq[string] =
          m[0]!=rootMeta[0] or (m[0],m[1]) in visited:continue
       visited.incl((m[0],m[1]));inc dirs
       try:
-        for _,path in walkDir(directory):
+        for entry in walkDir(directory):
+          let path = entry.path
           if scanned>=8192 or found.len>=200 or dpNow()>=deadline or dpCancel()!=0:break
           inc scanned
           if path.len>4096 or not safeRow(path) or extractFilename(path)==".git":continue

@@ -150,7 +150,6 @@ desktop_stage_labwc_package_user_unit_dropins() {
     gvfs-daemon.service \
     gvfs-udisks2-volume-monitor.service \
     mako.service \
-    hyprpolkitagent.service \
     filter-chain.service \
     xdg-desktop-portal.service \
     xdg-desktop-portal-gtk.service \

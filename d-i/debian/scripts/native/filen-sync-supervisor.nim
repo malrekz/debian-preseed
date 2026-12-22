@@ -120,7 +120,9 @@ proc event(account, outcome, cause: string) =
   stderr.writeLine("filen_sync account=" & account & " outcome=" & outcome & " cause=" & cause)
 
 proc drain(fd: cint, stopped: var bool): bool =
-  for _ in 0..<32:
+  var sigRem = 32
+  while sigRem > 0:
+    dec sigRem
     let signo = nextSignal(fd)
     if signo < 0: return false
     if signo == 0: return true

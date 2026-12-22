@@ -188,7 +188,7 @@ desktop_enable_target_services() {
     labwc-sync-application-launchers.path \
     labwc-wlsunset-apply.path \
     wayscriber.service \
-    hyprpolkitagent.service \
+    labwc-polkit-agent.service \
     xdg-desktop-portal.service \
     xdg-desktop-portal-gtk.service \
     xdg-desktop-portal-wlr.service \

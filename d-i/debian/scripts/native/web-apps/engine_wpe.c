@@ -3,6 +3,9 @@
  * settings payload; this file owns only the public engine ABI, single
  * GMainContext/GMainLoop signal handlers, and filtered portal D-Bus calls.
  * Zero GTK, zero legacy WPE backend, zero polling timers. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <wpe/webkit.h>
 #include <wpe/wpe-platform.h>
 #include <wpe/wayland/wpe-wayland.h>
@@ -635,7 +638,9 @@ static const char *classify_permission(WebKitPermissionRequest *req)
         if (webkit_user_media_permission_is_for_audio_device(um)) return "microphone";
         return NULL;
     }
+#ifdef WEBKIT_IS_CLIPBOARD_PERMISSION_REQUEST
     if (WEBKIT_IS_CLIPBOARD_PERMISSION_REQUEST(req)) return "clipboard_read";
+#endif
     if (WEBKIT_IS_GEOLOCATION_PERMISSION_REQUEST(req)) return "geolocation";
     if (WEBKIT_IS_POINTER_LOCK_PERMISSION_REQUEST(req)) return "pointer_lock";
     if (WEBKIT_IS_WEBSITE_DATA_ACCESS_PERMISSION_REQUEST(req)) return "persistent_storage";
@@ -1676,9 +1681,9 @@ int webapp_engine_run(const EngineConfig *cfg)
     if (cfg->fullscreen) wpe_toplevel_fullscreen(top);
     webkit_web_view_set_zoom_level(view, (double)cfg->zoom / 100.0);
 
-    /* Read-only DMA-BUF format inventory (never touches KMS or binds raw protocols) */
-    WPEBufferDMABufFormats *fmts = wpe_display_get_preferred_dma_buf_formats(display);
-    guint dmabuf_groups = fmts ? wpe_buffer_dma_buf_formats_get_n_groups(fmts) : 0;
+    /* Read-only buffer format inventory (never touches KMS or binds raw protocols) */
+    WPEBufferFormats *fmts = wpe_display_get_preferred_buffer_formats(display);
+    guint dmabuf_groups = fmts ? wpe_buffer_formats_get_n_groups(fmts) : 0;
 
     g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
     g_autoptr(GCancellable) cancellable = g_cancellable_new();

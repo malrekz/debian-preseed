@@ -209,6 +209,7 @@ proc clearRecording*(account:DesktopAccount) =
 
 proc reserveRecording*(account:DesktopAccount):Recording =
   let directory=ensureDirectory(account,"Music/Whisper/audio")
+  let retryDeadline=clockMs()+2000
   for attempt in 0..<3:
     result.stem=now().format("yyyy-MM-dd-HH-mm-ss")
     result.wav=directory & "/" & result.stem & ".wav"
@@ -217,7 +218,9 @@ proc reserveRecording*(account:DesktopAccount):Recording =
       if posix.close(fd)!=0:raiseOSError(osLastError())
       return
     if errno!=EEXIST:raiseOSError(osLastError())
-    if attempt<2:sleep(1000)
+    if attempt<2:
+      let delay=min(1000'i64,retryDeadline-clockMs())
+      if delay>0:sleep(int(delay))
   fail("recording name collision")
 
 proc stateSelfTest*():bool =

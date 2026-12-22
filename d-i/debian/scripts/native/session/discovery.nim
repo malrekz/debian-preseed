@@ -407,7 +407,7 @@ proc resolveDesktopApplication*(desktopId: string): string =
   assertSessionOpen(account)
   result=applicationFromDesktop("__INSTALLER_PATH_DIR_USR__",
     "__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps",desktopId)
-  discard profileFor(scopeManaged,result)
+  requireProfile(scopeManaged,result)
   # Help has its own public executable, AppArmor domain and argument grammar.
   if result=="help":reject()
   assertSessionOpen(account)
@@ -418,7 +418,7 @@ proc resolveApplicationDesktop*(app: string): string =
   if armRaw()!=0: reject()
   let account=discoverDesktopAccount()
   assertSessionOpen(account)
-  discard profileFor(scopeManaged,app)
+  requireProfile(scopeManaged,app)
   if app=="help": reject()
   result=desktopFromApplication("__INSTALLER_PATH_DIR_USR__",
     "__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps",app)
@@ -482,6 +482,7 @@ when defined(webappEnabled):
   {.emit: """
 #include <fcntl.h>
 #include <linux/openat2.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -623,7 +624,7 @@ proc desktopLauncherPolicy*(entries: openArray[string]): string =
       if fields.len!=2 or not validDesktopId(fields[0]) or
           not validApplicationId(fields[1]) or fields[0] in seen: reject()
       seen.add(fields[0])
-      discard profileFor(scopeManaged,fields[1])
+      requireProfile(scopeManaged,fields[1])
       if fields[1]=="help": reject()
       if fields[1] notin apps: apps.add(fields[1])
       pairs.add(fields[0] & '\t' & fields[1] & '\n')
@@ -743,7 +744,7 @@ proc discoverySelfTest*():bool =
   # A valid identity string is not a registered executable grant.
   for app in ["retired-app-a","retired-app-b","future-unregistered-app"]:
     var rejected=false
-    try:discard profileFor(scopeManaged,app)
+    try:requireProfile(scopeManaged,app)
     except ValueError:rejected=true
     if not rejected:return false
   for app in ["","../other","-app","a/b","a\n"]:

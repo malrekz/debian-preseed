@@ -146,6 +146,60 @@ class ExternalSecretsFallbackTests(unittest.TestCase):
             self.assertEqual((root / 'calls').read_text().splitlines(),
                              ['probe', 'mount', 'unmount'])
 
+    def test_external_tools_ready_rejects_busybox_blkid_and_installs_util_linux_udeb(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            bindir = root / 'bin'
+            bindir.mkdir()
+            busybox = bindir / 'busybox'
+            busybox.write_text('#!/bin/sh\n[ "$1" = -p ] && exit 1\nprintf \'/dev/sda1: LABEL="DEBIAN_CACHE" UUID="11111111-1111-4111-8111-111111111111" TYPE="btrfs"\\n\'\n')
+            busybox.chmod(0o755)
+            (bindir / 'blkid').symlink_to(busybox)
+            marker = root / 'anna-called'
+            code = f'''
+set -eu
+. "{SOURCE}/source.sh"
+. "{SOURCE}/modules/external-storage.sh"
+anna-install() {{
+    printf '%s\\n' "$*" >"{marker}"
+    rm -f "{bindir}/blkid"
+    printf '#!/bin/sh\\n[ "$1" = -p ] && [ "$2" = -o ] && [ "$3" = export ] && exit 2\\nexit 1\\n' >"{bindir}/blkid"
+    chmod 0755 "{bindir}/blkid"
+}}
+grep() {{
+    [ "$1" = -qw ] && [ "$2" = btrfs ] && return 0
+    command grep "$@"
+}}
+external_tools_ready
+'''
+            result = subprocess.run(
+                ['/bin/sh', '-c', code],
+                env={'PATH': f'{bindir}:/usr/bin:/bin', 'LC_ALL': 'C', 'TMPDIR': str(root)},
+                capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(marker.read_text().strip(), 'util-linux-udeb')
+
+    def test_external_probe_block_export_busybox_fallback(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            bindir = root / 'bin'
+            bindir.mkdir()
+            busybox = bindir / 'busybox'
+            busybox.write_text('#!/bin/sh\n[ "$1" = -p ] && exit 1\nprintf \'/dev/sda1: LABEL="DEBIAN_CACHE" UUID="11111111-1111-4111-8111-111111111111" TYPE="btrfs" PARTUUID="22222222-2222-4222-8222-222222222222"\\n\'\n')
+            busybox.chmod(0o755)
+            (bindir / 'blkid').symlink_to(busybox)
+            code = f'. "{SOURCE}/source.sh"\nexternal_probe_block_export /dev/sda1\n'
+            result = subprocess.run(
+                ['/bin/sh', '-c', code],
+                env={'PATH': f'{bindir}:/usr/bin:/bin', 'LC_ALL': 'C', 'TMPDIR': str(root)},
+                capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = set(result.stdout.splitlines())
+            self.assertIn('LABEL=DEBIAN_CACHE', lines)
+            self.assertIn('UUID=11111111-1111-4111-8111-111111111111', lines)
+            self.assertIn('TYPE=btrfs', lines)
+            self.assertIn('PART_ENTRY_UUID=22222222-2222-4222-8222-222222222222', lines)
+
 
 if __name__ == '__main__':
     unittest.main()

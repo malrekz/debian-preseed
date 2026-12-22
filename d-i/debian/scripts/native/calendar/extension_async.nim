@@ -3,7 +3,7 @@ import ./borrowed_text
 {.compile:"extension_async.c".}
 {.compile:"../labwc-appearance/safe_fs.c".}
 {.compile:"../labwc-appearance/bounded_transport.c".}
-type ExtensionCallback* = proc(status:cint; output:BorrowedText; length:csize_t; data:pointer) {.cdecl.}
+type ExtensionCallback* = proc(status:cint; output:BorrowedText; length:csize_t; data:pointer) {.cdecl, raises: [].}
 proc lc_extension_start(home,worker:cstring; cb:ExtensionCallback; data:pointer):cint
   {.importc,cdecl,header:"\"extension_async.h\"".}
 const Worker = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-extension-worker"

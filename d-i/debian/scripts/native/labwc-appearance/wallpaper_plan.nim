@@ -15,16 +15,18 @@ proc imageSuffix*(data: string): string =
   invalid("wallpaper must be PNG or JPEG")
 
 proc assetName*(name: string): bool =
+  result = false
   if name.len != WallpaperPrefix.len + 64 + 4 or
       not name.startsWith(WallpaperPrefix) or not (name.endsWith(".png") or name.endsWith(".jpg")):
     return false
   for i in WallpaperPrefix.len ..< WallpaperPrefix.len + 64:
     if name[i] notin {'0'..'9', 'a'..'f'}: return false
-  true
+  result = true
 
 proc wallpaperName*(data: string): string =
+  result = ""
   let suffix = imageSuffix(data)
-  WallpaperPrefix & sha256Hex(data) & "." & suffix
+  result = WallpaperPrefix & sha256Hex(data) & "." & suffix
 
 proc greeterTarget(): TargetId =
   for id in low(TargetId) .. high(TargetId):

@@ -54,19 +54,26 @@ class Nvidia580VendorSourceTests(unittest.TestCase):
                           "libglx-mesa0:any mesa-libgallium:any", desktop_mesa)
             self.assertIn("Pin: release o=Debian,n=forky\nPin-Priority: 1001", desktop_mesa)
             self.assertIn("Pin: version 26.2.8-1\nPin-Priority: -1", desktop_mesa)
-            self.assertNotIn("mesa-vulkan-drivers", desktop_mesa)
+            if suite == "forky":
+                self.assertIn("mesa-vulkan-drivers:any", desktop_mesa)
+            else:
+                self.assertNotIn("mesa-vulkan-drivers", desktop_mesa)
             self.assertNotIn(" mesa-libgallium libmesa-stable ", text)
-            # Server legacy policy still uses the existing Pika closure and
-            # its package dependencies supply libmesa-stable transitively.
+            # Server legacy policy matches desktop's coherent Debian Forky Mesa
+            # closure (no stale Pika Mesa point-release pins or libmesa-stable).
             server_mesa = payload_read_text(
                 SEED.parent / suite / "hooks/target/etc/apt/server/preferences.d/optional/nvidia-legacy.pref"
             )
-            self.assertIn("libmesa-stable:any", server_mesa)
-            self.assertIn("Pin: version 26.3.1-101pika1", server_mesa)
-            self.assertIn(
-                "Package: src:glibc:any src:libdrm:any src:wayland:any libllvm21",
-                preference,
+            self.assertNotIn("libmesa-stable:any", server_mesa)
+            self.assertNotIn("Pin: version 26.3.1-101pika1", server_mesa)
+            self.assertIn("Pin: release o=Debian,n=forky\nPin-Priority: 1001", server_mesa)
+            self.assertIn("Pin: version 26.2.8-1\nPin-Priority: -1", server_mesa)
+            expected_deps = (
+                "Package: src:glibc:any src:libdrm:any src:wayland:any"
+                if suite == "forky"
+                else "Package: src:glibc:any src:libdrm:any src:wayland:any libllvm21"
             )
+            self.assertIn(expected_deps, preference)
             self.assertIn("Pin: release o=Debian,n=forky", preference)
             self.assertIn("Package: nvidia-vaapi-driver:any", preference)
             self.assertIn("xserver-xorg-video-nvidia-580:any", preference)

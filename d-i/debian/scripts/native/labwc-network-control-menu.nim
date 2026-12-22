@@ -202,7 +202,8 @@ proc chooseAdapter(kind:string):string =
       names.incl(line[0..<sep])
   try:
     var n=0
-    for _,path in walkDir(sysNet):
+    for entry in walkDir(sysNet):
+      let path = entry.path
       inc n
       if n>1024: break
       let name=path.extractFilename()

@@ -57,7 +57,7 @@ Unattended-Upgrade::Package-Blacklist {
         "^(libblkid|libfdisk|libmount|libsmartcols|libuuid|libnvme|libkmod)($|-|[0-9]).*";
         "^(network-manager|ifupdown|iproute2|nftables|libnftables|libnftnl|iptables|wireguard|wpasupplicant|wireless-regdb|openssh|nfs-common|nfs-kernel-server|rpcbind)($|-|[0-9]).*";
         "^(tailscale|mullvad-vpn|networkd-dispatcher|avahi|libavahi|libnfs|libtirpc|libgssglue)($|-|[0-9]).*";
-        "^(apparmor|libapparmor|auditd|libaudit|dbus-broker|udisks2|libudisks2|upower|libupower|power-profiles-daemon|greetd|seatd|libseat|labwc|libwlroots|wlroots|waybar|crystal-dock|mako-notifier|hyprpolkitagent|xdg-desktop-portal)($|-|[0-9]).*";
+        "^(apparmor|libapparmor|auditd|libaudit|dbus-broker|udisks2|libudisks2|upower|libupower|power-profiles-daemon|greetd|seatd|libseat|labwc|libwlroots|wlroots|waybar|crystal-dock|mako-notifier|mate-polkit|xdg-desktop-portal)($|-|[0-9]).*";
         "^(acpid|acpi-support|acpi-support-base|tlp|thermald|irqbalance|intel-pcm|smartmontools|cups|libcups)($|-|[0-9]).*";
         "^(cron|cronie|anacron|at|rsyslog|logrotate|console-setup|keyboard-configuration|kbd)($|-).*";
 

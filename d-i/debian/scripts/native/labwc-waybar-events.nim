@@ -17,11 +17,11 @@ type
   GError {.importc: "GError", header: "<glib.h>", incompleteStruct.} = object
   GMainLoop {.importc: "GMainLoop", header: "<glib.h>", incompleteStruct.} = object
   GMainContext {.importc: "GMainContext", header: "<glib.h>", incompleteStruct.} = object
-  SourceFn = proc(data: pointer): cint {.cdecl.}
-  AsyncFn = proc(source: ptr GObject, res: ptr GAsyncResult, data: pointer) {.cdecl.}
-  SignalFn = proc(eventKind: cint, parameters: ptr GVariant) {.cdecl.}
+  SourceFn = proc(data: pointer): cint {.cdecl, raises: [].}
+  AsyncFn = proc(source: ptr GObject, res: ptr GAsyncResult, data: pointer) {.cdecl, raises: [].}
+  SignalFn = proc(eventKind: cint, parameters: ptr GVariant) {.cdecl, raises: [].}
   ClosedFn = proc(connection: ptr GDBusConnection, vanished: cint, error: ptr GError,
-                  data: pointer) {.cdecl.}
+                  data: pointer) {.cdecl, raises: [].}
 
 {.push importc, header: "<gio/gio.h>".}
 proc g_main_loop_new(context: ptr GMainContext, running: cint): ptr GMainLoop
@@ -203,7 +203,7 @@ proc emit(state = "unavailable") =
       last = rendered
 
 proc queue()
-proc refresh(data: pointer): cint {.cdecl.}
+proc refresh(data: pointer): cint {.cdecl, raises: [].}
 
 proc queue() =
   if not alive: return
@@ -258,7 +258,7 @@ proc readReply(reply: ptr GVariant): string =
   let value = boundedString(state, 32)
   if value in states: value else: "unavailable"
 
-proc completed(source: ptr GObject, res: ptr GAsyncResult, data: pointer) {.cdecl.} =
+proc completed(source: ptr GObject, res: ptr GAsyncResult, data: pointer) {.cdecl, raises: [].} =
   var error: ptr GError
   let reply = g_dbus_connection_call_finish(cast[ptr GDBusConnection](source), res, addr error)
   if pending != nil:
@@ -295,7 +295,7 @@ proc completed(source: ptr GObject, res: ptr GAsyncResult, data: pointer) {.cdec
   except CatchableError:
     stop(1)
 
-proc refresh(data: pointer): cint {.cdecl.} =
+proc refresh(data: pointer): cint {.cdecl, raises: [].} =
   scheduled = 0
   if not alive or pending != nil: return 0
   try:
@@ -347,7 +347,7 @@ proc propertiesChanged(parameters: ptr GVariant): bool =
     if matched: return true
   return false
 
-proc changed(eventKind: cint, parameters: ptr GVariant) {.cdecl.} =
+proc changed(eventKind: cint, parameters: ptr GVariant) {.cdecl, raises: [].} =
   if not alive: return
   try:
     case eventKind
@@ -378,14 +378,14 @@ proc listen(sender, iface, member, path, arg0: string, eventKind: cint) =
   subscriptions.add(id)
 
 proc connectionClosed(conn: ptr GDBusConnection, vanished: cint, error: ptr GError,
-                      data: pointer) {.cdecl.} =
+                      data: pointer) {.cdecl, raises: [].} =
   try:
     emit()
     stop(1)
   except CatchableError:
     stop(1)
 
-proc connected(source: ptr GObject, res: ptr GAsyncResult, data: pointer) {.cdecl.} =
+proc connected(source: ptr GObject, res: ptr GAsyncResult, data: pointer) {.cdecl, raises: [].} =
   var error: ptr GError
   let candidate = g_bus_get_finish(res, addr error)
   if error != nil: g_error_free(error)
@@ -412,16 +412,16 @@ proc connected(source: ptr GObject, res: ptr GAsyncResult, data: pointer) {.cdec
   except CatchableError:
     stop(1)
 
-proc connectionDeadline(data: pointer): cint {.cdecl.} =
+proc connectionDeadline(data: pointer): cint {.cdecl, raises: [].} =
   if connection == nil: stop(1)
   return 0
 
-proc reconcile(data: pointer): cint {.cdecl.} =
+proc reconcile(data: pointer): cint {.cdecl, raises: [].} =
   try: queue()
   except CatchableError: stop(1)
-  return cint(alive)
+  return (if alive: 1.cint else: 0.cint)
 
-proc shutdown(data: pointer): cint {.cdecl.} =
+proc shutdown(data: pointer): cint {.cdecl, raises: [].} =
   stop(0)
   return 0
 

@@ -1,5 +1,8 @@
 /* Exact LuaJIT ABI adapter: evaluate only embedded installer-owned text.
  * No libraries are opened, JIT is disabled and the result is range-checked. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <lua.h>
 #include <lauxlib.h>
 #include <luajit.h>

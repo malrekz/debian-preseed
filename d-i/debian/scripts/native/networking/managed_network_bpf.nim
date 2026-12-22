@@ -3,7 +3,7 @@
 ## proven independent nftables coverage, and ledger reservations.
 ## Ordinary outbound clients, exact DNS listeners and distinct private
 ## proxy/probe/HEV service roles. E/H independent enforcement is mandatory.
-import std/[net,posix, strutils, tables]
+import std/[net, posix, sets, strutils, tables]
 import managed_network_firewall, managed_network_transport, managed_network_dns
 import managed_network_generation
 import native_deadlines
@@ -324,9 +324,10 @@ proc bpfPoolReservation*(pool:BpfPool):ReservationId =
   pool.reservationId
 
 proc verifyIndex(pool:BpfPool; index:BpfTupleIndex):bool =
+  result = false
   let addresses=if index.addresses.len==0:nil else:cast[pointer](unsafeAddr index.addresses[0])
   let ports=if index.ports.len==0:nil else:cast[pointer](unsafeAddr index.ports[0])
-  verifyScopeRaw(pool.handle,unsafeAddr index.scope[0],addresses,csize_t(index.addresses.len),
+  result = verifyScopeRaw(pool.handle,unsafeAddr index.scope[0],addresses,csize_t(index.addresses.len),
     ports,csize_t(index.ports.len))==0
 
 proc tcpCount(q:BpfSocketCap):uint64 = q.live and 0xffffffff'u64
@@ -362,6 +363,7 @@ proc quotaReadback(pool:BpfPool; owner:BpfOwnerReceipt; actual:var BpfSocketCap)
     validQuota(owner.policy,actual)
 
 proc verifyOwner(pool:BpfPool; owner:BpfOwnerReceipt; gate:uint32):bool =
+  result = false
   if pool==nil or owner==nil or pool.handle==nil or not owner.ownerInserted or
       not pool.owners.hasKey(owner.pin.id) or pool.owners[owner.pin.id]!=owner or
       cgroupRaw(owner.pin.fd,owner.pin.device,owner.pin.id,0)!=0:return false
@@ -373,13 +375,15 @@ proc verifyOwner(pool:BpfPool; owner:BpfOwnerReceipt; gate:uint32):bool =
   for i in 0..<maxKernelHooks:
     if owner.requested[i] and verifyRaw(pool.handle,cuint(i),owner.links[i],
         owner.pin.fd,owner.pin.device,owner.pin.id)!=0:return false
-  true
+  result = true
 
 proc verifyClosedOwner*(pool:BpfPool; owner:BpfOwnerReceipt):bool =
-  verifyOwner(pool,owner,0) and verifyIndex(pool,owner.index)
+  result = false
+  result = verifyOwner(pool,owner,0) and verifyIndex(pool,owner.index)
 
 proc verifyOpenOwner*(pool:BpfPool; owner:BpfOwnerReceipt):bool =
-  owner!=nil and owner.prepared and not owner.quarantined and
+  result = false
+  result = owner!=nil and owner.prepared and not owner.quarantined and
     verifyOwner(pool,owner,1) and verifyIndex(pool,owner.index)
 
 proc poolInventory*(pool:BpfPool):BpfPoolInventory =
@@ -394,6 +398,7 @@ proc poolInventory*(pool:BpfPool):BpfPoolInventory =
   result.reservation=bpfPoolReservation(pool)
 
 proc ownerInventory*(pool:BpfPool; owner:BpfOwnerReceipt):BpfOwnerInventory =
+  result = default(BpfOwnerInventory)
   check(owner!=nil and owner.prepared and not owner.quarantined and
     owner.policy.gate in 0'u32..1'u32 and verifyOwner(pool,owner,owner.policy.gate) and
     verifyIndex(pool,owner.index),
@@ -426,10 +431,11 @@ proc ownerInventory*(pool:BpfPool; owner:BpfOwnerReceipt):BpfOwnerInventory =
 proc workloadResourcesMatch*(actual:BpfOwnerInventory; charge:ResourceBudget):bool =
   ## Compare verified kernel receipts with the exact ledger role, not
   ## with the class ceiling or another backend's share of the lease.
+  result = false
   var links:int64
   for link in actual.links:
     if link!=0:inc links
-  int64(actual.socketLimit)==charge[capSessions] and
+  result = int64(actual.socketLimit)==charge[capSessions] and
     int64(actual.tcpSocketLimit)==charge[capTcpSessions] and
     int64(actual.udpSocketLimit)==charge[capUdpAssociations] and
     actual.tcpSocketsObserved<=uint64(actual.tcpSocketLimit) and
@@ -668,7 +674,7 @@ proc bpfReservationCharge*(pool:BpfPool; generation:string;
   ## of an infrastructure reservation's BPF or descriptor ceiling.
   check(pool!=nil and pool.handle!=nil and reservationId!=0,
     "firewall.bpf","invalid reservation inventory")
-  for _,owner in pool.owners:
+  for owner in pool.owners.values:
     if owner.reservationId!=reservationId:continue
     check(owner.generation==generation,"firewall.bpf","reservation generation mismatch")
     for kind in ResourceKind:
@@ -1331,6 +1337,7 @@ proc boundStartupProbePair(proxy,probe:BpfOwnerReceipt):bool =
 
 proc replaceStartupOwner(pool:BpfPool; owner:BpfOwnerReceipt; value:BpfOwnerValue):bool =
   # Full hash-value replacement; no mutable partial or packet-side writes.
+  result = false
   if not verifyOwner(pool,owner,owner.policy.gate) or not verifyIndex(pool,owner.index):return false
   var key=owner.pin.id
   owner.policy=value
@@ -1338,7 +1345,7 @@ proc replaceStartupOwner(pool:BpfPool; owner:BpfOwnerReceipt; value:BpfOwnerValu
       verifyOwner(pool,owner,value.gate) and verifyIndex(pool,owner.index):return true
   discard closeClientBpfGate(pool,key)
   owner.quarantined=true
-  false
+  result = false
 
 proc bindStartupProbeBpf*(pool:BpfPool; proxy,probe:BpfOwnerReceipt):bool =
   if not startupProbePair(proxy,probe) or not verifyClosedOwner(pool,proxy) or
@@ -1519,22 +1526,24 @@ proc retainedBpfLinkIds*(pool:BpfPool; pin:BpfOwnerPin; generation:string;
         result[i]=identity
 
 proc socketDrainQuotaState(pool:BpfPool; owner:BpfOwnerReceipt):cint =
+  result = -1
   var quota:BpfSocketCap
   case getQuotaRaw(pool.handle,owner.pin.id,addr quota)
   of 0:
     if not meteredQuota(owner.policy) or not validQuota(owner.policy,quota):return -1
-    if quota.live==0:0 else:1
+    result = (if quota.live==0: 0.cint else: 1.cint)
   of 1:
     if not meteredQuota(owner.policy):
       # Absence of a quota is necessary for an unmetered role; its
       # cookie scope must still be empty. This is not a service-socket
       # drain proof: the independent service retirement is required.
-      return (if not owner.quotaAttempted and not owner.quotaPublished and not owner.quotaDeleteAttempted:0 else: -1)
+      result = (if not owner.quotaAttempted and not owner.quotaPublished and not owner.quotaDeleteAttempted: 0.cint else: -1.cint)
     # Absence is expected only before an unsuccessful initial quota
     # publication (no socket owner could have opened) or after our own
     # recorded deletion attempt. A missing published quota is drift.
-    if owner.quotaDeleteAttempted or (not owner.quotaPublished and not owner.ownerInserted):0 else: -1
-  else: -1
+    result = (if owner.quotaDeleteAttempted or (not owner.quotaPublished and not owner.ownerInserted): 0.cint else: -1.cint)
+  else:
+    result = -1
 
 proc awaitSocketDrain(pool:BpfPool; owner:BpfOwnerReceipt; deadline:int64):bool =
   # The cgroup is closed and empty but the final kernel socket release

@@ -4,7 +4,7 @@
 import std/[algorithm, json, os, posix, strutils, tables]
 import native_app_capabilities, native_app_plan, native_session_account, native_session_environment_contract
 import native_session_dispatch, native_session_discovery, native_generic_prepare, native_credential_gate
-import native_child_process, native_sandbox_process, native_deadlines
+import native_child_process, native_sandbox_process
 import native_process, native_descriptors, native_gpu_selection
 import native_diagnostic_records, native_app_preferences, native_trusted_paths
 
@@ -53,7 +53,7 @@ proc nativeNamedRequest*(args:seq[string]):bool =
   if args.len==0 or args[0]!="--session-reentry":return false
   let request=parseRequest(args)
   if request.app == "help":return false
-  discard profileFor(scopeManaged,request.app)
+  requireProfile(scopeManaged,request.app)
   true
 
 proc decodePacket(raw:string; profile:AppProfile; requested:string):tuple[mode, policyRevision:string, fields:Table[string,string]] =
@@ -375,7 +375,7 @@ proc runNamedPreparation*(args:seq[string]) {.noreturn.} =
 
 proc namedPreparationSelfTest*():bool =
   let request=parseRequest(@["--session-reentry","--application=calix","--mode=auto","--","literal",""])
-  if request.app!="calix" or request.requested!="auto" or request.payload!= @["literal",""]:return false
+  if request.app!="calix" or request.requested!="auto" or request.payload != @["literal",""]:return false
   if not nativeNamedRequest(@["--session-reentry","--application=agenda","--mode=intel","--"]):return false
   for profileId in ["chromium","code","bitwarden","tutanota","tor-browser","qbittorrent"]:
     if not nativeNamedRequest(@["--session-reentry","--application=" & profileId,"--mode=auto","--"]):return false
@@ -403,8 +403,8 @@ proc namedPreparationSelfTest*():bool =
   if privacy.fields["HOME"]!=privateHome or privacy.fields["USER"]!="user" or
       privacy.fields["LANG"]!="C.UTF-8" or privacy.fields.hasKey("DBUS_SESSION_BUS_ADDRESS"):return false
   let handoff=supervisorPacket(browser.id,privacy.mode,"privacy",fixtureRev,privateHome,privacy.fields,@[browser.privacyExecutable,"--","literal",""])
-  if handoff[0..5]!= @["named-supervisor-v7","chromium","pure-privacy","privacy",fixtureRev,privateHome] or
-      handoff[^4..^1]!= @[browser.privacyExecutable,"--","literal",""]:return false
+  if handoff[0..5] != @["named-supervisor-v7","chromium","pure-privacy","privacy",fixtureRev,privateHome] or
+      handoff[^4..^1] != @[browser.privacyExecutable,"--","literal",""]:return false
   for invalid in [packet[0..^2], packet & "LABWC_NATIVE_FINAL_ENVIRONMENT_V4\0",
       packet & "PATH=/bad\0", packet.replace("V4=calix:","V4=other:")]:
     try:

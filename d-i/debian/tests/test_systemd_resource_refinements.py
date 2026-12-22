@@ -34,7 +34,7 @@ import test_systemd_resource_policy as base
 USER = base.USER_BASE
 VENDOR = 'etc/systemd/user'
 SYSTEM = 'etc/systemd/system'
-VENDOR_UNITS = ('hyprpolkitagent', 'mako', 'ssh-agent', 'wireplumber',
+VENDOR_UNITS = ('mako', 'ssh-agent', 'wireplumber',
                 'pipewire', 'pipewire-pulse', 'filter-chain', 'xdg-desktop-portal')
 POLICIES = sorted(p for directory in (USER, VENDOR, SYSTEM)
                   for p in (base.TARGET / directory).glob('*/*.conf*')
@@ -107,6 +107,11 @@ class ResourceRefinementTests(unittest.TestCase):
                 body += '[' + suffix.capitalize() + ']\n'
             (directory / name).write_text(body)
             (directory / name).chmod(0o644)
+        polkit_text = (base.TARGET / 'etc/systemd/desktop/user/labwc-polkit-agent.service').read_text()
+        (directory / 'labwc-polkit-agent.service').write_text(
+            polkit_text.replace('__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__', '/usr/local/libexec'))
+        (directory / 'labwc-polkit-agent.service').chmod(0o644)
+        names.add('labwc-polkit-agent.service')
         # Include every fixture in the offline graph; no service is executed.
         (directory / 'resource-policy.target').write_text(
             '[Unit]\nDescription=Offline resource-policy graph\nDefaultDependencies=no\nWants=' +
@@ -124,7 +129,7 @@ class ResourceRefinementTests(unittest.TestCase):
                 self.runner.shell(self.runner.staging(tmp) + 'desktop_install_vendor_resource_policy',
                                   override=f'SYSTEMD_DEFAULT_IOACCOUNTING_ENABLE={enabled}\nSYSTEMD_IOWEIGHT_ENABLE={enabled}')
                 installed = list((target / VENDOR).rglob('*.conf'))
-                self.assertEqual(len(installed), 10)
+                self.assertEqual(len(installed), 8)
                 for path in installed:
                     self.assertFalse(base.TOKEN.search(payload_read_text(path)))
                     self.assertNotIn('IOWeight=', payload_read_text(path))
@@ -132,20 +137,20 @@ class ResourceRefinementTests(unittest.TestCase):
                 for name in ('pipewire', 'pipewire-pulse', 'filter-chain'):
                     self.assertEqual(active_lines(target / VENDOR / f'{name}.service.d/60-resources.conf'),
                                      ['[Service]', 'CPUWeight=200'])
-                self.assertEqual(active_lines(target / VENDOR / 'hyprpolkitagent.service.d/70-no-core.conf'),
-                                 ['[Service]', 'LimitCORE=0'])
+                polkit_unit = (base.TARGET / 'etc/systemd/desktop/user/labwc-polkit-agent.service').read_text()
+                self.assertIn('LimitCORE=0', polkit_unit)
+                self.assertIn('Slice=session.slice', polkit_unit)
 
     def test_vendor_policy_does_not_install_unavailable_services(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'target'; target.mkdir()
             units = target / 'usr/lib/systemd/user'; units.mkdir(parents=True)
-            (units / 'hyprpolkitagent.service').write_text('[Service]\nExecStart=/usr/bin/true\n')
+            (units / 'mako.service').write_text('[Service]\nExecStart=/usr/bin/true\n')
             (units / 'xdg-desktop-portal-gtk.service').write_text('[Service]\nExecStart=/usr/bin/true\n')
             self.runner.shell(self.runner.staging(tmp) + 'desktop_install_vendor_resource_policy')
             installed = {str(p.relative_to(target / VENDOR)) for p in (target / VENDOR).rglob('*.conf')}
             self.assertEqual(installed, {
-                'hyprpolkitagent.service.d/60-resource-class.conf',
-                'hyprpolkitagent.service.d/70-no-core.conf',
+                'mako.service.d/60-resource-class.conf',
                 'xdg-desktop-portal-.service.d/60-resource-class.conf'})
 
     def test_all_policy_dropins_parse_in_both_io_modes(self):
@@ -198,7 +203,7 @@ class ResourceRefinementTests(unittest.TestCase):
                     self.assertIsNotNone(match, f'{name}: missing {key}')
                     return match.group(1)
                 for name in ('labwc-bitwarden-' + SUFFIX, 'labwc-power-lock-' + SUFFIX,
-                             'labwc-kwallet-portal', 'hyprpolkitagent'):
+                             'labwc-kwallet-portal', 'labwc-polkit-agent'):
                     for key in ('LimitCORE', 'LimitCORESoft'):
                         self.assertEqual(property_of(name + '.service', key), '0')
                 self.assertEqual(property_of('labwc-unrelated.service', 'LimitCORE'), '4096')

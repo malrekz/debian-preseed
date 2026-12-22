@@ -1,7 +1,6 @@
 ## Dedicated torrent client and broker-spawned owner. The storage transaction
 ## precedes the dedicated five-descriptor admission; the broker alone selects
 ## topology, resolver and network policy, and retains the locked OFD.
-import native_process
 from std/unicode import validateUtf8
 
 const
@@ -135,7 +134,7 @@ proc torrentStorageLock(root:string; raw:seq[string]; cancel:cint;
   if raw.len>64:reject()
   var total=0
   for argument in raw:
-    if argument.len notin 1..8192 or validateUtf8(argument)!= -1 or '|' in argument:reject()
+    if argument.len notin 1..8192 or validateUtf8(argument) != -1 or '|' in argument:reject()
     for ch in argument:
       if ord(ch)<32 or ord(ch)==127:reject()
     total+=argument.len+1
@@ -167,11 +166,11 @@ proc torrentStorageLock(root:string; raw:seq[string]; cancel:cint;
     if payload.len>0:result=payload[0..^2].split('\0')
     if result.len!=raw.len:reject()
     for value in result:
-      if value.len notin 1..8192 or validateUtf8(value)!= -1 or '|' in value:reject()
+      if value.len notin 1..8192 or validateUtf8(value) != -1 or '|' in value:reject()
       for ch in value:
         if ord(ch)<32 or ord(ch)==127:reject()
     if torrentLockCurrent(right,(root & "/.qbittorrent-profile/.launcher.lock").cstring)==0:reject()
-    lock=right;right= -1
+    lock = right; right = -1
   finally:
     closeOwned(sockets[0]);closeOwned(sockets[1]);closeOwned(right);closeOwned(nullFd)
     if not retireChild(child,1000):raise newException(CleanupError,"torrent storage child retirement uncertain")
@@ -283,7 +282,7 @@ proc decodeTorrentPlan(packet:openArray[string]; account:DesktopAccount):
     let name=packet[4+2*i]
     let value=packet[5+2*i]
     if not torrentEnvironmentInput(name) or result.environment.hasKey(name) or value.len>16384 or
-        validateUtf8(value)!= -1 or '\0' in value:reject()
+        validateUtf8(value) != -1 or '\0' in value:reject()
     total+=name.len+value.len+2
     if total>65535:reject()
     result.environment[name]=value
@@ -308,10 +307,10 @@ proc superviseDedicatedTorrent*(arguments:seq[string]):int =
   let systemUid=systemOwnerUid(ownerAnchor)
   for executable in [torrentStorage,torrentDiscover,torrentCredential,bwrap,gate,torrentBinary]:
     if not trustedExecutable(executable,systemUid):reject()
-  var signalFd= -1.cint
-  var channel= -1.cint
-  var lock= -1.cint
-  var planFd= -1.cint
+  var signalFd = -1.cint
+  var channel = -1.cint
+  var lock = -1.cint
+  var planFd = -1.cint
   var rights:WorkloadRights
   try:
     signalFd=cancellationFd()
@@ -326,7 +325,7 @@ proc superviseDedicatedTorrent*(arguments:seq[string]):int =
     var fields:seq[string]
     for name,value in envPairs():
       if torrentEnvironmentInput(name):fields.add([name,value])
-    let packet= @["native-torrent-supervisor-v2",mode,preferences.policyRevision,$(fields.len div 2)] & fields & prepared
+    let packet = @["native-torrent-supervisor-v2",mode,preferences.policyRevision,$(fields.len div 2)] & fields & prepared
     discard decodeTorrentPlan(packet,account)
     planFd=createSealedArguments(packet)
     assertSessionOpen(account)
@@ -351,7 +350,7 @@ proc superviseDedicatedTorrent*(arguments:seq[string]):int =
       if not marked(bits,0):reject()
       var reply:WorkloadFrame
       let state=readWorkload(channel,reply,rights)
-      if state== -2:continue
+      if state == -2:continue
       if state!=1 or rights.count!=0 or reply.operation!=woExit:reject()
       return reply.status
   finally:
@@ -370,7 +369,7 @@ proc superviseBrokerTorrent*(planDescriptor,channelDescriptor,storageDescriptor:
       brokerOwned:true,generationDigest:generation),
     signalFd: -1,parentFd:channelDescriptor,initFd: -1,namespaceFd: -1,sandbox:emptyChild())
   var info=[-1.cint,-1.cint];var blocked=[-1.cint,-1.cint];var auth=[-1.cint,-1.cint]
-  var recipeFd= -1.cint
+  var recipeFd = -1.cint
   var directory:ProxyDirectory
   var resolverCreated=false
   var graceful=false
@@ -431,7 +430,7 @@ proc superviseBrokerTorrent*(planDescriptor,channelDescriptor,storageDescriptor:
       owner.plan.hostNetwork,retainNetwork=true)
     closeOwned(info[0])
     let deadline=deadlineAfter(15000)
-    let cancel= @[owner.sandbox.monitor,owner.signalFd]
+    let cancel = @[owner.sandbox.monitor,owner.signalFd]
     sendWorkloadUntil(owner.parentFd,WorkloadFrame(operation:woAttach,generation:generation,
       policyRevision:packet.policyRevision),[owner.initFd,owner.namespaceFd],deadline,cancel)
     let ready=awaitWorkload(owner.parentFd,deadline,cancel)
