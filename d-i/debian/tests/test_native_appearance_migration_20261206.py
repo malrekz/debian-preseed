@@ -104,7 +104,7 @@ class AppearanceNativeCatalogFixtures(unittest.TestCase):
                 source = mapping['source'].removeprefix('d-i/debian/')
                 self.assertEqual(expected.setdefault(target, source), source)
         rows = [line.split('\t') for line in (NATIVE / 'anchor-sources.tsv').read_text().splitlines()]
-        self.assertEqual(len(rows), 41)
+        self.assertEqual(len(rows), 42)
         self.assertEqual(dict(rows), expected)
         sources = {path: (SEED / source).read_bytes() for path, source in rows}
         for field in registry['fields']:

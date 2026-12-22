@@ -502,7 +502,7 @@ sub appearance_anchor_inventory {
             or fail('invalid or duplicate appearance anchor source binding');
         $anchors{$path} = $name;
     }
-    keys(%anchors) == 41 or fail('appearance anchor inventory is incomplete');
+    keys(%anchors) == 42 or fail('appearance anchor inventory is incomplete');
     return \%anchors;
 }
 # The renderer owns path, logging and appearance substitution for both the
