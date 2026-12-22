@@ -4,7 +4,8 @@
 DEBIAN_CACHE (partition 1) serves all profiles. DEBIAN_SECRETS (partition 2)
 is a separate root-only Btrfs volume, NOT encrypted. Store encrypted secrets
 only unless an independently secured storage policy permits otherwise.
-Run on the Debian host, not in an installer or container. No unattended erase.
+Runs as root on Linux hosts, WSL2, or live/privileged environments with direct
+block-device access. No unattended erase.
 Enter custom sizes for either or both partitions, or use automatic sizing.
 If both are fixed, remaining space stays unallocated. Preparing replaces GPT.
 Without an operation flag, select the drive and operation with arrow keys.
@@ -156,7 +157,13 @@ def run(*argv, capture=False, input_text=None, combined=False):
 
 
 def settle():
-    run("udevadm", "settle", "--timeout=30")
+    if shutil.which("udevadm"):
+        try:
+            run("udevadm", "settle", "--timeout=30")
+        except subprocess.CalledProcessError:
+            # Environments without a running udevd (e.g. minimal containers)
+            # may return non-zero; fall back to kernel block state.
+            pass
 
 
 def scan():
@@ -283,22 +290,32 @@ def current_disk(tree, path):
 
 def mounted_devices():
     active = set()
-    # Host PID 1 and our own mount namespace, including bind mounts.
+    # Host PID 1 (when readable) and our own mount namespace, including bind mounts.
     for file in (Path("/proc/self/mountinfo"), Path("/proc/1/mountinfo")):
-        for line in file.read_text().splitlines():
+        try:
+            lines = file.read_text().splitlines()
+        except OSError:
+            if file == Path("/proc/self/mountinfo"):
+                raise
+            continue
+        for line in lines:
             fields = line.split()
             if len(fields) >= 5:
                 active.add(fields[2])
     # Btrfs may use a synthetic mount device number; enumerate its live members.
-    for entry in Path("/sys/fs/btrfs").glob("*/devices/*"):
-        dev = entry / "dev"
-        if dev.is_file():
-            active.add(dev.read_text().strip())
+    btrfs_root = Path("/sys/fs/btrfs")
+    if btrfs_root.is_dir():
+        for entry in btrfs_root.glob("*/devices/*"):
+            dev = entry / "dev"
+            if dev.is_file():
+                active.add(dev.read_text().strip())
     # Swap partitions can be active without a regular filesystem mount.
-    for line in Path("/proc/swaps").read_text().splitlines()[1:]:
-        path = line.split()[0].replace(r"\040", " ").replace(r"\134", "\\")
-        if path.startswith("/dev/"):
-            active.add(dev_number(path))
+    swaps = Path("/proc/swaps")
+    if swaps.is_file():
+        for line in swaps.read_text().splitlines()[1:]:
+            path = line.split()[0].replace(r"\040", " ").replace(r"\134", "\\")
+            if path.startswith("/dev/"):
+                active.add(dev_number(path))
     return active
 
 
@@ -1674,13 +1691,18 @@ def main():
     require(args.personal is None or mode in (None, "upgrade"),
             "Personal authorization changes require --refresh, or initial formatting/--reformat.")
     require(not (mode and (args.dry_run or explicit_format)), "Maintenance modes do not accept formatting options or --dry-run.")
-    require(os.geteuid() == 0, "Run with sudo on the Debian host.")
+    require(os.geteuid() == 0, "Run with sudo (root privileges required).")
     require(sys.stdin.isatty() and sys.stdout.isatty(), "Interactive terminal required; unattended erase is disabled.")
-    require(not any(Path(p).exists() for p in ("/.dockerenv", "/run/.containerenv", "/run/systemd/container")),
-            "Run on the host, not inside a container.")
-    commands = ("lsblk", "udevadm", "sfdisk", "mkfs.btrfs", "btrfs", "blkid", "mount", "umount")
+    # Ensure standard sbin directories are searchable under minimal PATH / sudo.
+    current_path = os.environ.get("PATH", "").split(os.pathsep)
+    for directory in ("/usr/sbin", "/sbin", "/usr/bin", "/bin"):
+        if directory not in current_path and Path(directory).is_dir():
+            current_path.append(directory)
+    os.environ["PATH"] = os.pathsep.join(p for p in current_path if p)
+    Path("/run/lock").mkdir(parents=True, exist_ok=True)
+    commands = ("lsblk", "sfdisk", "mkfs.btrfs", "btrfs", "blkid", "mount", "umount")
     missing = [c for c in commands if shutil.which(c) is None]
-    require(not missing, "Missing tools: " + ", ".join(missing) + ". Install python3 fdisk util-linux btrfs-progs udev mount.")
+    require(not missing, "Missing tools: " + ", ".join(missing) + ". Install python3 fdisk util-linux btrfs-progs mount.")
     os.umask(0o077)
     allow_all_disks = bool(args.all_disks or args.device)
     if args.device:

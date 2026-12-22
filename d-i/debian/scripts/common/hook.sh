@@ -194,8 +194,9 @@ hook_blkid_supports_lowlevel_export() {
   esac
   if blkid -p -o export /dev/null >/dev/null 2>&1; then
     return 0
+  else
+    blkid_rc=$?
   fi
-  blkid_rc=$?
   [ "$blkid_rc" -eq 2 ]
 }
 
