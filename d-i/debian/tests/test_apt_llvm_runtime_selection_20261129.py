@@ -29,7 +29,7 @@ LLVM_CLOSURES = {
         "llvm-22-tools", "libllvm22", "lld-22",
     },
     "24": {
-        "clang-24", "clang-format-24", "clang-tidy-24", "clang-tools-24", "clangd-24",
+        "clang-24", "clang-format-24", "clang-tidy-24", "clang-tools-24",
         "libclang-24-dev", "libclang-rt-24-dev", "libclang-common-24-dev", "libclang1-24",
         "libclang-cpp24", "llvm-24", "llvm-24-dev", "llvm-24-linker-tools", "llvm-24-runtime",
         "llvm-24-tools", "libllvm24", "lld-24", "lldb-24", "liblldb-24", "python3-lldb-24",
@@ -114,6 +114,7 @@ class LLVMRuntimeSelectionTests(unittest.TestCase):
                 self.assertEqual(len(records), 1)
                 packages = next(line for line in records[0].splitlines() if line.startswith("Package: "))
                 self.assertEqual(set(packages.split()[1:]), LLVM_CLOSURES["24"])
+                self.assertNotIn("clangd-24", packages.split()[1:])
                 deny = packages + "\nPin: version *\nPin-Priority: -1"
                 self.assertIn(deny, text)
                 self.assertLess(text.index(packages), text.index(deny))

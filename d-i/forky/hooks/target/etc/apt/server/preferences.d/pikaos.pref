@@ -4,6 +4,11 @@
 # driver pins may select packages from Pika.
 # Do not put this file in custom/: that directory is copied at finish-install.
 
+# Explicitly reject Pika-only Mesa shims across every version and archive.
+Package: libmesa-stable:any
+Pin: version *
+Pin-Priority: -1
+
 # Deny every binary from every component, including future components.
 # Python, ALSA, GStreamer, Mesa, base libraries, core OS and unrelated vendor
 # packages must not be selected from Pika. Package-specific optional driver

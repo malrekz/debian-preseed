@@ -26,8 +26,9 @@ Pin-Priority: 1001
 # Never add a Pika Mesa exception here: it reintroduces the GTK EGL failure.
 
 # Trixie keeps Forky indexed for this reviewed graphics compatibility closure.
-# Retain the same authenticated dependency-family policy.
-Package: src:glibc:any src:libdrm:any src:wayland:any libllvm21
+# Retain the same authenticated dependency-family policy. LLVM 21 ownership
+# belongs strictly to 20-vendors.pref (trixie-backports).
+Package: src:glibc:any src:libdrm:any src:wayland:any libllvm22
 Pin: release o=Debian,n=forky
 Pin-Priority: 990
 

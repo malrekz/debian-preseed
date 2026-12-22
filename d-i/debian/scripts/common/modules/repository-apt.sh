@@ -754,10 +754,12 @@ installer_stage_suite_apt_preferences() {
     $1==suite && $2==role && $3=="preferences.d" && $4 !~ /\// && $4 ~ /\.pref$/ {print $5}
   ' "$INSTALLER_REPO_SOURCE_ROOT/catalog/compiled/apt-assets.tsv") || return "$?"
   apt_preference_count=0
+  apt_staged_prefs='|'
   while IFS= read -r apt_source || [ -n "$apt_source" ]; do
     [ -n "$apt_source" ] || continue
     apt_leaf=${apt_source#"$apt_source_root/preferences.d/"}
     installer_fetch_file "$(installer_seed_base "")" "$apt_source" "$apt_destination/$apt_leaf" 0644 || return "$?"
+    apt_staged_prefs="${apt_staged_prefs}${apt_leaf}|"
     apt_preference_count=$((apt_preference_count + 1))
   done <<EOF
 $apt_preference_sources
@@ -776,11 +778,26 @@ EOF
   fi
   apt_optional_file=$(installer_repo_asset_path "$apt_source_selector" "preferences.d/optional/$apt_optional.pref") || return "$?"
   installer_fetch_file "$(installer_seed_base "")" "$apt_optional_file" "$apt_destination/30-nvidia.pref" 0644 || return "$?"
+  apt_staged_prefs="${apt_staged_prefs}30-nvidia.pref|"
   for apt_cuda in cuda cuda-legacy; do
     if installer_class_selected "optional/$apt_cuda"; then
       apt_optional_file=$(installer_repo_asset_path "$apt_source_selector" "preferences.d/optional/$apt_cuda.pref") || return "$?"
       installer_fetch_file "$(installer_seed_base "")" "$apt_optional_file" "$apt_destination/31-cuda.pref" 0644 || return "$?"
+      apt_staged_prefs="${apt_staged_prefs}31-cuda.pref|"
     fi
+  done
+  # Prune any retired or stale .pref drop-ins already present in preferences.d
+  # (for example from a restored checkpoint) after the current set is staged.
+  for apt_existing_pref in "$apt_destination"/*.pref; do
+    [ -e "$apt_existing_pref" ] || [ -L "$apt_existing_pref" ] || continue
+    apt_existing_leaf=${apt_existing_pref##*/}
+    case "$apt_staged_prefs" in
+      *"|${apt_existing_leaf}|"*) continue ;;
+    esac
+    installer_apt_safe_path "$apt_existing_pref" || return 1
+    [ -f "$apt_existing_pref" ] && [ ! -L "$apt_existing_pref" ] ||
+      installer_fatal "refusing to prune indirect or non-regular APT preference: $apt_existing_leaf"
+    rm -f -- "$apt_existing_pref" || return "$?"
   done
 }
 

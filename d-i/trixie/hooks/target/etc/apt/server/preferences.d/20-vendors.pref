@@ -47,7 +47,7 @@ Package: clang-22 clang-22-* clangd-22 clang-format-22 clang-tidy-22 clang-tools
 Pin: release o=Debian,n=forky
 Pin-Priority: 1001
 
-Package: clang-24 clang-24-* clangd-24 clang-format-24 clang-tidy-24 clang-tools-24 libclang-24-* libclang-rt-24-dev libclang-common-24-dev libclang1-24 libclang-cpp24 llvm-24 llvm-24-* libllvm24 libllvm-24-* lld-24 lldb-24 liblldb-24* python3-lldb-24 libpolly-24-*
+Package: clang-24 clang-24-* clang-format-24 clang-tidy-24 clang-tools-24 libclang-24-* libclang-rt-24-dev libclang-common-24-dev libclang1-24 libclang-cpp24 llvm-24 llvm-24-* libllvm24 libllvm-24-* lld-24 lldb-24 liblldb-24* python3-lldb-24 libpolly-24-*
 Pin: release o=Debian,a=experimental
 Pin-Priority: 1001
 

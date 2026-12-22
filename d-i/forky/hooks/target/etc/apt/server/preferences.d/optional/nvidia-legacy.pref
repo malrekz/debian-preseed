@@ -23,19 +23,19 @@ Pin-Priority: 1001
 # Forky Mesa closure (26.2.8-2 or later), matching desktop's
 # 24-pika-graphics.pref and avoiding Pika Nest point-release version drift.
 # Reject the known broken Debian upload and every foreign candidate.
-Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
+Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any mesa-va-drivers:any mesa-vdpau-drivers:any mesa-drm-shim:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
 Pin: version 26.2.8-1
 Pin-Priority: -1
 
-Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
+Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any mesa-va-drivers:any mesa-vdpau-drivers:any mesa-drm-shim:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
 Pin: version 26.2.8-1+b*
 Pin-Priority: -1
 
-Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
+Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any mesa-va-drivers:any mesa-vdpau-drivers:any mesa-drm-shim:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
 Pin: release o=Debian,n=forky
 Pin-Priority: 1001
 
-Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
+Package: libgbm-dev:any libgbm1:any libgl1-mesa-dri:any libegl-mesa0:any libglx-mesa0:any mesa-libgallium:any mesa-va-drivers:any mesa-vdpau-drivers:any mesa-drm-shim:any libegl1-mesa-dev:any libgl1-mesa-dev:any libgles2-mesa-dev:any mesa-common-dev:any
 Pin: version *
 Pin-Priority: -1
 

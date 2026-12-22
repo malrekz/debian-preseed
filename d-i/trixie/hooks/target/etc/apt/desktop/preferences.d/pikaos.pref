@@ -19,6 +19,9 @@ Pin-Priority: 995
 
 # Mesa/GBM deliberately has no positive Pika exception: the corrected
 # Debian family is selected by 24-pika-graphics.pref.
+Package: libmesa-stable:any
+Pin: version *
+Pin-Priority: -1
 
 # Deny every other binary from every component, including future components.
 # Python, base libraries, core OS and unrelated vendor packages must not be

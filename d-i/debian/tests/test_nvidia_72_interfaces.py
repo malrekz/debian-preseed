@@ -56,8 +56,17 @@ class Nvidia580VendorSourceTests(unittest.TestCase):
             self.assertIn("Pin: version 26.2.8-1\nPin-Priority: -1", desktop_mesa)
             if suite == "forky":
                 self.assertIn("mesa-vulkan-drivers:any", desktop_mesa)
+                self.assertIn("https://ppa.pika-os.com/ pika cockatiel", text)
+                self.assertNotIn("https://ppa.pika-os.com/ pika nest", text)
             else:
                 self.assertNotIn("mesa-vulkan-drivers", desktop_mesa)
+            self.assertIn("Package: libmesa-stable:any\nPin: version *\nPin-Priority: -1", desktop_mesa)
+            self.assertIn("mesa-va-drivers:any mesa-vdpau-drivers:any mesa-drm-shim:any", desktop_mesa)
+            for family in ("desktop", "server"):
+                pika_pref = payload_read_text(
+                    SEED.parent / suite / f"hooks/target/etc/apt/{family}/preferences.d/pikaos.pref"
+                )
+                self.assertIn("Package: libmesa-stable:any\nPin: version *\nPin-Priority: -1", pika_pref)
             self.assertNotIn(" mesa-libgallium libmesa-stable ", text)
             # Server legacy policy matches desktop's coherent Debian Forky Mesa
             # closure (no stale Pika Mesa point-release pins or libmesa-stable).
@@ -66,12 +75,13 @@ class Nvidia580VendorSourceTests(unittest.TestCase):
             )
             self.assertNotIn("libmesa-stable:any", server_mesa)
             self.assertNotIn("Pin: version 26.3.1-101pika1", server_mesa)
+            self.assertIn("mesa-va-drivers:any mesa-vdpau-drivers:any mesa-drm-shim:any", server_mesa)
             self.assertIn("Pin: release o=Debian,n=forky\nPin-Priority: 1001", server_mesa)
             self.assertIn("Pin: version 26.2.8-1\nPin-Priority: -1", server_mesa)
             expected_deps = (
                 "Package: src:glibc:any src:libdrm:any src:wayland:any"
                 if suite == "forky"
-                else "Package: src:glibc:any src:libdrm:any src:wayland:any libllvm21"
+                else "Package: src:glibc:any src:libdrm:any src:wayland:any libllvm22"
             )
             self.assertIn(expected_deps, preference)
             self.assertIn("Pin: release o=Debian,n=forky", preference)
@@ -116,8 +126,9 @@ class Nvidia580VendorSourceTests(unittest.TestCase):
         end = validation.index("  desktop_nvidia_acceleration_available=$(", start)
         check = validation[start:end]
         self.assertEqual(validation.count("mesa_source_version="), 2)
-        self.assertIn("libgbm-dev libgbm1 libgl1-mesa-dri libegl-mesa0 libglx-mesa0", check)
-        self.assertIn("mesa-libgallium; do", check)
+        self.assertIn("libgbm-dev libgbm1 libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-libgallium", check)
+        self.assertIn("mesa-vulkan-drivers", check)
+        self.assertIn("libmesa-stable", check)
         self.assertIn('dpkg --compare-versions "$version" ge 26.2.8-2', check)
         self.assertIn('case "$version" in *pika*|*Pika*) exit 1 ;; esac', check)
         self.assertIn('[ "$source" = mesa ] || exit 1', check)

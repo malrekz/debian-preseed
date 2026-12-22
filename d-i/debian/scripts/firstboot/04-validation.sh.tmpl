@@ -1570,9 +1570,14 @@ validate_desktop_role() {
     __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
       # Check the coherent Debian source version (binary NMUs may differ).
       # The corrected Forky Mesa family also meets NVIDIA 580 GBM >= 26.2.5.
+      pika_shim=$(dpkg-query -W -f="\${db:Status-Status}" libmesa-stable 2>__INSTALLER_PATH_DIR_DEV__/null || true)
+      [ "$pika_shim" != installed ] || exit 1
+      mesa_packages="libgbm-dev libgbm1 libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-libgallium"
+      if [ "${1:-}" = forky ]; then
+        mesa_packages="$mesa_packages mesa-vulkan-drivers"
+      fi
       mesa_source_version=
-      for package in libgbm-dev libgbm1 libgl1-mesa-dri libegl-mesa0 libglx-mesa0 \
-        mesa-libgallium; do
+      for package in $mesa_packages; do
         status=$(dpkg-query -W -f="\${db:Status-Status}" "$package" 2>__INSTALLER_PATH_DIR_DEV__/null) || exit 1
         [ "$status" = installed ] || exit 1
         source=$(dpkg-query -W -f="\${source:Package}" "$package") || exit 1
@@ -1583,7 +1588,7 @@ validate_desktop_role() {
         if [ -n "$mesa_source_version" ] && [ "$version" != "$mesa_source_version" ]; then exit 1; fi
         mesa_source_version=$version
       done
-    ' sh
+    ' sh "${FIRSTBOOT_SUITE:-}"
 
   desktop_nvidia_acceleration_available=$(
     __INSTALLER_PATH_DIR_BIN__/sh -eu -c '

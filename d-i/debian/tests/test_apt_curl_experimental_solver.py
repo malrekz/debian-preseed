@@ -314,27 +314,37 @@ class CurlExperimentalSolver(unittest.TestCase):
 
     def test_desktop_mesa_egl_repair_selects_corrected_debian_closure(self):
         closure = ('libgbm-dev', 'libgbm1', 'libgl1-mesa-dri',
-                   'libegl-mesa0', 'libglx-mesa0', 'mesa-libgallium')
-        fixed = '26.2.8-2'
+                   'libegl-mesa0', 'libglx-mesa0', 'mesa-libgallium',
+                   'mesa-va-drivers', 'mesa-vdpau-drivers', 'mesa-drm-shim')
+        fixed = '26.3.2-2'
         broken = '26.2.8-1'
-        pika_version = '26.3.1-101pika1'
+        pika_old = '26.3.1-101pika1'
+        pika_new = '26.3.3-101pika1'
 
-        def mesa_records(version):
-            return [(name, version, 'mesa',
-                     '' if name == 'mesa-libgallium'
-                     else f'mesa-libgallium (= {version})')
-                    for name in closure]
+        def mesa_records(version, *, pika_shim=False):
+            records = []
+            for name in closure:
+                if name == 'mesa-libgallium':
+                    deps = f'libmesa-stable (= {version})' if pika_shim else ''
+                elif pika_shim and name == 'libglx-mesa0':
+                    deps = f'mesa-libgallium (= {version}), libmesa-stable (= {version})'
+                else:
+                    deps = f'mesa-libgallium (= {version})'
+                records.append((name, version, 'mesa', deps))
+            if pika_shim:
+                records.append(('libmesa-stable', version, 'mesa', ''))
+            return records
 
         for suite in ('forky', 'trixie'):
-            for legacy in (False, True):
-                with self.subTest(suite=suite, legacy=legacy), tempfile.TemporaryDirectory(
+            for family, legacy in (('desktop', False), ('desktop', True), ('server', True)):
+                with self.subTest(suite=suite, family=family, legacy=legacy), tempfile.TemporaryDirectory(
                         prefix='mesa-egl-selection-') as temporary:
                     root = Path(temporary)
                     for name in ('lists/partial', 'archives/partial', 'log', 'empty', 'preferences.d'):
                         (root / name).mkdir(parents=True)
                     (root / 'status').touch()
                     (root / 'apt.conf').touch()
-                    prefs = DI / suite / 'hooks/target/etc/apt/desktop/preferences.d'
+                    prefs = DI / suite / 'hooks/target/etc/apt' / family / 'preferences.d'
                     for pref in sorted(prefs.glob('*.pref')):
                         shutil.copyfile(pref, root / 'preferences.d' / pref.name)
                     if legacy:
@@ -344,14 +354,14 @@ class CurlExperimentalSolver(unittest.TestCase):
                                   mesa_records(fixed) + mesa_records(broken)
                                   + [('mesa-vulkan-drivers', fixed, 'mesa', '')])
                     write_archive(root / 'pika', 'pika', 'pika',
-                                  mesa_records(pika_version)
-                                  + [('libmesa-stable', pika_version, 'mesa', '')],
-                                  component='nest', origin='PikaOS')
+                                  mesa_records(pika_old, pika_shim=True)
+                                  + mesa_records(pika_new, pika_shim=True),
+                                  component='cockatiel', origin='. pika')
                     write_archive(root / 'experimental', 'rc-buggy', 'experimental',
                                   mesa_records('26.3.1-1'))
                     (root / 'sources.list').write_text(
                         f'deb [trusted=yes arch=amd64] file:{root / "forky"} forky main\n'
-                        f'deb [trusted=yes arch=amd64] file:{root / "pika"} pika nest\n'
+                        f'deb [trusted=yes arch=amd64] file:{root / "pika"} pika cockatiel\n'
                         f'deb [trusted=yes arch=amd64] file:{root / "experimental"} rc-buggy main\n')
                     updated = self.invoke(root, '/usr/bin/apt-get', 'update')
                     self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
@@ -361,8 +371,9 @@ class CurlExperimentalSolver(unittest.TestCase):
                         self.assertIn(f'Candidate: {fixed}\n', policy.stdout, policy.stdout)
                         self.assertRegex(policy.stdout, r'26\.2\.8-1\s+-1')
                         self.assertRegex(policy.stdout, r'26\.3\.1-101pika1\s+-1')
+                        self.assertRegex(policy.stdout, r'26\.3\.3-101pika1\s+-1')
                     for name, expected_cand in (
-                        ('mesa-vulkan-drivers', fixed if suite == 'forky' else '(none)'),
+                        ('mesa-vulkan-drivers', fixed if (suite == 'forky' and family == 'desktop') else '(none)'),
                         ('libmesa-stable', '(none)'),
                     ):
                         policy = self.invoke(root, '/usr/bin/apt-cache', 'policy', name)
@@ -373,6 +384,7 @@ class CurlExperimentalSolver(unittest.TestCase):
                     installed = dict(re.findall(r'^Inst (\S+) \((\S+)', solved.stdout, re.M))
                     self.assertEqual({name: installed.get(name) for name in closure},
                                      dict.fromkeys(closure, fixed), solved.stdout)
+                    self.assertNotIn('libmesa-stable', installed)
 
 
 if __name__ == '__main__':

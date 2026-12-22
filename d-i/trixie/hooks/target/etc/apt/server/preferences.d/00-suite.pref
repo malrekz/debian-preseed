@@ -38,11 +38,13 @@ Pin-Priority: 1001
 
 # Use package-scoped pins, never pkgsel package/experimental selectors:
 # APT can propagate a requested release into dependencies of that package.
-Package: clang-24 clang-format-24 clang-tidy-24 clang-tools-24 clangd-24 libclang-24-dev libclang-rt-24-dev libclang-common-24-dev libclang1-24 libclang-cpp24 llvm-24 llvm-24-dev llvm-24-linker-tools llvm-24-runtime llvm-24-tools libllvm24 lld-24 lldb-24 liblldb-24 python3-lldb-24
+# clangd-24 is omitted because Experimental's build requires removed
+# libre2-11-absl20260526 while Forky/Sid moved to libre2-11-absl20260817.
+Package: clang-24 clang-format-24 clang-tidy-24 clang-tools-24 libclang-24-dev libclang-rt-24-dev libclang-common-24-dev libclang1-24 libclang-cpp24 llvm-24 llvm-24-dev llvm-24-linker-tools llvm-24-runtime llvm-24-tools libllvm24 lld-24 lldb-24 liblldb-24 python3-lldb-24
 Pin: release o=Debian,a=experimental
 Pin-Priority: 1001
 
-Package: clang-24 clang-format-24 clang-tidy-24 clang-tools-24 clangd-24 libclang-24-dev libclang-rt-24-dev libclang-common-24-dev libclang1-24 libclang-cpp24 llvm-24 llvm-24-dev llvm-24-linker-tools llvm-24-runtime llvm-24-tools libllvm24 lld-24 lldb-24 liblldb-24 python3-lldb-24
+Package: clang-24 clang-format-24 clang-tidy-24 clang-tools-24 libclang-24-dev libclang-rt-24-dev libclang-common-24-dev libclang1-24 libclang-cpp24 llvm-24 llvm-24-dev llvm-24-linker-tools llvm-24-runtime llvm-24-tools libllvm24 lld-24 lldb-24 liblldb-24 python3-lldb-24
 Pin: version *
 Pin-Priority: -1
 
