@@ -1834,9 +1834,11 @@ EOF
   fi
   installer_asset_batch_flush || exit $?
   # A plain chroot need not mount procfs. Carry only the bounded installer
-  # CPU description into this root-owned private compiler workspace.
+  # CPU and memory descriptions into this root-owned private compiler workspace.
   (umask 077; head -c 2097153 /proc/cpuinfo >"$native_host/cpuinfo") ||
     rm -f -- "$native_host/cpuinfo"
+  (umask 077; head -c 65537 /proc/meminfo >"$native_host/meminfo") ||
+    rm -f -- "$native_host/meminfo"
   if installer_webapp_target_enabled; then
     case "$native_kind" in
       managed-network-validate|managed-network-ctl|managed-veth-broker|app-launcher|session-discover|session-dispatch|sandbox-supervisor|payload-gate|waybar|waybar-status)

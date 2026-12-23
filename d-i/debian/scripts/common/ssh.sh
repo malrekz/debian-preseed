@@ -339,7 +339,7 @@ render_ssh_user_config_template() {
 stage_target_xssh_helpers() {
   xssh_helpers_role_selected || return 0
 
-  if ! test_in_target dpkg-query -s openssh-client; then
+  if ! test_in_target dpkg-query -s openssh-client >/dev/null; then
     installer_fatal "openssh-client must be preinstalled by pkgsel when xssh helper staging is enabled"
   fi
 
@@ -358,7 +358,7 @@ provision_target_ssh_client() {
 
   validate_target_ssh_user
 
-  if ! test_in_target dpkg-query -s openssh-client; then
+  if ! test_in_target dpkg-query -s openssh-client >/dev/null; then
     installer_fatal "openssh-client must be preinstalled by pkgsel when SSH client provisioning is enabled"
   fi
 
@@ -418,7 +418,7 @@ provision_target_ssh_server() {
   install -d -m 0700 "$ssh_tmp"
   fetch_ssh_asset "$SSHD_CONFIG_SOURCE" "$ssh_tmp/sshd_config"
 
-  if ! test_in_target dpkg-query -s openssh-server; then
+  if ! test_in_target dpkg-query -s openssh-server >/dev/null; then
     installer_fatal "openssh-server must be preinstalled by pkgsel when SSH server provisioning is enabled"
   fi
   run_in_target "generate SSH host keys" /usr/bin/ssh-keygen -A

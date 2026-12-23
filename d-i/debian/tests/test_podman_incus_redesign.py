@@ -238,6 +238,23 @@ class OCICgroupAdapterTests(unittest.TestCase):
         finally:
             os.close(readfd);os.close(writefd)
 
+    @unittest.skipUnless(shutil.which('nim') == '/usr/bin/nim' and shutil.which('gcc'),
+                         'native compiler required in the isolated guest')
+    def test_native_api_delegation_helper_passes_admission_and_self_test(self):
+        import importlib.util
+        from fixture_render import rendered_path_text
+        native = FORKY / 'scripts/native'
+        spec = importlib.util.spec_from_file_location('podman_serve_fixture', native / 'build-waybar-run.py')
+        compiler = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(compiler)
+        work = self.root
+        source = rendered_path_text((native / 'podman-devops-serve.nim').read_text())
+        (work / 'source.nim').write_text(source)
+        release = compiler.build(work, 'podman-serve')
+        compiler.verify_elf(release, 'amd64', 'podman-serve')
+        compiler.executable_admission_smoke(release, work, 'podman-serve')
+        compiler.appearance_smoke(release, work, 'podman-serve')
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='podman-oci-fixture-')
         self.addCleanup(self.temp.cleanup)
@@ -1282,6 +1299,7 @@ class IntegrationContractTests(unittest.TestCase):
                          [str(HOST.OCI_ADAPTER)])
         hook = payload_read_text(FORKY / 'scripts/late/podman.sh')
         self.assertIn('installer_compile_native_helper podman-crun || return', hook)
+        self.assertIn('installer_compile_native_helper podman-serve || return', hook)
         self.assertNotIn('stage_target_asset "$(installer_repo_file_value hooks/target/usr/local/libexec/desktop/podman-devops-crun)"', hook)
         source = payload_read_text(TARGET / 'usr/local/libexec/podman-devops-host')
         self.assertIn('managed = {str(OCI_ADAPTER): adapter_digest}', source)

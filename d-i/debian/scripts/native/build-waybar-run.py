@@ -1431,16 +1431,57 @@ def build_managed_network_bpf(work):
     output.chmod(0o600)
 
 
+def parse_meminfo_available(data):
+    """Return available RAM bytes from Linux /proc/meminfo, including reclaimable cache."""
+    fields = {}
+    for line in data.splitlines():
+        name, sep, rest = line.partition(':')
+        if not sep or name not in ('MemAvailable', 'MemFree', 'Buffers', 'Cached', 'SReclaimable'):
+            continue
+        parts = rest.split()
+        if len(parts) < 2 or parts[1] != 'kB' or not parts[0].isdecimal() or name in fields:
+            return None
+        fields[name] = int(parts[0]) * 1024
+    if 'MemAvailable' in fields:
+        return fields['MemAvailable']
+    if 'MemFree' in fields:
+        return (fields['MemFree'] + fields.get('Buffers', 0)
+                + fields.get('Cached', 0) + fields.get('SReclaimable', 0))
+    return None
+
+
+def available_memory_bytes(work):
+    """Use staged or procfs MemAvailable so post-pkgsel page cache does not force jobs=1."""
+    try:
+        staged_mem = work / 'meminfo'
+        if staged_mem.exists() or staged_mem.is_symlink():
+            data = read_private(staged_mem, 65536)
+        else:
+            with Path('/proc/meminfo').open('rb') as stream:
+                data = stream.read(65537)
+        if len(data) <= 65536:
+            parsed = parse_meminfo_available(data.decode('ascii', errors='replace'))
+            if parsed is not None and parsed > 0:
+                return parsed
+    except (OSError, ValueError):
+        pass
+    try:
+        available = os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+        if available > 0:
+            return available
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
 def build(work, kind, test=False, help_audit=False):
     if kind == 'managed-veth-broker':
         build_managed_network_bpf(work)
     # The small tier may be installed on memory-constrained hardware.
-    # Bound parallel C compilations by available memory as well as affinity.
-    try:
-        available = os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
-        memory_jobs = max(1, available // (512 * 1024 * 1024))
-    except (OSError, ValueError):
-        memory_jobs = 1
+    # Bound parallel C compilations by available memory (including reclaimable
+    # page cache, reserving 512 MiB headroom) as well as CPU affinity.
+    available = available_memory_bytes(work)
+    memory_jobs = max(1, max(0, available - 512 * 1024 * 1024) // (512 * 1024 * 1024))
     jobs = max(1, min(16, len(os.sched_getaffinity(0)), memory_jobs))
     command = compile_command(work, kind, jobs, test=test, help_audit=help_audit)
     # Report the flags actually selected by this command, not a second CPU
@@ -2446,7 +2487,7 @@ def executable_admission_smoke(executable, work, kind):
         'calendar-extension': 64, 'calendar-provision': 64, 'ai-model-info': 64, 'ai-model-install-root': 64, 'ai-action': 64, 'ai-coordinate': 64, 'whisper-cli': 64, 'ai-llama-server': 64, 'llama-launcher': 64, 'whisper-record-server': 64, 'whisper-record-timed': 64, 'whisper-record-transcribe': 64, 'whisper-record-toggle': 64, 'microphone-privacy': 64,
         'waybar': 1, 'waybar-status': 1, 'waybar-state': 1, 'waybar-state-writer': 1, 'brightness': 1, 'power-profile-menu': 64, 'management-menu': 2, 'maintenance-menu': 1, 'ai-menu': 1, 'digital-assets-menu': 1, 'firewall-menu': 1, 'firewall-root': 1, 'network-scan-menu': 1, 'bluetooth-menu': 1, 'podman-menu': 1, 'adb-menu': 1, 'waybar-popup': 3, 'remote-desktop-menu': 1, 'network-control-menu': 1, 'users-groups-menu': 64, 'terminal': 1, 'tomat-surface': 2, 'tomat-config': 2, 'tomat-hook': 2, 'tomat-overlay': 2,
         'waybar-battery': 2, 'waybar-events': 2, 'gvfs-monitor': 1, 'power-profiles-adapter': 1, 'output-monitor': 2, 'output-engine': 64,
-        'panel-supervisor': 2, 'wallpaper-supervisor': 2, 'tomat-watch': 2, 'network-sharing-report': 1, 'network-sharing-identity': 1, 'network-sharing-control': 1, 'managed-network-validate': 1, 'managed-network-ctl': 1, 'managed-veth-broker': 2, 'filen-supervisor': 2, 'codex-ready': 1, 'app-capture': 2, 'chatgpt-capture': 70, 'greeter-client': 1, 'greeter-session': 1, 'greeter-power': 2, 'desktop-session': 2, 'torrent-storage': 1, 'podman-crun': 1, 'podman-network': 1, 'podman-acquire': 1, 'managed-lease': 1, 'gpu-select': 1, 'credential-gate': 1, 'dbus-proxy-start': 1, 'sandbox-supervisor': 1, 'torrent-launcher': 1, 'debug-session': 1, 'configured-supervisor': 1, 'private-xwayland': 1, 'session-discover': 1, 'session-dispatch': 1, 'app-launcher': 1, 'payload-gate': 1, 'configured-payload': 1, 'hardware-lease': 2, 'main-catalog': 2, 'main-launch': 2, 'desktop-favorite': 2, 'main-ui': 2, 'fuzzel-supervisor': 2, 'fuzzel-frontend': 2, 'zram-config': 64, 'zram-storage': 64, 'zram-device-setup': 64, 'zram-controller': 64, 'zram-writeback': 64,
+        'panel-supervisor': 2, 'wallpaper-supervisor': 2, 'tomat-watch': 2, 'network-sharing-report': 1, 'network-sharing-identity': 1, 'network-sharing-control': 1, 'managed-network-validate': 1, 'managed-network-ctl': 1, 'managed-veth-broker': 2, 'filen-supervisor': 2, 'codex-ready': 1, 'app-capture': 2, 'chatgpt-capture': 70, 'greeter-client': 1, 'greeter-session': 1, 'greeter-power': 2, 'desktop-session': 2, 'torrent-storage': 1, 'podman-crun': 1, 'podman-serve': 1, 'podman-network': 1, 'podman-acquire': 1, 'managed-lease': 1, 'gpu-select': 1, 'credential-gate': 1, 'dbus-proxy-start': 1, 'sandbox-supervisor': 1, 'torrent-launcher': 1, 'debug-session': 1, 'configured-supervisor': 1, 'private-xwayland': 1, 'session-discover': 1, 'session-dispatch': 1, 'app-launcher': 1, 'payload-gate': 1, 'configured-payload': 1, 'hardware-lease': 2, 'main-catalog': 2, 'main-launch': 2, 'desktop-favorite': 2, 'main-ui': 2, 'fuzzel-supervisor': 2, 'fuzzel-frontend': 2, 'zram-config': 64, 'zram-storage': 64, 'zram-device-setup': 64, 'zram-controller': 64, 'zram-writeback': 64,
     }[kind]
     invalid = ['--execute'] if kind == 'terminal' else ['--installer-invalid-argument']
     for args in ([invalid, []] if kind == 'greeter-client' else [invalid]):

@@ -2732,6 +2732,7 @@ if [ -e __INSTALLER_PATH_DIR_ETC__/podman-devops/layout.json ] ||
    [ -L __INSTALLER_PATH_DIR_ETC__/podman-devops/layout.json ]; then
   check_command podman-devops-native-adapters desktop_native_artifacts_matches \
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/podman-devops-crun \
+    __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/podman-devops-serve \
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/app-veth-podman \
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/app-veth-podman-acquire
 fi

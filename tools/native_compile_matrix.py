@@ -191,10 +191,13 @@ def run_matrix(suite: str, root: Path) -> int:
             for leaf, member in inputs.items():
                 require_current(member, manifest)
                 write(work / leaf, direct_file(source / member))
-            # Match the production compiler's private workspace and CPU input.
+            # Match the production compiler's private workspace, CPU and memory inputs.
             with Path('/proc/cpuinfo').open('rb') as stream:
                 cpuinfo = stream.read(2097153)
             write(work / 'cpuinfo', cpuinfo)
+            with Path('/proc/meminfo').open('rb') as stream:
+                meminfo = stream.read(65537)
+            write(work / 'meminfo', meminfo)
             if suite == 'forky' and kind in WEBAPP_FEATURE_OWNERS:
                 write(work / 'webapp-enabled', b'1\n')
             build_env = environment(work)

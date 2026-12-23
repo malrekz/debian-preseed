@@ -494,16 +494,20 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
         contracts = {target.id: ast.literal_eval(node.value)
                      for node in compiler.body if isinstance(node, ast.Assign)
                      for target in node.targets if isinstance(target, ast.Name)
-                     and target.id in ('APPEARANCE_CANDIDATES', 'CALENDAR_CANDIDATES', 'HARDWARE_OWNERS')}
+                     and target.id in ('APPEARANCE_CANDIDATES', 'CALENDAR_CANDIDATES', 'WEBAPP_CANDIDATES', 'HARDWARE_OWNERS')}
         appearance = contracts['APPEARANCE_CANDIDATES']
         calendar = contracts['CALENDAR_CANDIDATES']
+        webapp = contracts['WEBAPP_CANDIDATES']
         hardware = contracts['HARDWARE_OWNERS']
-        owner_groups = (set(expected), set(appearance), set(calendar), set(hardware), {'help-gtk'})
+        owner_groups = (set(expected), set(appearance), set(calendar), set(webapp), set(hardware), {'help-gtk'})
         self.assertEqual(sum(map(len, owner_groups)), len(set.union(*owner_groups)))
         expected.update({owner: '__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-appearance-candidates/' + leaf
                          for owner, leaf in appearance.items()})
         expected.update({owner: '__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-candidates/' + entry[1]
                          for owner, entry in calendar.items()})
+        expected.update({owner: ('__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/' if owner == 'webapp-runtime'
+                                 else '__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/') + entry[1]
+                         for owner, entry in webapp.items()})
         expected.update(hardware)
         expected['help-gtk'] = '__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-help-gtk'
         # Every declared publisher owner must have a compiler destination
@@ -525,7 +529,12 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
         dispatch = publication.split('installer_compile_native_helper() (', 1)[1].split('  native_reference=', 1)[0]
         self.assertNotIn('mktemp', dispatch)
         self.assertNotIn('chroot', dispatch)
-        dispatch += '\nprintf "%s\\t%s\\t%s\\n" "$native_source" "$native_output" "$native_mode"\n'
+        dispatch = (
+            'installer_target_context_init() { :; }\n'
+            'installer_webapp_target_enabled() { return 0; }\n'
+            + dispatch
+            + '\nprintf "%s\\t%s\\t%s\\n" "$native_source" "$native_output" "$native_mode"\n'
+        )
         env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C',
                **{name.removeprefix('PATH_'): value for name, value in compiled_runtime_paths().items()}}
         kinds = re.findall(r'^[ \t]+installer_compile_native_helper ([a-z-]+) \|\| return', desktop, re.M)
@@ -549,6 +558,8 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
                 self.assertEqual(mode, expected_mode)
                 if kind in calendar:
                     self.assertEqual(source, 'scripts/native/' + calendar[kind][0])
+                elif kind in webapp:
+                    self.assertEqual(source, 'scripts/native/' + webapp[kind][0])
                 if kind == 'help-gtk':
                     self.assertIn('check_command desktop-help-release desktop_help_release_matches', validation)
                     help_check = validation.split('desktop_help_release_matches() (', 1)[1].split('\n)', 1)[0]
@@ -563,6 +574,12 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
                               'ai-coordinate', 'ai-llama-server'):
                     ai_check = validation.split('check_command desktop-ai-native-artifacts ', 1)[1].split(';;', 1)[0]
                     self.assertIn(destination, ai_check)
+                elif kind in webapp:
+                    webapp_check = validation.split('check_command desktop-webapps-native-runtime ', 1)[1].split('\n    for ', 1)[0]
+                    self.assertIn(destination, webapp_check)
+                elif kind in ('podman-crun', 'podman-serve', 'podman-network', 'podman-acquire'):
+                    podman_check = validation.split('check_command podman-devops-native-adapters ', 1)[1].split('\nfi', 1)[0]
+                    self.assertIn(destination, podman_check)
                 elif kind.startswith('zram-'):
                     zram_check = validation.split('check_command zram-native-artifacts ', 1)[1].split('\n\n', 1)[0]
                     self.assertIn(destination, zram_check)
@@ -1674,6 +1691,54 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
             self.assertIn('--passL:-Wl,-z,relro,-z,now,-z,noexecstack', command)
             with mock.patch.object(module, 'compile_command', return_value=['/usr/bin/nim', '-d:changed']):
                 self.assertNotEqual(baseline, module.compilation_recipe_identity(first, 'zram-config'))
+
+    def test_native_parallel_build_uses_staged_memavailable_over_page_cache_depleted_sysconf(self):
+        compiler = SEED / 'scripts/native/build-waybar-run.py'
+        spec = importlib.util.spec_from_file_location('native_mem_budget_fixture', compiler)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(
+            module.parse_meminfo_available(
+                'MemTotal:       49152000 kB\n'
+                'MemFree:          120000 kB\n'
+                'MemAvailable:   42000000 kB\n'
+                'Buffers:          500000 kB\n'
+                'Cached:         40000000 kB\n'
+            ),
+            42000000 * 1024,
+        )
+        self.assertEqual(
+            module.parse_meminfo_available(
+                'MemFree: 100000 kB\nBuffers: 200000 kB\nCached: 3000000 kB\nSReclaimable: 400000 kB\n'
+            ),
+            3700000 * 1024,
+        )
+        for bad in ('', 'MemAvailable: notanumber kB\n', 'MemAvailable: 100 MB\n',
+                    'MemAvailable: 100 kB\nMemAvailable: 200 kB\n'):
+            self.assertIsNone(module.parse_meminfo_available(bad))
+        with tempfile.TemporaryDirectory(prefix='native-mem-budget-') as name:
+            work = Path(name)
+            staged = work / 'meminfo'
+            staged.write_text('MemFree: 65536 kB\nMemAvailable: 8388608 kB\n', encoding='ascii')
+            staged.chmod(0o600)
+            with mock.patch.object(module, 'read_private', return_value=staged.read_bytes()), \
+                    mock.patch.object(module.os, 'sysconf', side_effect=AssertionError('must prefer staged meminfo')):
+                self.assertEqual(module.available_memory_bytes(work), 8388608 * 1024)
+            # Low-memory host (768 MiB available) stays clamped to jobs=1; 8 GiB scales to affinity.
+            recorded = []
+            with mock.patch.object(module, 'available_memory_bytes', return_value=768 * 1024 * 1024), \
+                    mock.patch.object(module.os, 'sched_getaffinity', return_value=set(range(8))), \
+                    mock.patch.object(module, 'compile_command',
+                                      side_effect=lambda w, k, jobs, **kw: recorded.append(jobs) or ['/usr/bin/true']), \
+                    mock.patch.object(module.subprocess, 'run'):
+                module.build(work, 'podman-serve')
+            with mock.patch.object(module, 'available_memory_bytes', return_value=8 * 1024 * 1024 * 1024), \
+                    mock.patch.object(module.os, 'sched_getaffinity', return_value=set(range(8))), \
+                    mock.patch.object(module, 'compile_command',
+                                      side_effect=lambda w, k, jobs, **kw: recorded.append(jobs) or ['/usr/bin/true']), \
+                    mock.patch.object(module.subprocess, 'run'):
+                module.build(work, 'podman-serve')
+            self.assertEqual(recorded, [1, 8])
 
     def test_structured_owner_cache_key_ignores_only_valid_sibling_inventory_edits(self):
         compiler = SEED / 'scripts/native/build-waybar-run.py'

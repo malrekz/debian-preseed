@@ -6399,6 +6399,7 @@ stage_target_helper_docs() { :; }
 installer_compile_native_helper() {
   case "$1" in
     podman-crun) leaf=podman-devops-crun ;;
+    podman-serve) leaf=podman-devops-serve ;;
     podman-acquire) leaf=app-veth-podman-acquire ;;
     podman-network) leaf=app-veth-podman ;;
     *) exit 1 ;;
@@ -6415,8 +6416,8 @@ run_in_target() {
   [ "$1" = 'provision locked devops rootless engine' ] || exit 1
   shift
   [ "$1" = /usr/local/libexec/podman-devops-host ] && [ "$2" = setup ]
-  [ "$(cat "$INSTALLER_TARGET_DIR/native-builds")" = "$(printf 'podman-crun\npodman-acquire\npodman-network\n')" ]
-  for leaf in app-veth-podman app-veth-podman-acquire podman-devops-crun; do
+  [ "$(cat "$INSTALLER_TARGET_DIR/native-builds")" = "$(printf 'podman-crun\npodman-serve\npodman-acquire\npodman-network\n')" ]
+  for leaf in app-veth-podman app-veth-podman-acquire podman-devops-crun podman-devops-serve; do
     [ -x "$INSTALLER_TARGET_DIR/usr/local/libexec/$leaf" ] || exit 1
   done
   [ ! -e "$INSTALLER_TARGET_DIR/usr/local/lib/python3/dist-packages/labwc_managed_app" ] || exit 1
@@ -6439,8 +6440,8 @@ configure_target_rootless_podman
                 capture_output=True, text=True, encoding='utf-8', timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('offline setup received its staged native and network dependencies', result.stdout)
-            self.assertEqual((target / 'native-builds').read_text().splitlines(), ['podman-crun', 'podman-acquire', 'podman-network'])
-            for leaf in ('app-veth-podman', 'app-veth-podman-acquire', 'podman-devops-crun'):
+            self.assertEqual((target / 'native-builds').read_text().splitlines(), ['podman-crun', 'podman-serve', 'podman-acquire', 'podman-network'])
+            for leaf in ('app-veth-podman', 'app-veth-podman-acquire', 'podman-devops-crun', 'podman-devops-serve'):
                 published = target / 'usr/local/libexec' / leaf
                 self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o755)
                 self.assertTrue(published.read_text().startswith('fixture native artifact: '))
