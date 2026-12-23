@@ -694,8 +694,12 @@ sub _application_profiles {
 sub _desktop_profiles {
     my ($self) = @_;
 
-    # Hardware tuning requires enforce even when the desktop is in complain.
-    return map { $_->[2] } grep { $_->[2] ne 'hardware-tuning' && $_->[2] ne 'app-veth' } $self->_mode_rows();
+    # Fixed control-plane and sandbox profiles require enforce even when the
+    # desktop is in complain.
+    my %fixed = map { $_ => 1 } qw(
+        hardware-tuning incus-host incus-desktop-ui app-veth web-apps
+    );
+    return map { $_->[2] } grep { !$fixed{$_->[2]} } $self->_mode_rows();
 }
 
 sub _mode_rows {
@@ -1020,6 +1024,10 @@ sub _update_modes {
         or die "kernel networking requires an enforced AppArmor profile\n";
     !$wanted{'hardware-tuning'}
         or die "hardware tuning requires an enforced AppArmor profile\n";
+    !($wanted{'incus-host'} || $wanted{'incus-desktop-ui'})
+        or die "Incus isolation requires an enforced AppArmor profile\n";
+    !$wanted{'web-apps'}
+        or die "web apps require an enforced AppArmor profile\n";
     my $content = $self->_read_small_file($self->mode_config(), $self->maximum_config_bytes(), 'managed AppArmor mode configuration');
     my %found;
     my @rendered;

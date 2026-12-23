@@ -74,9 +74,16 @@ class MasterModeInventoryTests(unittest.TestCase):
         rows = [line.split() for line in template.splitlines()
                 if line.strip() and not line.lstrip().startswith('#')]
         self.assertTrue(rows)
+        fixed_rows = {
+            'hardware-tuning': ['enforce', 'optional', 'hardware-tuning', '-'],
+            'incus-host': ['enforce', 'optional', 'incus-host', '-'],
+            'incus-desktop-ui': ['enforce', 'optional', 'incus-desktop-ui', '-'],
+            'app-veth': ['enforce', 'required', 'app-veth', '-'],
+            'web-apps': ['enforce', 'if-executable', 'web-apps', '__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-webapp-runtime'],
+        }
         self.assertTrue(all(len(row) == 4 and
-                            (row == ['enforce', 'optional', 'hardware-tuning', '-']
-                             if row[2] == 'hardware-tuning'
+                            (row == fixed_rows[row[2]]
+                             if row[2] in fixed_rows
                              else row[0] == '__DESKTOP_APPARMOR_STATE__')
                             for row in rows))
         names = [row[2] for row in rows]
@@ -110,7 +117,7 @@ class MasterModeInventoryTests(unittest.TestCase):
                 rows = [line.split() for line in config.read_text().splitlines()
                         if line.strip() and not line.lstrip().startswith('#')]
                 self.assertTrue(rows)
-                fixed = {'hardware-tuning', 'incus-host', 'incus-desktop-ui', 'app-veth'}
+                fixed = {'hardware-tuning', 'incus-host', 'incus-desktop-ui', 'app-veth', 'web-apps'}
                 self.assertEqual({row[0] for row in rows if row[2] not in fixed}, {state})
                 self.assertEqual({row[0] for row in rows if row[2] in fixed}, {'enforce'})
                 self.assertEqual([row for row in rows if row[2] == 'hardware-tuning'],

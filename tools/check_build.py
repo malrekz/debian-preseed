@@ -44,7 +44,7 @@ def validate_apparmor_modes() -> None:
             if not line.strip() or line.lstrip().startswith('#'):
                 continue
             row = line.split()
-            if len(row) != 4 or row[0] not in {'enforce', 'complain', '__DESKTOP_APPARMOR_STATE__'} or row[1] not in {'required', 'optional'}:
+            if len(row) != 4 or row[0] not in {'enforce', 'complain', '__DESKTOP_APPARMOR_STATE__'} or row[1] not in {'required', 'optional', 'if-executable'}:
                 raise ValueError('invalid managed AppArmor mode row')
             if row[2] in declared:
                 raise ValueError('duplicate managed AppArmor profile mode row')

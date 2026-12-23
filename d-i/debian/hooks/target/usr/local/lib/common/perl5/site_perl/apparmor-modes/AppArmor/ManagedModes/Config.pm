@@ -94,6 +94,9 @@ sub load_config {
         !($profile_name eq 'app-veth' &&
           ($mode ne 'enforce' || $presence ne 'required' || $executable_probe ne '-')) ||
             fatal('app-veth policy must remain required and enforced');
+        !($profile_name eq 'web-apps' &&
+          ($mode ne 'enforce' || $presence ne 'if-executable' || $executable_probe eq '-')) ||
+            fatal('web-apps policy must remain if-executable and enforced');
         # These files contain mandatory Px/AppArmorProfile launch targets and
         # the policy worker itself. Never replay a legacy global live unload.
         my %launch_sources = map { $_ => 1 } qw(

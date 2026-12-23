@@ -281,8 +281,8 @@ sub apparmor_modes_bytes {
     keys(%$values) == 1 or fail('AppArmor mode policy requires one state owner');
     my $selected = mapped($values, 'DESKTOP_APPARMOR_STATE');
     $selected =~ /\A(?:enforce|complain)\z/ or fail('invalid desktop AppArmor state');
-    my (%seen, $rows, $hardware, $incus, $veth, $result);
-    ($rows, $hardware, $incus, $veth, $result) = (0, 0, 0, 0, '');
+    my (%seen, $rows, $hardware, $incus, $veth, $webapps, $result);
+    ($rows, $hardware, $incus, $veth, $webapps, $result) = (0, 0, 0, 0, 0, '');
     for my $line (split /(?<=\n)/, $data) {
         if ($line =~ /\A\s*(?:#|\z)/) {
             $line =~ s/__DESKTOP_APPARMOR_STATE__/$selected/g;
@@ -304,6 +304,11 @@ sub apparmor_modes_bytes {
             $state eq 'enforce' && $requirement eq 'required' && $executable eq '-'
                 or fail('app-veth AppArmor profile must remain enforced');
             ++$veth;
+        } elsif ($profile eq 'web-apps') {
+            $state eq 'enforce' && $requirement eq 'if-executable'
+                && $executable =~ m{\A/.+/labwc-webapp-runtime\z}
+                or fail('web-apps AppArmor profile must remain enforced');
+            ++$webapps;
         } else {
             $state eq '__DESKTOP_APPARMOR_STATE__' or fail('unowned desktop AppArmor state');
             $fields[0] = $selected;
@@ -311,7 +316,7 @@ sub apparmor_modes_bytes {
         $result .= join(' ', @fields) . "\n";
         ++$rows;
     }
-    $rows && $hardware == 1 && $incus == 2 && $veth == 1
+    $rows && $hardware == 1 && $incus == 2 && $veth == 1 && $webapps == 1
         or fail('AppArmor mode policy lacks its fixed profile records');
     return $result;
 }
@@ -336,6 +341,10 @@ sub render_file {
             $result = join($value, split(/\Q$token\E/, $data, -1));
         }
     } elsif ($kind eq 'apparmor-modes') {
+        if ($data =~ /__INSTALLER_(?:PATH_|APPARMOR_PROFILE_|GITBUILD_DISTRIBUTION__)/) {
+            my $paths = value_map(parent_path($0) . '/inputs/paths.map');
+            $data = path_bytes($data, $paths);
+        }
         $result = apparmor_modes_bytes($data, value_map("$root/map"));
     } elsif ($kind eq 'fstab') {
         $result = fstab_bytes($data, read_regular("$root/map"));

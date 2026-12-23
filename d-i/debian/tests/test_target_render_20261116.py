@@ -665,7 +665,8 @@ class BatchRenderTests(unittest.TestCase):
     def test_deferred_apparmor_policy_keeps_fixed_profiles_enforced(self):
         fixed = (b'enforce optional hardware-tuning -\n'
                  b'enforce optional incus-host -\nenforce optional incus-desktop-ui -\n'
-                 b'enforce required app-veth -\n')
+                 b'enforce required app-veth -\n'
+                 b'enforce if-executable web-apps /usr/local/libexec/labwc-webapp-runtime\n')
         result = self.run_file_operation(fixed + b'__DESKTOP_APPARMOR_STATE__ required desktop -\n',
                                          b'DESKTOP_APPARMOR_STATE=complain\n', 'apparmor-modes')
         self.assertEqual(result, fixed + b'complain required desktop -\n')
@@ -675,6 +676,11 @@ class BatchRenderTests(unittest.TestCase):
                                         b'DESKTOP_APPARMOR_STATE=complain\n',
                                         'apparmor-modes', succeeds=False)
         self.assertIn(b'fixed AppArmor profile must remain enforced', error)
+        webapp_error = self.run_file_operation(
+            b'complain if-executable web-apps /usr/local/libexec/labwc-webapp-runtime\n',
+            b'DESKTOP_APPARMOR_STATE=complain\n',
+            'apparmor-modes', succeeds=False)
+        self.assertIn(b'web-apps AppArmor profile must remain enforced', webapp_error)
 
     def test_resource_renderer_applies_controller_policy_without_changing_other_fields(self):
         result = self.run_file_operation(
