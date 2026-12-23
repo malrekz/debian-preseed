@@ -110,6 +110,7 @@ profile app-veth-native __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-veth-br
   __INSTALLER_PATH_DIR_USR__/bin/stubby rPx -> app-veth-dns-tls,
   __INSTALLER_PATH_DIR_USR__/sbin/dnsmasq rPx -> app-veth-dns-cache,
   __INSTALLER_PATH_DIR_USR__/bin/3proxy rPx -> app-veth-private-proxy,
+  __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-server rPx -> app-veth-hev-server,
   __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tproxy rPx -> app-veth-hev-tproxy,
   __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tunnel rPx -> app-veth-hev-tunnel,
   __INSTALLER_PATH_DIR_USR__/lib/systemd/systemd-resolved r,
@@ -124,6 +125,7 @@ profile app-veth-native __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-veth-br
   __INSTALLER_PATH_DIR_USR_SHARE__/dns/root.key r,
   __INSTALLER_PATH_DIR_DEV__/null rw,
   "/memfd:managed-network-config{, (deleted)}" rw,
+  "/memfd:managed-network-auth{, (deleted)}" rw,
   @{PROC}/@{pid}/attr/current rw,
   @{PROC}/@{pid}/fd/{,[0-9]*} r,
   @{PROC}/@{pid}/fdinfo/{,[0-9]*} r,
@@ -248,12 +250,12 @@ profile app-veth-native __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-veth-br
     path=/org/freedesktop/systemd1/unit/systemd_2dresolved_2eservice
     peer=(name=org.freedesktop.systemd1),
   # Exact native supervisor and blocked namespace-init domains only.
-  ptrace (read) peer={unconfined,app-veth-dns-tls,app-veth-dns-cache,app-veth-dns-probe,app-veth-private-proxy,app-veth-hev-tproxy,app-veth-hev-tunnel,app-veth-proxy-probe,app-veth-podman,codex-wrapper,codex-wrapper//codex-bwrap,labwc-configured-supervisor,labwc-configured-supervisor//configured-bwrap,labwc-app,labwc-app//webapp-supervisor,labwc-app//webapp-runtime,labwc-app//webapp-wpe-aux,labwc-app//webapp-wpe-bwrap,labwc-webapp-manager,labwc-chatgpt,labwc-qbittorrent,labwc-app//app-bwrap,labwc-app//temporary-bwrap,labwc-app//code-bwrap,labwc-app//tor-bwrap,labwc-app//private-display-bwrap,labwc-app//private-display-code-bwrap,labwc-chatgpt//chatgpt-bwrap,labwc-qbittorrent//qbittorrent-bwrap},
+  ptrace (read) peer={unconfined,app-veth-dns-tls,app-veth-dns-cache,app-veth-dns-probe,app-veth-private-proxy,app-veth-hev-server,app-veth-hev-tproxy,app-veth-hev-tunnel,app-veth-proxy-probe,app-veth-podman,codex-wrapper,codex-wrapper//codex-bwrap,labwc-configured-supervisor,labwc-configured-supervisor//configured-bwrap,labwc-app,labwc-app//webapp-supervisor,labwc-app//webapp-runtime,labwc-app//webapp-wpe-aux,labwc-app//webapp-wpe-bwrap,labwc-webapp-manager,labwc-chatgpt,labwc-qbittorrent,labwc-app//app-bwrap,labwc-app//temporary-bwrap,labwc-app//code-bwrap,labwc-app//tor-bwrap,labwc-app//private-display-bwrap,labwc-app//private-display-code-bwrap,labwc-chatgpt//chatgpt-bwrap,labwc-qbittorrent//qbittorrent-bwrap},
   signal (send) set=(exists,term,kill) peer={app-veth-podman,codex-wrapper,codex-wrapper//codex-bwrap,labwc-configured-supervisor,labwc-configured-supervisor//configured-bwrap,labwc-app,labwc-app//webapp-supervisor,labwc-app//webapp-runtime,labwc-app//webapp-wpe-aux,labwc-app//webapp-wpe-bwrap,labwc-webapp-manager,labwc-chatgpt,labwc-qbittorrent,labwc-app//app-bwrap,labwc-app//temporary-bwrap,labwc-app//code-bwrap,labwc-app//tor-bwrap,labwc-app//private-display-bwrap,labwc-app//private-display-code-bwrap,labwc-chatgpt//chatgpt-bwrap,labwc-qbittorrent//qbittorrent-bwrap},
   signal (receive) set=(chld) peer={labwc-app,labwc-app//webapp-supervisor,labwc-chatgpt,labwc-qbittorrent},
   /user:\[[0-9]*\] r,
-  signal (send) set=(term,kill,hup) peer={unconfined,app-veth-native,app-veth-dns-tls,app-veth-dns-cache,app-veth-dns-probe,app-veth-private-proxy,app-veth-hev-tproxy,app-veth-hev-tunnel,app-veth-proxy-probe},
-  signal (receive) set=(chld,term,kill,int) peer={unconfined,app-veth-native,app-veth-dns-tls,app-veth-dns-cache,app-veth-dns-probe,app-veth-private-proxy,app-veth-hev-tproxy,app-veth-hev-tunnel,app-veth-proxy-probe},
+  signal (send) set=(term,kill,hup) peer={unconfined,app-veth-native,app-veth-dns-tls,app-veth-dns-cache,app-veth-dns-probe,app-veth-private-proxy,app-veth-hev-server,app-veth-hev-tproxy,app-veth-hev-tunnel,app-veth-proxy-probe},
+  signal (receive) set=(chld,term,kill,int) peer={unconfined,app-veth-native,app-veth-dns-tls,app-veth-dns-cache,app-veth-dns-probe,app-veth-private-proxy,app-veth-hev-server,app-veth-hev-tproxy,app-veth-hev-tunnel,app-veth-proxy-probe},
 }
 
 # The broker's compiled readiness callback runs without executable access,
@@ -280,6 +282,26 @@ profile app-veth-private-proxy flags=(attach_disconnected, mediate_deleted) {
   __INSTALLER_PATH_DIR_USR__/bin/3proxy mr,
   owner "/memfd:managed-network-config{, (deleted)}" r,
   owner @{PROC}/@{pid}/fd/3 r,
+  __INSTALLER_PATH_DIR_DEV__/null rw,
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  network inet6 dgram,
+  ptrace (readby) peer=app-veth-native,
+  signal (receive) set=(term,kill) peer=app-veth-native,
+  signal (send) set=(chld) peer=app-veth-native,
+}
+
+# HEV SOCKS5 server runs without capabilities and cannot read host resolver
+# configuration. The broker supplies the sealed YAML configuration on FD 3 and
+# the sealed ephemeral auth file on FD 4 (zero disk persistence).
+profile app-veth-hev-server flags=(attach_disconnected, mediate_deleted) {
+  #include <abstractions/base>
+  __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-server mr,
+  owner "/memfd:managed-network-config{, (deleted)}" r,
+  owner "/memfd:managed-network-auth{, (deleted)}" r,
+  owner @{PROC}/@{pid}/fd/3 r,
+  owner @{PROC}/@{pid}/fd/4 r,
   __INSTALLER_PATH_DIR_DEV__/null rw,
   network inet stream,
   network inet dgram,

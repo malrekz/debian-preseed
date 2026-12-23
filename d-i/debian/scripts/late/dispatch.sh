@@ -236,6 +236,12 @@ done <"$plan_stages"
 installer_deployment_late_requests_finish ||
   installer_fatal_status "$?" 'late package reconciliation failed'
 finalize_desktop_broker_package_hook
+if [ "$INSTALLER_HOST_VARIANT" = desktop ] &&
+   [ -x "${TARGET_ROOT}${DIR_USR_LOCAL_LIBEXEC}/apparmor-modes-run" ]; then
+  run_in_target "reconcile final desktop AppArmor modes" \
+    "${DIR_USR_LOCAL_LIBEXEC}/apparmor-modes-run" --no-reload ||
+    installer_fatal_status "$?" 'final desktop AppArmor mode reconciliation failed'
+fi
 installer_deployment_personal_publish_mounts ||
   installer_fatal_status "$?" 'cannot publish restored Btrfs mount policy'
 

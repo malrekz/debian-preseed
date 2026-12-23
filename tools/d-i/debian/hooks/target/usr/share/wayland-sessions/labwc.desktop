@@ -1,6 +1,0 @@
-[Desktop Entry]
-Name=Labwc
-Comment=Labwc Wayland session
-Exec=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-session
-Type=Application
-DesktopNames=labwc

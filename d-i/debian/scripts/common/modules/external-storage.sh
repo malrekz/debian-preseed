@@ -1243,15 +1243,56 @@ external_prefetch_coordinator() (
 # strict offline inventory. Cache metadata never chooses the artifact.
 installer_hev_source_select() {
   case "$1" in
-    tproxy) hev_version=${HEV_TPROXY_VERSION:-}; hev_digest=${HEV_TPROXY_SHA256:-} ;;
-    tunnel) hev_version=${HEV_TUNNEL_VERSION:-}; hev_digest=${HEV_TUNNEL_SHA256:-} ;;
+    tproxy)
+      hev_source_build=${HEV_TPROXY_SOURCE_BUILD:-}
+      hev_version=${HEV_TPROXY_VERSION:-}
+      hev_binary_url=${HEV_TPROXY_URL:-}
+      hev_binary_digest=${HEV_TPROXY_SHA256:-}
+      hev_source_url=${HEV_TPROXY_SOURCE_URL:-}
+      hev_source_digest=${HEV_TPROXY_SOURCE_SHA256:-}
+      ;;
+    tunnel)
+      hev_source_build=${HEV_TUNNEL_SOURCE_BUILD:-}
+      hev_version=${HEV_TUNNEL_VERSION:-}
+      hev_binary_url=${HEV_TUNNEL_URL:-}
+      hev_binary_digest=${HEV_TUNNEL_SHA256:-}
+      hev_source_url=${HEV_TUNNEL_SOURCE_URL:-}
+      hev_source_digest=${HEV_TUNNEL_SOURCE_SHA256:-}
+      ;;
+    server)
+      hev_source_build=${HEV_SERVER_SOURCE_BUILD:-}
+      hev_version=${HEV_SERVER_VERSION:-}
+      hev_binary_url=${HEV_SERVER_URL:-}
+      hev_binary_digest=${HEV_SERVER_SHA256:-}
+      hev_source_url=${HEV_SERVER_SOURCE_URL:-}
+      hev_source_digest=${HEV_SERVER_SOURCE_SHA256:-}
+      ;;
+    *) return 1 ;;
+  esac
+  case "$hev_source_build" in
+    0) hev_url=$hev_binary_url; hev_digest=$hev_binary_digest ;;
+    1) hev_url=$hev_source_url; hev_digest=$hev_source_digest ;;
     *) return 1 ;;
   esac
   [ "${#hev_version}" -le 24 ] &&
     printf '%s\n' "$hev_version" | LC_ALL=C grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' &&
     external_digest_valid "$hev_digest" || return 1
+  case "$hev_url" in
+    https://*/*) ;;
+    *) return 1 ;;
+  esac
+  case "$hev_url" in
+    *..*|*[!A-Za-z0-9._:/+-]*) return 1 ;;
+  esac
   hev_name="hev-socks5-$1"
-  hev_url="https://github.com/heiher/$hev_name/releases/download/$hev_version/$hev_name-$hev_version.tar.xz"
+  case "$hev_source_build" in
+    0)
+      [ "$hev_url" = "https://github.com/heiher/$hev_name/releases/download/$hev_version/$hev_name-linux-x86_64" ] || return 1
+      ;;
+    1)
+      [ "$hev_url" = "https://github.com/heiher/$hev_name/releases/download/$hev_version/$hev_name-$hev_version.tar.xz" ] || return 1
+      ;;
+  esac
   hev_archive_max=16777216
   hev_extracted_max=67108864
 }
@@ -1361,7 +1402,7 @@ installer_external_prefetch_start() (
     external_prefetch_add "$work" "${LABWC_FONT_MICROSOFT_SHA256:-}" "${LABWC_FONT_MICROSOFT_URL:-}" 536870912 || :
     external_prefetch_add "$work" "${LABWC_7ZIP_ZSTD_AMD64_SHA256:-}" "${LABWC_7ZIP_ZSTD_AMD64_URL:-}" 134217728 || :
     # Prepare both Schema-2 engines in the content-addressed cache.
-    for hev_role in tproxy tunnel; do
+    for hev_role in tproxy tunnel server; do
       if installer_hev_source_select "$hev_role"; then
         external_prefetch_add "$work" "$hev_digest" "$hev_url" "$hev_archive_max" || :
       fi

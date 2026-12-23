@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Installer-only extraction and ELF admission of pinned HEV source builds."""
+"""Installer-only extraction, binary authentication, and ELF admission of pinned HEV releases."""
 
 import hashlib
 import os
@@ -12,8 +12,11 @@ import tarfile
 from pathlib import Path, PurePosixPath
 
 
-ENGINES = {"hev-socks5-tproxy", "hev-socks5-tunnel"}
-MAX_MEMBERS = 20000
+ENGINES = {"hev-socks5-tproxy", "hev-socks5-tunnel", "hev-socks5-server"}
+ALLOWED_LOADERS = {
+    b"/lib64/ld-linux-x86-64.so.2\0",
+    b"/lib/ld-musl-x86_64.so.1\0",
+}
 
 
 def trusted_regular(path, maximum, executable=False):
@@ -56,9 +59,7 @@ def extract_source(archive, destination, engine, version, digest, maximum, extra
             total = 0
             seen = set()
             with tarfile.open(fileobj=stream, mode="r:xz") as bundle:
-                for count, member in enumerate(bundle, 1):
-                    if count > MAX_MEMBERS:
-                        raise ValueError("too many HEV archive members")
+                for member in bundle:
                     raw = member.name
                     path = PurePosixPath(raw)
                     if (path.is_absolute() or ".." in path.parts or "\x00" in raw
@@ -104,14 +105,25 @@ def extract_source(archive, destination, engine, version, digest, maximum, extra
             for child in list(nested.iterdir()):
                 child.rename(destination / child.name)
             nested.rmdir()
-        if (not (destination / "Makefile").is_file()
-                or not any((destination / "src").rglob("*.c"))
-                or not any((destination / "third-part").rglob("*.c"))
-                or (destination / "bin" / engine).exists()):
-            raise ValueError("HEV release lacks complete source or contains a prebuilt engine")
+        if not (destination / "Makefile").is_file():
+            raise ValueError("HEV release lacks Makefile")
     except BaseException:
         shutil.rmtree(destination)
         raise
+
+
+def verify_binary(path, engine, digest, maximum):
+    if (engine not in ENGINES or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or not 512 <= maximum <= 16777216):
+        raise ValueError("invalid HEV binary release contract")
+    with trusted_regular(path, maximum, executable=False) as stream:
+        before = snapshot(stream)
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError("HEV binary digest mismatch")
+        stream.seek(0)
+        verify_program_headers(stream, before[2])
+        if snapshot(stream) != before:
+            raise ValueError("HEV binary changed during verification")
 
 
 def verify_elf(path):
@@ -148,12 +160,11 @@ def verify_program_headers(stream, size):
                 raise ValueError('unsafe load segment')
             executable_entry |= bool(flags & 1 and addr <= entry < addr + filesz)
         elif ptype == 3:
-            # HEV may be dynamically linked by Debian's amd64 toolchain.
-            loader = b"/lib64/ld-linux-x86-64.so.2\0"
-            if interpreter or filesz != len(loader):
+            # HEV may be static or dynamically linked against glibc or musl on amd64.
+            if interpreter or not 1 <= filesz <= 64:
                 raise ValueError("invalid HEV interpreter")
             stream.seek(pos)
-            if stream.read(filesz) != loader:
+            if stream.read(filesz) not in ALLOWED_LOADERS:
                 raise ValueError("foreign HEV interpreter")
             interpreter = True
         elif ptype == 0x6474e551 and flags & 1:
@@ -167,6 +178,8 @@ def main(argv):
         raise ValueError("HEV installer helper requires root")
     if len(argv) == 9 and argv[1] == "extract":
         extract_source(*argv[2:7], int(argv[7]), int(argv[8]))
+    elif len(argv) == 6 and argv[1] == "binary":
+        verify_binary(argv[2], argv[3], argv[4], int(argv[5]))
     elif len(argv) == 3 and argv[1] == "elf":
         verify_elf(argv[2])
     else:
@@ -177,4 +190,4 @@ if __name__ == "__main__":
     try:
         main(sys.argv)
     except (OSError, ValueError, tarfile.TarError) as exc:
-        sys.exit(f"HEV source build: {exc}")
+        sys.exit(f"HEV release staging: {exc}")

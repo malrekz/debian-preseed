@@ -532,7 +532,10 @@ static int mn_bpf_private_cookie(struct mn_bpf *p,uint64_t id,const uint8_t scop
        !mn_socket_metered(&o,protocol)||
        bpf_map_lookup_elem(p->maps[4],&cookie,&row)||
        mn_socket_scope_match(&row,id,scope)!=1||row.family!=family||
-       row.protocol!=protocol||!mn_socket_listener_port_valid(&row)||row.listener_port)return -1;
+       row.protocol!=protocol||!mn_socket_listener_port_valid(&row))return -1;
+    if(protocol==IPPROTO_TCP&&row.listener_port)return -1;
+    if(protocol==IPPROTO_UDP&&row.listener_receipt&&
+       !mn_live_relay_pending_port(row.listener_receipt))return -1;
     return 0;
 }
 int mn_bpf_private_udp_cookie(struct mn_bpf *p,uint64_t id,const uint8_t scope[8],
@@ -553,17 +556,41 @@ int mn_bpf_set_live_relay(struct mn_bpf *p,uint64_t id,const uint8_t scope[8],
     struct mn_socket_id row={0};
     if(bpf_map_lookup_elem(p->maps[4],&cookie,&row)!=0)return -1;
     if(row.cgroup!=id||memcmp(row.scope,scope,8)!=0||
-       row.family!=AF_INET||row.protocol!=IPPROTO_UDP)return -1;
+       (row.family!=AF_INET&&row.family!=AF_INET6)||row.protocol!=IPPROTO_UDP)return -1;
     if(enable) {
         uint64_t receipt=mn_live_relay_receipt(local_port,remote_port,token);
-        if(!receipt||row.listener_receipt!=0)return -1;
+        uint16_t pending_port=mn_live_relay_pending_port(row.listener_receipt);
+        if(!receipt||(row.listener_receipt!=0&&pending_port!=local_port))return -1;
         row.listener_receipt=receipt;
+        if(bpf_map_update_elem(p->maps[4],&cookie,&row,BPF_EXIST)!=0)return -1;
+        if(pending_port) {
+            uint64_t port_key=mn_relay_port_key(id,pending_port);
+            struct mn_socket_id reg={0};
+            if(bpf_map_lookup_elem(p->maps[4],&port_key,&reg)==0&&
+               reg.protocol==MN_RELAY_PORT_PROTO&&reg.cgroup==id&&
+               memcmp(reg.scope,scope,8)==0&&reg.listener_receipt==cookie) {
+                errno=0;
+                int del=bpf_map_delete_elem(p->maps[4],&port_key);
+                if(del&&del!=-ENOENT&&!(del==-1&&errno==ENOENT))return -1;
+            }
+        }
+        return 0;
     } else {
         uint64_t expected=mn_live_relay_receipt(local_port,remote_port,token);
         if(!expected||row.listener_receipt!=expected)return -1;
         row.listener_receipt=0;
+        if(bpf_map_update_elem(p->maps[4],&cookie,&row,BPF_EXIST)!=0)return -1;
+        uint64_t port_key=mn_relay_port_key(id,local_port);
+        struct mn_socket_id reg={0};
+        if(bpf_map_lookup_elem(p->maps[4],&port_key,&reg)==0&&
+           reg.protocol==MN_RELAY_PORT_PROTO&&reg.cgroup==id&&
+           memcmp(reg.scope,scope,8)==0&&reg.listener_receipt==cookie) {
+            errno=0;
+            int del=bpf_map_delete_elem(p->maps[4],&port_key);
+            if(del&&del!=-ENOENT&&!(del==-1&&errno==ENOENT))return -1;
+        }
+        return 0;
     }
-    return bpf_map_update_elem(p->maps[4],&cookie,&row,BPF_EXIST)==0?0:-1;
 }
 int mn_bpf_socket_scope_selftest(void)
 {
@@ -592,8 +619,20 @@ int mn_bpf_socket_scope_selftest(void)
     row.listener_port=40000;row.tune_state=0x80000000U;
     if(mn_socket_listener_port_valid(&row))return 0;
     row.listener_receipt=0;
+    row.protocol=IPPROTO_UDP;row.family=AF_INET6;
+    row.listener_receipt=mn_live_relay_pending(41234);
+    if(!mn_socket_listener_port_valid(&row)||
+       mn_live_relay_pending_port(row.listener_receipt)!=41234||
+       mn_live_relay_receipt_valid(row.listener_receipt))return 0;
+    row.listener_receipt=mn_live_relay_receipt(41234,51234,1);
+    if(!mn_socket_listener_port_valid(&row)||
+       !mn_live_relay_receipt_matches(row.listener_receipt,41234,51234)||
+       mn_live_relay_pending_port(row.listener_receipt)!=0)return 0;
+    row.protocol=MN_RELAY_PORT_PROTO;row.family=AF_INET6;row.listener_receipt=99;
     if(!mn_socket_listener_port_valid(&row))return 0;
-    row.protocol=IPPROTO_TCP;row.tune_state=MN_TUNE_APPLIED;
+    row.family=AF_INET;
+    if(!mn_socket_listener_port_valid(&row))return 0;
+    row.protocol=IPPROTO_TCP;row.listener_receipt=0;row.tune_state=MN_TUNE_APPLIED;
     if(!mn_socket_listener_port_valid(&row))return 0;
     row.listener_receipt=0;
     return mn_socket_scope_match(&row,7,scope)==1&&

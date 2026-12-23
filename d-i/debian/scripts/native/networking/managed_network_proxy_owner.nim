@@ -32,6 +32,7 @@ type
   ProxyProbeContext = object
     pair:CredentialPair
     receipt:ptr uint64
+    driver:ProxyDriver
     service:ProxyService
     firewall:FirewallCatalog
     proxyCgroup,probeCgroup:uint64
@@ -406,6 +407,7 @@ typedef int (*mp_diag_visit)(const struct inet_diag_msg *,const void *,unsigned,
 extern int mn_host_diag_visit(unsigned,unsigned,int64_t,mp_diag_visit,void *);
 struct mp_tcp_owner {
     unsigned family,seen;
+    int match_source;
     uint16_t src_port,dst_port;
     uint32_t uid;
     uint64_t cg,cookie;
@@ -423,9 +425,12 @@ static int mp_tcp_address(const uint32_t row[4],unsigned family,
 static int mp_tcp_owner_row(const struct inet_diag_msg *d,const void *attrs,
                             unsigned bytes,void *context) {
     struct mp_tcp_owner *p=context;
-    if(ntohs(d->id.idiag_sport)!=p->src_port||ntohs(d->id.idiag_dport)!=p->dst_port||
-       !mp_tcp_address(d->id.idiag_src,d->idiag_family,p->src,p->family)||
+    if(ntohs(d->id.idiag_dport)!=p->dst_port||
        !mp_tcp_address(d->id.idiag_dst,d->idiag_family,p->dst,p->family))return 0;
+    if(p->match_source) {
+        if(ntohs(d->id.idiag_sport)!=p->src_port||
+           !mp_tcp_address(d->id.idiag_src,d->idiag_family,p->src,p->family))return 0;
+    } else if(!d->id.idiag_sport)return 0;
     if(p->seen||d->idiag_state!=1||!d->idiag_inode||d->idiag_uid!=p->uid||
        d->id.idiag_if)return -1;
     const unsigned char *pos=attrs;
@@ -473,7 +478,7 @@ static int mp_tcp_connected(const char *source,unsigned sport,const char *target
                             uint64_t *cookie) {
     if(!source||!target||!sport||sport>65535||!dport||dport>65535||
        !uid||!cg||!cookie||mp_now()<0||mp_now()>=deadline)return -1;
-    struct mp_tcp_owner p={.src_port=(uint16_t)sport,.dst_port=(uint16_t)dport,
+    struct mp_tcp_owner p={.match_source=1,.src_port=(uint16_t)sport,.dst_port=(uint16_t)dport,
                            .uid=uid,.cg=cg,.cookie=*cookie};
     if(inet_pton(AF_INET,source,p.src)==1&&inet_pton(AF_INET,target,p.dst)==1)p.family=AF_INET;
     else if(inet_pton(AF_INET6,source,p.src)==1&&inet_pton(AF_INET6,target,p.dst)==1)p.family=AF_INET6;
@@ -486,8 +491,27 @@ static int mp_tcp_connected(const char *source,unsigned sport,const char *target
     *cookie=p.cookie;
     return 0;
 }
+/* Fallback strictly for hev-socks5-server when CONNECT reply returns RFC 1928
+ * unspecified BND (0.0.0.0:0 / :::0). Requires a unique ESTABLISHED socket to
+ * exact target:dport owned by proxy uid+cgroup with persistent cookie. */
+static int mp_tcp_connected_by_owner(const char *target,unsigned dport,
+                                     uint32_t uid,uint64_t cg,int64_t deadline,
+                                     uint64_t *cookie) {
+    if(!target||!dport||dport>65535||!uid||!cg||!cookie||
+       mp_now()<0||mp_now()>=deadline)return -1;
+    struct mp_tcp_owner p={.match_source=0,.dst_port=(uint16_t)dport,
+                           .uid=uid,.cg=cg,.cookie=*cookie};
+    if(inet_pton(AF_INET,target,p.dst)==1)p.family=AF_INET;
+    else if(inet_pton(AF_INET6,target,p.dst)==1)p.family=AF_INET6;
+    else return -1;
+    if((p.family==AF_INET&&mn_host_diag_visit(AF_INET,IPPROTO_TCP,deadline,mp_tcp_owner_row,&p))||
+       mn_host_diag_visit(AF_INET6,IPPROTO_TCP,deadline,mp_tcp_owner_row,&p)||
+       p.seen!=1||mp_now()<0||mp_now()>=deadline)return -1;
+    *cookie=p.cookie;
+    return 0;
+}
 static int mp_tcp_owner_selftest(void) {
-    struct mp_tcp_owner p={.family=AF_INET,.src_port=49153,.dst_port=443,.uid=101,.cg=22};
+    struct mp_tcp_owner p={.family=AF_INET,.match_source=1,.src_port=49153,.dst_port=443,.uid=101,.cg=22};
     struct inet_diag_msg d={.idiag_family=AF_INET,.idiag_state=1,.idiag_uid=101,.idiag_inode=10};
     if(inet_pton(AF_INET,"10.0.0.2",p.src)!=1||inet_pton(AF_INET,"192.0.2.1",p.dst)!=1)return 0;
     memcpy(d.id.idiag_src,p.src,4);memcpy(d.id.idiag_dst,p.dst,4);
@@ -513,6 +537,8 @@ static int mp_tcp_owner_selftest(void) {
     memset(d.id.idiag_dst,0,sizeof d.id.idiag_dst);
     d.id.idiag_src[2]=d.id.idiag_dst[2]=htonl(0x0000ffff);
     memcpy(&d.id.idiag_src[3],p.src,4);memcpy(&d.id.idiag_dst[3],p.dst,4);
+    if(mp_tcp_owner_row(&d,attrs.data,sizeof attrs.data,&p)||p.seen!=1||p.cookie!=42)return 0;
+    p.seen=0;p.match_source=0;p.src_port=0;
     return !mp_tcp_owner_row(&d,attrs.data,sizeof attrs.data,&p)&&p.seen==1&&p.cookie==42;
 }
 static int mp_connect(unsigned port,int64_t deadline,uint64_t *cookie) {
@@ -590,16 +616,19 @@ proc waitRaw(fd:cint; events:cshort; control:cint; deadline:int64):cint
 proc tcpConnectedRaw(source:cstring; sourcePort:cuint; target:cstring; targetPort:cuint;
                      uid:uint32; cg:uint64; deadline:int64; cookie:ptr uint64):cint
   {.importc:"mp_tcp_connected",nodecl.}
+proc tcpConnectedByOwnerRaw(target:cstring; targetPort:cuint;
+                            uid:uint32; cg:uint64; deadline:int64; cookie:ptr uint64):cint
+  {.importc:"mp_tcp_connected_by_owner",nodecl.}
 proc tcpOwnerSelfTestRaw():cint {.importc:"mp_tcp_owner_selftest",nodecl.}
 proc connectRaw(port:cuint; deadline:int64; cookie:ptr uint64):cint
   {.importc:"mp_connect",nodecl.}
 proc udpRaw(port:cuint):cint {.importc:"mp_udp",nodecl.}
 proc ownedSocketRaw(proto,port:cuint; uid:uint32; cg:uint64; deadline:int64;
-                    identity:ptr uint64):cint =
+                    identity:ptr uint64; allowMappedV4 = false):cint =
   if identity==nil:return -1
   # UDP must use the exact unconnected-socket mode; the listener
   # verifier explicitly rejects UDP with unconnected=false.
-  inspectIpv4ServiceSocket("127.0.0.1",proto,port,uid,cg,proto==17,deadline,identity[])
+  inspectIpv4ServiceSocket("127.0.0.1",proto,port,uid,cg,proto==17,deadline,identity[],allowMappedV4)
 proc eventOpenRaw():cint {.importc:"mp_event_open",nodecl.}
 proc eventSignalRaw(fd:cint):cint {.importc:"mp_event_signal",nodecl.}
 proc eventDrainRaw(fd:cint):cint {.importc:"mp_event_drain",nodecl.}
@@ -667,7 +696,7 @@ proc admitLiveRelayAssociation*(instance:PrivateProxyOwner; pool:BpfPool;
       inc activeCount
       if row.clientCookie==clientCookie or row.relayCookie==relayCookie:return 0
   if activeCount>=maxAssociations:return 0
-  if instance.nextRelayToken>=0x7fffffff'u32:return 0
+  if instance.nextRelayToken>=maxLiveRelayToken:return 0
   inc instance.nextRelayToken
   let token=instance.nextRelayToken
   let proxyBpf=instance.bpfOwners[0]
@@ -793,12 +822,13 @@ proc flowExchange(control:cint; cookie,listenerCookie:uint64; context:ProxyProbe
   # The positive authentication must belong to a live, exact accepted
   # socket of the already qualified listener. Retain the control pair
   # throughout UDP authorization; it is not inferred from a relay port.
+  let allowMapped = context.driver == pdHevServer
   var controlReceipt=PrivateControlReceipt(listenerCookie:listenerCookie,
     servicePort:uint16(context.service.port))
   if controlFdRaw(control,cookie,cuint(context.service.port),addr controlReceipt.clientCookie,
       addr controlReceipt.clientPort)!=0 or
       not inspectPrivateControlPair(context.probeUid,context.probeCgroup,
-        context.proxyUid,context.proxyCgroup,context.deadline,controlReceipt):
+        context.proxyUid,context.proxyCgroup,context.deadline,controlReceipt,allowMapped):
     cancel(auth)
     return false
   let udp=if target.channel==channelUdp:udpRaw(cuint(clientPort)) else: -1.cint
@@ -808,24 +838,30 @@ proc flowExchange(control:cint; cookie,listenerCookie:uint64; context:ProxyProbe
   if target.channel==channelUdp and udp<3:return false
   var flow=beginSocksFlowProbe(auth,
     (if target.channel==channelTcp:sfConnect else:sfAssociate),
-    target.address,target.port,udp)
+    target.address,target.port,udp,driver=context.driver)
   defer:cancel(flow)
   var verifiedPort=0
   var relayCookie,connectCookie:uint64
   proc controlCurrent():bool =
     var observed=controlReceipt
     inspectPrivateControlPair(context.probeUid,context.probeCgroup,
-      context.proxyUid,context.proxyCgroup,context.deadline,observed) and
+      context.proxyUid,context.proxyCgroup,context.deadline,observed,allowMapped) and
       observed==controlReceipt
   proc connectedTargetCurrent():bool =
-    let bound=connectBoundEndpoint(flow)
-    if bound.port==0 or bound.address.family!=target.address.family or not controlCurrent():
-      return false
+    if not controlCurrent(): return false
     var observed=connectCookie
-    if tcpConnectedRaw(($bound.address).cstring,cuint(bound.port),($target.address).cstring,
-        cuint(target.port),context.proxyUid,context.proxyCgroup,context.deadline,addr observed)!=0 or
-        observed in [0'u64,controlReceipt.listenerCookie,controlReceipt.clientCookie,
-          controlReceipt.acceptedCookie] or not controlCurrent():return false
+    if connectBoundUnspecified(flow):
+      if tcpConnectedByOwnerRaw(($target.address).cstring,cuint(target.port),
+          context.proxyUid,context.proxyCgroup,context.deadline,addr observed)!=0:
+        return false
+    else:
+      let bound=connectBoundEndpoint(flow)
+      if bound.port==0 or bound.address.family!=target.address.family: return false
+      if tcpConnectedRaw(($bound.address).cstring,cuint(bound.port),($target.address).cstring,
+          cuint(target.port),context.proxyUid,context.proxyCgroup,context.deadline,addr observed)!=0:
+        return false
+    if observed in [0'u64,controlReceipt.listenerCookie,controlReceipt.clientCookie,
+        controlReceipt.acceptedCookie] or not controlCurrent():return false
     connectCookie=observed
     true
   var relayReceipt:ProbeRelayReceipt
@@ -843,17 +879,18 @@ proc flowExchange(control:cint; cookie,listenerCookie:uint64; context:ProxyProbe
         return connectCookie!=0 and connectedTargetCurrent() and verifySocksFlowCompletion(flow)
       if verifiedPort==0 or relayIndex<0 or not controlCurrent() or
           ownedSocketRaw(17,cuint(verifiedPort),
-          context.proxyUid,context.proxyCgroup,context.deadline,addr relayCookie)!=0:return false
+          context.proxyUid,context.proxyCgroup,context.deadline,addr relayCookie,allowMapped)!=0:return false
       if probeRelayTransitionRaw(context.receipt,cuint(relayIndex),2,3)!=0 or eventSignalRaw(3)!=0:return false
       return awaitRelayState(context,control,relayIndex,4,relayReceipt) and controlCurrent() and
         ownedSocketRaw(17,cuint(verifiedPort),context.proxyUid,context.proxyCgroup,
-          context.deadline,addr relayCookie)==0 and verifySocksFlowCompletion(flow)
+          context.deadline,addr relayCookie,allowMapped)==0 and verifySocksFlowCompletion(flow)
     of sfrFailed:return false
     of sfrNeedControlWrite,sfrNeedControlRead:
-      # Before the first CONNECT payload, bind the numeric BND reply to
-      # the one actual outbound socket of the reserved local service.
-      # The same cookie must still own the echo after payload delivery.
-      if target.channel==channelTcp and connectBoundEndpoint(flow).port!=0 and
+      # Before the first CONNECT payload, bind the numeric BND reply (or
+      # unique owner lookup for hev-socks5-server unspecified BND) to the
+      # one actual outbound socket of the reserved local service.
+      if target.channel==channelTcp and
+          (connectBoundEndpoint(flow).port!=0 or connectBoundUnspecified(flow)) and
           connectCookie==0 and not connectedTargetCurrent():return false
       let events=if flowResult(flow)==sfrNeedControlRead:POLLIN else:POLLOUT
       if waitRaw(control,cshort(events),-1,context.deadline)!=0:return false
@@ -863,7 +900,7 @@ proc flowExchange(control:cint; cookie,listenerCookie:uint64; context:ProxyProbe
       if verifiedPort!=0 and verifiedPort!=relay:return false
       if verifiedPort==0:
         if ownedSocketRaw(17,cuint(relay),context.proxyUid,
-          context.proxyCgroup,context.deadline,addr relayCookie)!=0:return false
+          context.proxyCgroup,context.deadline,addr relayCookie,allowMapped)!=0:return false
         if not proxyClientEndpointAllowed(context.firewall,epAssociatedRelay,relay,true):return false
         let client=associationClient(flow)
         if client.cookie==0 or client.port!=clientPort:return false
@@ -895,12 +932,13 @@ proc proxyProbeOperation(raw:pointer):cint {.cdecl, raises: [].} =
     # Exec success races with bind; retry only a complete kernel
     # inventory proving the listener absent. Wrong identity or ambiguous
     # sockets fail immediately. A bounded startup timer is not a monitor.
+    let allowMapped = context.driver == pdHevServer
     var listenerCookie:uint64
     var delay=context.initialDelayMs
     var bound=false
     for attempt in 0..<context.maxAttempts:
       case ownedSocketRaw(6,cuint(context.service.port),context.proxyUid,
-          context.proxyCgroup,context.deadline,addr listenerCookie)
+          context.proxyCgroup,context.deadline,addr listenerCookie,allowMapped)
       of 0:
         bound=true
         break
@@ -918,7 +956,7 @@ proc proxyProbeOperation(raw:pointer):cint {.cdecl, raises: [].} =
       cancel(auth)
       discard posix.close(fd)
       if not passed or ownedSocketRaw(6,cuint(context.service.port),context.proxyUid,
-          context.proxyCgroup,context.deadline,addr listenerCookie)!=0:return -1
+          context.proxyCgroup,context.deadline,addr listenerCookie,allowMapped)!=0:return -1
     var udpLane=0
     for target in context.targets:
       var clientPort:uint16
@@ -932,9 +970,9 @@ proc proxyProbeOperation(raw:pointer):cint {.cdecl, raises: [].} =
       let passed=flowExchange(fd,cookie,listenerCookie,context,target,clientPort)
       discard posix.close(fd)
       if not passed or ownedSocketRaw(6,cuint(context.service.port),context.proxyUid,
-          context.proxyCgroup,context.deadline,addr listenerCookie)!=0:return -1
+          context.proxyCgroup,context.deadline,addr listenerCookie,allowMapped)!=0:return -1
     if ownedSocketRaw(6,cuint(context.service.port),context.proxyUid,
-      context.proxyCgroup,context.deadline,addr listenerCookie)!=0:return -1
+      context.proxyCgroup,context.deadline,addr listenerCookie,allowMapped)!=0:return -1
     return probeReceiptPublishRaw(context.receipt,listenerCookie)
   except CatchableError:return -1
 
@@ -1037,7 +1075,8 @@ proc allocatePrivateServices*(candidate:CandidateGeneration; plane:DataPlanePlan
   check(memory>0,"proxy.resources","no page-aligned service memory allocation")
   result.proxy=ServiceAllocation(nofile:int(64+5*total),ownerFds:5,sessions:int(total),
     memoryBytes:memory,cpu:candidate.transport.cpu[cpuProxy],
-    memoryHighBytes:candidate.transport.memoryHigh[cpuProxy],hardTasks:int(total)+16)
+    memoryHighBytes:candidate.transport.memoryHigh[cpuProxy],
+    hardTasks:(if candidate.proxy.driver == pdHevServer: 8 else: int(total)+16))
   result.probe=ServiceAllocation(nofile:16,ownerFds:9,memoryBytes:memory,
     cpu:candidate.transport.cpu[cpuProbe],memoryHighBytes:candidate.transport.memoryHigh[cpuProbe],
     baseTasks:1,taskModelQualified:true)
@@ -1353,7 +1392,8 @@ proc stagePrivateServiceBpfOwners*(instance:PrivateProxyOwner; store:ActivationS
   var nofiles= @[instance.proxyAllocation.nofile,instance.probeAllocation.nofile]
   for allocation in instance.engineAllocations:nofiles.add(allocation.nofile)
   let specs=privateServiceBpfSpecs(instance.firewall,instance.acl,instance.plane,
-    instance.ingressBatch.ingress,selectedSocks5(instance.catalog).port,instance.egressMark,ceiling,nofiles)
+    instance.ingressBatch.ingress,selectedSocks5(instance.catalog).port,instance.egressMark,ceiling,nofiles,
+    mappedV4Loopback=(instance.catalog.driver == pdHevServer))
   check(specs.len==instance.leaves.len,"proxy.owner","private BPF role inventory changed")
   let charge=privateServiceBpfRequirement(instance.firewall,specs)
   checkReservation(default(ResourceBudget),charge,ceiling,"proxy.owner.private_bpf")
@@ -1442,22 +1482,31 @@ proc startProxy*(instance:PrivateProxyOwner; store:ActivationStore; ledger:Resou
     verifyPrivateGraphResources(instance,ledger),"proxy.owner","invalid proxy start phase or allocation")
   result=preparePrivateCredentials(instance,ledger)
   if result!=crReady:return
-  var config= -1.cint
+  var config = -1.cint
+  var authConfig = -1.cint
   try:
     let identity=claimChild(instance,0,pool,store,ledger)
     instance.proxyIdentity=identity
     instance.phase=piProxyStarting
-    config=stagePrivateProxyConfig(instance.pair,instance.catalog,instance.acl,
-      instance.proxyAllocation.sessions,instance.proxyAllocation.nofile,instance.maxConfig)
-    instance.proxy=startService(srProxy,identity.cgroup,instance.network,
+    let role = if instance.catalog.driver == pdHevServer: srHevProxy else: srProxy
+    if instance.catalog.driver == pdHevServer:
+      config = stagePrivateHevServerConfig(instance.catalog,
+        instance.proxyAllocation.nofile,instance.maxConfig)
+      authConfig = stagePrivateHevServerAuth(instance.pair,instance.catalog,instance.maxConfig)
+    else:
+      config = stagePrivateProxyConfig(instance.pair,instance.catalog,instance.acl,
+        instance.proxyAllocation.sessions,instance.proxyAllocation.nofile,instance.maxConfig)
+    instance.proxy=startService(role,identity.cgroup,instance.network,
       config,sink,identity.uid,identity.gid,instance.owner.uid,instance.proxyAllocation,
-      serviceCharge(instance.proxyAllocation))
+      serviceCharge(instance.proxyAllocation),authConfig=authConfig)
     liveAdmissionReceipts(store,instance.transaction,instance.reservation,ledger,
       [serviceClaim(instance,0,instance.proxy)])
   except CatchableError:
     instance.phase=piQuarantined
     raise
-  finally:closePrivateConfig(config)
+  finally:
+    closePrivateConfig(config)
+    closePrivateConfig(authConfig)
 
 proc proxyExecState*(instance:PrivateProxyOwner):ServiceExecState =
   if instance==nil or instance.phase!=piProxyStarting:return seFailed
@@ -1509,7 +1558,7 @@ proc startProxyQualification*(instance:PrivateProxyOwner; store:ActivationStore;
     let probePair=copyProbeCredentials(instance.pair,instance.generation,instance.transaction,instance.reservation)
     defer:retire(probePair)
     var context=ProxyProbeContext(pair:probePair,receipt:instance.probeReceipt,
-      service:selectedSocks5(instance.catalog),
+      driver:instance.catalog.driver,service:selectedSocks5(instance.catalog),
       firewall:instance.firewall,proxyCgroup:instance.proxyIdentity.cgroup.inode,proxyUid:instance.proxyIdentity.uid,
       probeCgroup:identity.cgroup.inode,probeUid:identity.uid,
       targets:instance.targets,startupPorts:startupAssociationPorts(instance.acl),deadline:instance.deadline,
@@ -1540,17 +1589,18 @@ proc verifyPrivateProbeRelaySockets*(instance:PrivateProxyOwner; row:ProbeRelayR
   var client=row.clientCookie
   var relay=row.relayCookie
   var control=row.control
+  let allowMapped = instance.catalog.driver == pdHevServer
   if control.acceptedCookie==0 or control.servicePort!=uint16(selectedSocks5(instance.catalog).port) or
       not inspectPrivateControlPair(instance.probeIdentity.uid,instance.probeIdentity.cgroup.inode,
-        instance.proxyIdentity.uid,instance.proxyIdentity.cgroup.inode,deadline,control) or
+        instance.proxyIdentity.uid,instance.proxyIdentity.cgroup.inode,deadline,control,allowMapped) or
       control!=row.control:return false
   inspectIpv4ServiceSocket("127.0.0.1",17,cuint(row.clientPort),instance.probeIdentity.uid,
     instance.probeIdentity.cgroup.inode,true,deadline,client)==0 and
     inspectIpv4ServiceSocket("127.0.0.1",17,cuint(row.relayPort),instance.proxyIdentity.uid,
-      instance.proxyIdentity.cgroup.inode,true,deadline,relay)==0 and
+      instance.proxyIdentity.cgroup.inode,true,deadline,relay,allowMapped)==0 and
     client==row.clientCookie and relay==row.relayCookie and
     inspectPrivateControlPair(instance.probeIdentity.uid,instance.probeIdentity.cgroup.inode,
-      instance.proxyIdentity.uid,instance.proxyIdentity.cgroup.inode,deadline,control) and control==row.control
+      instance.proxyIdentity.uid,instance.proxyIdentity.cgroup.inode,deadline,control,allowMapped) and control==row.control
 
 proc changePrivateProbeRelayBpf*(instance:PrivateProxyOwner; pool:BpfPool; index:int;
                               row:ProbeRelayReceipt; authorize:bool):bool =
@@ -1651,7 +1701,8 @@ proc privateProxyStartupSocketInventory*(instance:PrivateProxyOwner; ns:cint; de
       instance.qualifiedProxyCookie==0 or instance.probeReceipt!=nil:return -1
   let pin=ServicePin(fd:ns,device:instance.network.device,inode:instance.network.inode)
   inspectPrivateStartupSockets(pin,cuint(selectedSocks5(instance.catalog).port),
-    instance.proxyIdentity.uid,instance.proxyIdentity.cgroup.inode,instance.qualifiedProxyCookie,deadline)
+    instance.proxyIdentity.uid,instance.proxyIdentity.cgroup.inode,instance.qualifiedProxyCookie,
+    deadline,allowMappedV4=(instance.catalog.driver == pdHevServer))
 
 proc privateEngineRuntimeFacts*(instance:PrivateProxyOwner; index:int):HevRuntimeFacts =
   check(instance!=nil and instance.phase==piEnginesStarting and
@@ -1771,10 +1822,11 @@ proc verifyPrivateProxyListeners*(instance:PrivateProxyOwner; ns:cint; deadline:
   if fstat(ns,pinned)!=0 or stat("/proc/self/ns/net",current)!=0 or
       uint64(pinned.st_dev)!=instance.network.device or uint64(pinned.st_ino)!=instance.network.inode or
       current.st_dev!=pinned.st_dev or current.st_ino!=pinned.st_ino:return false
+  let allowMapped = instance.catalog.driver == pdHevServer
   let proxyPort=cuint(selectedSocks5(instance.catalog).port)
   var proxyCookie=instance.qualifiedProxyCookie
   if proxyCookie==0 or inspectIpv4ServiceSocket("127.0.0.1",6,proxyPort,
-      instance.proxyIdentity.uid,instance.proxyIdentity.cgroup.inode,true,deadline,proxyCookie)!=0:return false
+      instance.proxyIdentity.uid,instance.proxyIdentity.cgroup.inode,true,deadline,proxyCookie,allowMapped)!=0:return false
   var identities=newSeq[array[2,seq[uint64]]](instance.engines.len)
   var remaining = 2
   while remaining > 0:
@@ -1790,7 +1842,7 @@ proc verifyPrivateProxyListeners*(instance:PrivateProxyOwner; ns:cint; deadline:
             instance.ipv4Ready,instance.ipv6Ready,deadline,identities[i][j])!=expected:
           return false
   if inspectIpv4ServiceSocket("127.0.0.1",6,proxyPort,
-      instance.proxyIdentity.uid,instance.proxyIdentity.cgroup.inode,true,deadline,proxyCookie)!=0:
+      instance.proxyIdentity.uid,instance.proxyIdentity.cgroup.inode,true,deadline,proxyCookie,allowMapped)!=0:
     return false
   # The parent retains this canonical identity across later ownership
   # checks. Same-UID/cgroup socket replacement is not an implicit

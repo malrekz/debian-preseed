@@ -888,7 +888,7 @@ class ManualNativeContract(unittest.TestCase):
             managed_net_lua + 'defaults.lua',
             managed_net_lua + 'profiles.lua',
             managed_net_lua + 'backends.lua',
-            managed_net_lua + 'proxies.lua',
+            managed_net_lua + 'proxies.lua.tmpl',
             managed_net_lua + 'limits.lua',
             managed_net_lua + 'firewall.lua.tmpl',
             managed_net_lua + 'dns.lua.tmpl',

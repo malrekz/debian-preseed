@@ -91,6 +91,12 @@ class EvidenceTests(Fixture):
         self.assertEqual(sample['counters']['TcpExtTCPSynRetrans'], 0)
         self.assertNotIn('TcpExtTCPOrigDataSent', sample['counters'])
         self.assertEqual(debug.proxy_network_snapshot(123, proc, 'net:[222]')[1], 'not-managed-proxy')
+        (pid / 'exe').unlink()
+        (pid / 'exe').symlink_to('/usr/bin/hev-socks5-server')
+        (pid / 'attr/apparmor/current').write_text('app-veth-hev-server (enforce)\n')
+        hev_sample, hev_status = debug.proxy_network_snapshot(123, proc, 'net:[111]')
+        self.assertEqual(hev_status, 'ok')
+        self.assertEqual(hev_sample['counters']['TcpRetransSegs'], 772)
         (pid / 'attr/apparmor/current').write_text('unconfined\n')
         self.assertEqual(debug.proxy_network_snapshot(123, proc, 'net:[111]')[1], 'not-managed-proxy')
         for bad in ('Tcp: OutSegs OutSegs\nTcp: 1 2\n',

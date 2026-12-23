@@ -1,6 +1,17 @@
 #!/bin/sh
 # Shared installer-only network identity and rendering inputs.
 # Values cross into awk through stdin as data; no eval or environment dump.
+
+# Runtime selector shared by installer staging and native network initialization.
+# Empty, mixed-case, and otherwise unknown values fail closed.
+installer_runtime_proxy_server_driver() {
+  case "${RUNTIME_PROXY_SERVER:-}" in
+    hev) printf '%s\n' 'hev-socks5-server' ;;
+    3proxy) printf '%s\n' '3proxy' ;;
+    *) return 1 ;;
+  esac
+}
+
 qbittorrent_peer_port_placeholder_map() (
   printf '%s\n' "${LABWC_QBITTORRENT_PORT:-50309}" | LC_ALL=C awk '
     function fail() { failed = 1; print "fatal: LABWC_QBITTORRENT_PORT requires one decimal port or Ethernet,Wi-Fi ports in 1024..65535" > "/dev/stderr"; exit 1 }

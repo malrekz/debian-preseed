@@ -755,6 +755,8 @@ MANAGED_PROXY_LABELS = frozenset((
     'labwc-app//app-bwrap (enforce)',
     'labwc-app//private-display-bwrap (enforce)',
     'labwc-qbittorrent//qbittorrent-bwrap (enforce)',
+    'app-veth-private-proxy (enforce)',
+    'app-veth-hev-server (enforce)',
 ))
 MAX_PROXY_SNAPSHOTS = 128
 TCP_COUNTERS = {
@@ -822,7 +824,8 @@ def proxy_network_snapshot(pid: int, proc: Path, host_namespace: str) -> tuple[d
         started = time.monotonic_ns()
         before = identity()
         exe, label, namespace = before
-        if (exe != '__INSTALLER_PATH_DIR_USR__/bin/3proxy' or label not in MANAGED_PROXY_LABELS
+        if (exe not in ('__INSTALLER_PATH_DIR_USR__/bin/3proxy',
+                 '__INSTALLER_PATH_DIR_USR__/bin/hev-socks5-server') or label not in MANAGED_PROXY_LABELS
                 or not re.fullmatch(r'net:\[[0-9]+\]', namespace) or namespace == host_namespace):
             return {}, 'not-managed-proxy'
         limits = re.search(r'(?m)^Max open files\s+([0-9]+|unlimited)\s+([0-9]+|unlimited)\s+files\s*$',
@@ -1150,7 +1153,7 @@ class Report:
 
     def proxy_network_evidence(self):
         outcome = self.command('network', 'proxy-process-candidates',
-                               ['ps', '-C', '3proxy', '-o', 'pid='], timeout=5, cap=8192)
+                               ['ps', '-C', '3proxy,hev-socks5-server', '-o', 'pid='], timeout=5, cap=8192)
         if not outcome:
             return
         text, metadata = outcome

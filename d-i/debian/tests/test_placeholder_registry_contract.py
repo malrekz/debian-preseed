@@ -199,6 +199,33 @@ class PlaceholderRegistryContractTests(unittest.TestCase):
                 self.assertTrue(entry["must_be_absent_from_final_target"])
                 self.assertEqual(entry["literal_members"], [])
 
+    def test_managed_network_proxy_driver_scalar_is_explicit_and_fail_closed(self):
+        member = "hooks/target/etc/labwc/managed-network/proxies.lua.tmpl"
+        foreign = "hooks/target/etc/labwc/managed-network/foreign.lua.tmpl"
+        token = "__INSTALLER_MANAGED_NETWORK_PROXY_DRIVER__"
+        self.assertEqual(registry_tool.ADDITIONAL_SCALAR_CONSUMERS[token[2:-2]], {member})
+        self.assertIn(token, exact_tokens((registry_tool.SEED / member).read_text(encoding="utf-8")))
+        registry = build_registry()
+        entries = {entry["name"]: entry for entry in registry["entries"]}
+        entry = entries["INSTALLER_MANAGED_NETWORK_PROXY_DRIVER"]
+        self.assertEqual(entry["namespace"], "SCALAR")
+        self.assertEqual(entry["owner"], {
+            "module": "scripts/late/security.sh",
+            "function": "managed_network_initial_placeholder_map",
+            "phase": "late-command",
+        })
+        self.assertEqual(entry["producer_map"], "managed_network_initial_placeholder_map")
+        self.assertEqual(entry["publication_kind"], "template-input")
+        self.assertEqual(entry["consumer"]["source_members"], [member])
+        self.assertEqual(entry["literal_members"], [])
+        self.assertTrue(entry["must_be_absent_from_final_target"])
+        with mock.patch.object(registry_tool, "production_files",
+                               return_value=[registry_tool.SEED / member, registry_tool.SEED / foreign]), \
+                mock.patch.object(registry_tool, "read_text", return_value=token):
+            with self.assertRaisesRegex(ValueError, "scalar source family has no declared consumer: " +
+                                        token + r" in hooks/target/etc/labwc/managed-network/foreign\.lua\.tmpl$"):
+                build_registry()
+
     def test_chatgpt_runtime_directory_rejects_undeclared_native_consumer(self):
         member = "scripts/native/application/policy.json"
         foreign = "scripts/native/foreign.json"

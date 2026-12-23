@@ -339,7 +339,7 @@ offline_selection_direct_artifacts() (
     # Both pinned native releases belong to strict offline admission,
     # including the optional runtime Tunnel strategy.
     hev_pins=$(
-      for hev_role in tproxy tunnel; do
+      for hev_role in tproxy tunnel server; do
         installer_hev_source_select "$hev_role" || exit 1
         printf '%s|%s\n' "$hev_digest" "$hev_archive_max"
       done

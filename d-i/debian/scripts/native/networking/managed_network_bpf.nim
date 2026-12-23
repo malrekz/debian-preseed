@@ -336,6 +336,8 @@ const hostUdpListeners=4'u32
 const hostTcpListeners=8'u32
 const routedListeners=16'u32
 const generalIcmpFlag=32'u32
+const privateMappedV4Loopback=64'u32
+const maxLiveRelayToken* = 0x3fffffff'u32
 const anyListenerFlags=hostUdpListeners or hostTcpListeners or routedListeners
 const listenerBindReceipts=6'u32
 const tcpListenerBindReceipts=24'u32
@@ -516,9 +518,9 @@ proc privateControlProjection(firewall:FirewallCatalog; port:int;
     check(proxyClientEndpointAllowed(firewall,epAssociatedRelay,1,true),
       "firewall.bpf","private associated relay policy denied")
     # The endpoint class is permission to acquire an authenticated
-    # association, never a static port range. The startup probe uses
-    # its exact cookie/tuple owner grant. HEV roles stay closed for
-    # local UDP until a live association owner is implemented.
+    # association, never a static port range. Startup probes use their
+    # exact cookie/tuple owner grant; live HEV engines pair 1-to-1 by
+    # atomic CAS against the broker-pinned proxy owner's pending relay.
 
 proc privateTcpClientRole(role:uint8):bool =
   role in [privateProbeRole,privateTunnelRole]
@@ -532,11 +534,14 @@ proc validPrivateServiceValue(value:BpfOwnerValue):bool =
   let role=value.listenerChannels and 0xf0'u8
   let lanes=value.listenerChannels and 3'u8
   let limits=privateSocketLimits(role,lanes,value.socketLimit)
+  let allowedRelated=if role in [privateProxyRole,privateTproxyRole,privateTunnelRole]:
+      privateMappedV4Loopback else: 0'u32
   if role notin [privateProxyRole,privateProbeRole,privateTproxyRole,privateTunnelRole] or
       lanes==0 or (value.listenerChannels and 0x0c'u8)!=0 or
       value.families notin [1'u32,3'u32] or value.channels!=(1'u32 or uint32(lanes and 2'u8)) or
       value.listenerPort==default(array[2,uint8]) or value.tuneTcp!=0 or
-      value.congestion!=default(array[16,char]) or value.hostLocal!=0 or value.relatedErrors!=0 or
+      value.congestion!=default(array[16,char]) or value.hostLocal!=0 or
+      (value.relatedErrors and not allowedRelated)!=0 or
       value.socketLimit>65536 or value.socketLimit!=limits.total or
       value.tcpLimit!=limits.tcp or value.udpLimit!=limits.udp or
       (privateTcpClientRole(role) or (lanes and 2'u8)!=0)!=(value.socketLimit>0) or
@@ -566,7 +571,8 @@ proc validPrivateServiceValue(value:BpfOwnerValue):bool =
 proc privateServiceBpfSpec(role:uint8; channels:set[ChannelKind]; projection:OutboundProjection;
                            ingress:DispatchIngress; controlPort,listenerPort:int;
                            egressMark:uint32; rates:ResourceBudget; nofile:int;
-                           startupPorts=default(array[2,uint16])):PrivateServiceBpfSpec =
+                           startupPorts=default(array[2,uint16]);
+                           mappedV4Loopback=false):PrivateServiceBpfSpec =
   let lanes=privateServiceChannelBits(channels)
   let port=if role==privateTproxyRole:listenerPort else:controlPort
   check(projection.isCompiled and port in 1..65535 and controlPort in 1..65535 and
@@ -575,6 +581,11 @@ proc privateServiceBpfSpec(role:uint8; channels:set[ChannelKind]; projection:Out
   result.projection=projection
   # The local SOCKS plane remains IPv4 loopback even for IPv6-only egress.
   result.value=outboundValue(projection,true,role!=privateProbeRole and ingress.ipv6Ready)
+  let allowMappedRole=role in [privateProxyRole,privateTproxyRole,privateTunnelRole]
+  if allowMappedRole and mappedV4Loopback:
+    result.value.relatedErrors=privateMappedV4Loopback
+  else:
+    check(not mappedV4Loopback,"firewall.bpf","mapped v4 loopback restricted to private proxy and HEV engine roles")
   for kind in workloadRateCaps:
     check(rates[kind] in 1'i64..int64(high(uint32)),"firewall.bpf","invalid private role rate")
   result.value.rxBytes=uint32(rates[capRxBytes])
@@ -614,7 +625,8 @@ proc privateServiceBpfSpec(role:uint8; channels:set[ChannelKind]; projection:Out
 proc privateServiceBpfSpecs*(firewall:FirewallCatalog; acl:ProxyAcl; plane:DataPlanePlan;
                              ingress:DispatchIngress; controlPort:int;
                              egressMark:uint32; budget:ResourceBudget;
-                             nofiles:openArray[int]):seq[PrivateServiceBpfSpec] =
+                             nofiles:openArray[int];
+                             mappedV4Loopback=false):seq[PrivateServiceBpfSpec] =
   ## One spec per journaled service leaf, in the same proxy/probe/engine
   ## order. The server alone can use the canonical external destination
   ## ACL. A TPROXY engine additionally needs that channel's original
@@ -633,7 +645,8 @@ proc privateServiceBpfSpecs*(firewall:FirewallCatalog; acl:ProxyAcl; plane:DataP
     check(rates[kind] in 1'i64..int64(high(uint32)),"firewall.bpf","insufficient private role rates")
   let egress=proxyEgressProjection(acl)
   let control=privateControlProjection(firewall,controlPort,channels)
-  result.add(privateServiceBpfSpec(privateProxyRole,channels,egress,ingress,controlPort,0,0,rates,nofiles[0]))
+  result.add(privateServiceBpfSpec(privateProxyRole,channels,egress,ingress,controlPort,0,0,rates,nofiles[0],
+    mappedV4Loopback=mappedV4Loopback))
   result.add(privateServiceBpfSpec(privateProbeRole,channels,control,ingress,controlPort,0,0,rates,nofiles[1],
     startupAssociationPorts(acl)))
   for i,child in plane.processes:
@@ -645,11 +658,13 @@ proc privateServiceBpfSpecs*(firewall:FirewallCatalog; acl:ProxyAcl; plane:DataP
             (cell.protocol==fpUdp and channelUdp in child.channels):
           projection.cells.add(cell)
       result.add(privateServiceBpfSpec(privateTproxyRole,child.channels,projection,
-        ingress,controlPort,child.listenerPort,egressMark,rates,nofiles[i+2]))
+        ingress,controlPort,child.listenerPort,egressMark,rates,nofiles[i+2],
+        mappedV4Loopback=(not ingress.ipv6Ready)))
     of dkTunnel:
       check(child.listenerPort==0,"firewall.bpf","packet engine cannot own a transparent listener")
       result.add(privateServiceBpfSpec(privateTunnelRole,child.channels,projection,
-        ingress,controlPort,0,egressMark,rates,nofiles[i+2]))
+        ingress,controlPort,0,egressMark,rates,nofiles[i+2],
+        mappedV4Loopback=(not ingress.ipv6Ready)))
     else:reject("firewall.bpf","foreign private engine role")
 
 proc privateServiceBpfRequirement*(firewall:FirewallCatalog;
@@ -762,7 +777,8 @@ proc stageOwnerBpf(ledger:ResourceLedger; pool:BpfPool; pin:BpfOwnerPin; project
     (value.relatedErrors and explicitServiceReplies)!=0,icmp)
   check(verifyScopeRaw(pool.handle,unsafeAddr index.scope[0],nil,0,nil,0)==0,
     "firewall.bpf","fresh immutable scope already occupied")
-  let listenerValid=if (value.listenerChannels and 0xf0'u8)!=0:
+  let privateService=(value.listenerChannels and 0xf0'u8)!=0
+  let listenerValid=if privateService:
       validPrivateServiceValue(value)
     else:
       (if value.listenerChannels==0:value.listenerFamily==0
@@ -771,13 +787,18 @@ proc stageOwnerBpf(ledger:ResourceLedger; pool:BpfPool; pin:BpfOwnerPin; project
       (if value.listenerExtra6==0:value.listenerAddress6==default(array[16,uint8])
        else:value.listenerChannels==3 and (value.families and 2)!=0 and
          dnsServiceLane6(IpAddress(family:IpAddressFamily.IPv6,address_v6:value.listenerAddress6)))
-  check(listenerValid and
+  let relatedValid=if privateService:
+      let role=value.listenerChannels and 0xf0'u8
+      let allowMapped=role in [privateProxyRole,privateTproxyRole,privateTunnelRole]
+      (value.relatedErrors and not (if allowMapped:privateMappedV4Loopback else:0'u32))==0
+    else:
+      value.relatedErrors<=63 and
+        ((value.relatedErrors and hostUdpListeners)==0 or value.udpLimit>0) and
+        ((value.relatedErrors and hostTcpListeners)==0 or value.tcpLimit>0) and
+        (value.relatedErrors==0 or
+          (value.socketLimit>0 and value.listenerChannels==0))
+  check(listenerValid and relatedValid and
     value.hostLocal<=1 and (value.hostLocal==0 or value.socketLimit>0) and
-    value.relatedErrors<=63 and
-    ((value.relatedErrors and hostUdpListeners)==0 or value.udpLimit>0) and
-    ((value.relatedErrors and hostTcpListeners)==0 or value.tcpLimit>0) and
-    (value.relatedErrors==0 or
-      (value.socketLimit>0 and value.listenerChannels==0)) and
     value.socketLimit<=uint32(maxSocketRows) and
     value.tcpLimit<=value.socketLimit and value.udpLimit<=value.socketLimit and
     uint64(value.tcpLimit)+uint64(value.udpLimit)>=uint64(value.socketLimit),
@@ -801,7 +822,6 @@ proc stageOwnerBpf(ledger:ResourceLedger; pool:BpfPool; pin:BpfOwnerPin; project
     requestedHooks[i]=(pool.config and (1'u32 shl bit))!=0
     if requestedHooks[i]:inc links
   charge[capBpfLinks]=int64(links)
-  let privateService=(value.listenerChannels and 0xf0'u8)!=0
   charge[capReservedFds]=int64(links+1)
   # The private graph already owns its descriptor allowance and
   # logical sessions. Charge its physical cookie rows above, but do
@@ -1195,10 +1215,47 @@ proc privateServiceBpfSelfTest*():bool =
   let nofiles=[128,16,64,96]
   let specs=privateServiceBpfSpecs(firewall,acl,plane,ingress,3129,131072,rateBudget,nofiles)
   if specs.len!=4 or specs[0].value.listenerChannels!=(privateProxyRole or 3'u8) or
+      specs[0].value.relatedErrors!=0 or
       specs[1].value.families!=1 or specs[1].value.nodelay!=65535'u32 or specs[2].value.listenerExtra6!=1 or
       specs[2].value.listenerFamily!=0 or specs[3].value.channels!=3 or
       specs[0].value.socketLimit!=128 or specs[1].value.socketLimit!=16 or
       specs[2].value.socketLimit!=0 or specs[3].value.socketLimit!=96:return false
+  let hevSpecs=privateServiceBpfSpecs(firewall,acl,plane,ingress,3129,131072,rateBudget,nofiles,
+    mappedV4Loopback=true)
+  if hevSpecs.len!=4 or hevSpecs[0].value.relatedErrors!=privateMappedV4Loopback or
+      hevSpecs[1].value.relatedErrors!=0 or hevSpecs[2].value.relatedErrors!=0 or
+      hevSpecs[3].value.relatedErrors!=0:return false
+  let ip4=parseIpAddress("198.51.100.7")
+  let projected4=OutboundProjection(compiled:true,cells: @[
+    TupleCell(remote:Cidr(address:ip4,bits:32),protocol:fpTcp,zone:1,
+      ports: @[PortInterval(first:443,last:443)]),
+    TupleCell(remote:Cidr(address:ip4,bits:32),protocol:fpUdp,zone:1,
+      ports: @[PortInterval(first:443,last:443)])])
+  let acl4=withStartupAssociationPorts(
+    compileProxyAcl(firewall,projected4,{channelTcp,channelUdp},true,false,64),[65535'u16,0'u16],64)
+  let ingress4=DispatchIngress(ipv4Ready:true,ipv6Ready:false,ipv4:parseIpAddress("10.203.0.2"))
+  let hev4Specs=privateServiceBpfSpecs(firewall,acl4,plane,ingress4,3129,131072,rateBudget,nofiles,
+    mappedV4Loopback=true)
+  if hev4Specs.len!=4 or hev4Specs[0].value.families!=1 or
+      hev4Specs[0].value.relatedErrors!=privateMappedV4Loopback or
+      hev4Specs[1].value.relatedErrors!=0 or
+      hev4Specs[2].value.families!=1 or
+      hev4Specs[2].value.relatedErrors!=privateMappedV4Loopback or
+      hev4Specs[3].value.families!=1 or
+      hev4Specs[3].value.relatedErrors!=privateMappedV4Loopback:return false
+  let p3v4Specs=privateServiceBpfSpecs(firewall,acl4,plane,ingress4,3129,131072,rateBudget,nofiles,
+    mappedV4Loopback=false)
+  if p3v4Specs.len!=4 or p3v4Specs[0].value.relatedErrors!=0 or
+      p3v4Specs[1].value.relatedErrors!=0 or
+      p3v4Specs[2].value.relatedErrors!=privateMappedV4Loopback or
+      p3v4Specs[3].value.relatedErrors!=privateMappedV4Loopback:return false
+  let tcpOnlyAcl=compileProxyAcl(firewall,projected4,{channelTcp},true,false,64)
+  let tcpOnlyPlan=DataPlanePlan(privateProxy:true,processes: @[tproxy])
+  let tcpOnlySpecs=privateServiceBpfSpecs(firewall,tcpOnlyAcl,tcpOnlyPlan,ingress4,3129,131072,
+    rateBudget,[128,16,64],mappedV4Loopback=true)
+  if tcpOnlySpecs.len!=3 or tcpOnlySpecs[0].value.socketLimit!=0 or
+      tcpOnlySpecs[0].value.relatedErrors!=privateMappedV4Loopback or
+      tcpOnlySpecs[2].value.relatedErrors!=privateMappedV4Loopback:return false
   let loopback=parseIpAddress("127.0.0.1")
   let server=compileBpfTupleIndex(specs[0].projection,1,128)
   let probe=compileBpfTupleIndex(specs[1].projection,2,128)
@@ -1402,9 +1459,12 @@ proc publishStartupProbeRelay*(pool:BpfPool; proxy,probe:BpfOwnerReceipt;
   # These cookies must be positively present in the two separately
   # metered creation scopes, in addition to the service owner's native
   # socket-diag verification of the actual loopback endpoints.
+  let allowMappedProxy = (proxy.policy.relatedErrors and privateMappedV4Loopback)!=0
   if privateTcpCookieRaw(pool.handle,probe.pin.id,unsafeAddr probe.policy.scope[0],controlCookie,2)==0 and
       privateUdpCookieRaw(pool.handle,probe.pin.id,unsafeAddr probe.policy.scope[0],clientCookie,2)==0 and
-      privateUdpCookieRaw(pool.handle,proxy.pin.id,unsafeAddr proxy.policy.scope[0],relayCookie,2)==0:
+      (privateUdpCookieRaw(pool.handle,proxy.pin.id,unsafeAddr proxy.policy.scope[0],relayCookie,2)==0 or
+       (allowMappedProxy and
+        privateUdpCookieRaw(pool.handle,proxy.pin.id,unsafeAddr proxy.policy.scope[0],relayCookie,10)==0)):
     return replaceStartupOwner(pool,probe,startupRelayValue(probe.policy,clientCookie,relayCookie,controlCookie,
       clientPort,relayPort,deadline))
   false
@@ -1424,9 +1484,9 @@ proc revokeStartupProbeRelay*(pool:BpfPool; proxy,probe:BpfOwnerReceipt;
   replaceStartupOwner(pool,probe,value)
 
 proc bindPrivateEngineProxy*(pool:BpfPool; proxy,engine:BpfOwnerReceipt):bool =
-  ## Pin the owning instance's 3proxy cgroup ID + scope into an unmodified
+  ## Pin the owning instance's private proxy cgroup ID + scope into an unmodified
   ## HEV engine's closed BPF owner row so in-kernel 1-to-1 UDP relay pairing
-  ## can only bind to this exact instance's 3proxy sockets.
+  ## can only bind to this exact instance's private proxy sockets.
   if pool==nil or pool.handle==nil or proxy==nil or engine==nil or
       proxy==engine or proxy.pin.id==engine.pin.id or
       (proxy.policy.listenerChannels and 0xf0'u8)!=0x10'u8 or
@@ -1455,9 +1515,12 @@ proc publishLiveRelay*(pool:BpfPool; proxy,engine:BpfOwnerReceipt;
       clientCookie==0 or relayCookie==0 or controlCookie==0 or
       clientCookie==relayCookie or controlCookie in [clientCookie,relayCookie] or
       clientPort==0 or relayPort==0 or clientPort==relayPort or
-      token==0 or token>0x7fffffff'u32:return false
+      token==0 or token>maxLiveRelayToken:return false
+  let allowMappedProxy = (proxy.policy.relatedErrors and privateMappedV4Loopback)!=0
   if privateUdpCookieRaw(pool.handle,engine.pin.id,unsafeAddr engine.policy.scope[0],clientCookie,2)!=0 or
-      privateUdpCookieRaw(pool.handle,proxy.pin.id,unsafeAddr proxy.policy.scope[0],relayCookie,2)!=0:
+      (privateUdpCookieRaw(pool.handle,proxy.pin.id,unsafeAddr proxy.policy.scope[0],relayCookie,2)!=0 and
+       (not allowMappedProxy or
+        privateUdpCookieRaw(pool.handle,proxy.pin.id,unsafeAddr proxy.policy.scope[0],relayCookie,10)!=0)):
     return false
   if setLiveRelayRaw(pool.handle,engine.pin.id,unsafeAddr engine.policy.scope[0],
       clientCookie,clientPort,relayPort,token,1)!=0:
@@ -1472,7 +1535,7 @@ proc publishLiveRelay*(pool:BpfPool; proxy,engine:BpfOwnerReceipt;
 proc revokeLiveRelay*(pool:BpfPool; proxy,engine:BpfOwnerReceipt;
                       clientCookie,relayCookie:uint64;
                       clientPort,relayPort:uint16; token:uint32):bool =
-  if pool==nil or pool.handle==nil or proxy==nil or engine==nil or token==0 or token>0x7fffffff'u32:
+  if pool==nil or pool.handle==nil or proxy==nil or engine==nil or token==0 or token>maxLiveRelayToken:
     return false
   let a=setLiveRelayRaw(pool.handle,engine.pin.id,unsafeAddr engine.policy.scope[0],
     clientCookie,clientPort,relayPort,token,0)==0

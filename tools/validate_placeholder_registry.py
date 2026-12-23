@@ -182,6 +182,7 @@ LITERAL_CONSUMERS = {
 ADDITIONAL_SCALAR_CONSUMERS = {
     "INSTALLER_LABWC_QBITTORRENT_WIFI_PORT": {"hooks/target/etc/labwc/managed-network/firewall.lua.tmpl"},
     "INSTALLER_LABWC_QBITTORRENT_ETHERNET_PORT": {"hooks/target/etc/labwc/managed-network/firewall.lua.tmpl"},
+    "INSTALLER_MANAGED_NETWORK_PROXY_DRIVER": {"hooks/target/etc/labwc/managed-network/proxies.lua.tmpl"},
     # Seed the installed Lua policy from the same validated identity/DNS maps.
     "INSTALLER_APP_VETH_MAX_LEASES": {"hooks/target/etc/labwc/managed-network/veth.lua.tmpl", "scripts/late/managed-network-config/veth.lua.tmpl"},
     "INSTALLER_APP_VETH_HOST_INTERFACE_PREFIX": {"hooks/target/etc/labwc/managed-network/veth.lua.tmpl", "scripts/late/managed-network-config/veth.lua.tmpl"},
@@ -242,6 +243,19 @@ ADDITIONAL_SCALAR_CONSUMERS = {
     # map before native-helper staging and policy compilation.
     "INSTALLER_LOG_CHATGPT_RUNTIME_DIR": {
         "scripts/native/application/policy.json",
+    },
+}
+
+EXPLICIT_SCALAR_OWNERS = {
+    "INSTALLER_MANAGED_NETWORK_PROXY_DRIVER": {
+        "owner": {
+            "module": "scripts/late/security.sh",
+            "function": "managed_network_initial_placeholder_map",
+            "phase": "late-command",
+        },
+        "producer_map": "managed_network_initial_placeholder_map",
+        "syntax": "validated proxy server driver ('hev-socks5-server' or '3proxy')",
+        "source_members": {"hooks/target/etc/labwc/managed-network/proxies.lua.tmpl"},
     },
 }
 
@@ -357,6 +371,7 @@ def publication_kind(name: str, members: list[str]) -> str:
                "hooks/target/etc/labwc/managed-network/dns.lua.tmpl",
                "hooks/target/etc/labwc/managed-network/veth.lua.tmpl",
                "hooks/target/etc/labwc/managed-network/firewall.lua.tmpl",
+               "hooks/target/etc/labwc/managed-network/proxies.lua.tmpl",
            } for member in members):
         return "template-input"
     if any(member.startswith("scripts/firstboot/") for member in members):
@@ -398,7 +413,13 @@ def build_registry() -> dict:
         if name in APPLICATION_SCOPED_MEMBERS and not set(members) <= APPLICATION_SCOPED_MEMBERS[name]:
             raise ValueError("application grammar outside declared source: " + token)
         if ns == "SCALAR" and token not in declared:
-            raise ValueError("new scalar requires an explicit producer/consumer declaration: " + token)
+            if name in EXPLICIT_SCALAR_OWNERS:
+                allowed_members = set(EXPLICIT_SCALAR_OWNERS[name]["source_members"])
+                if set(members) - allowed_members:
+                    raise ValueError("scalar source family has no declared consumer: " + token + " in " +
+                                     ", ".join(sorted(set(members) - allowed_members)))
+            else:
+                raise ValueError("new scalar requires an explicit producer/consumer declaration: " + token)
         if ns == "SCALAR" and token in declared:
             allowed_members = set(declared[token]["consumer"]["source_members"])
             allowed_members.update(ADDITIONAL_SCALAR_CONSUMERS.get(name, ()))
@@ -459,6 +480,11 @@ def build_registry() -> dict:
             syntax = "exactly-one-whole-line-block; consumer validates generated records"
             owner = {"module": module, "function": function, "phase": phase_for(module)}
             producer = function
+        elif name in EXPLICIT_SCALAR_OWNERS:
+            spec = EXPLICIT_SCALAR_OWNERS[name]
+            syntax = spec["syntax"]
+            owner = dict(spec["owner"])
+            producer = spec["producer_map"]
         else:
             syntax = declared[token]["syntax"]
             owner = dict(declared[token]["owner"])

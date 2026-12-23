@@ -2463,7 +2463,25 @@ proc privateStartupBatch*(candidate:CandidateGeneration; selected:EffectiveCandi
     result.stage.add(input & liveLoIn & engine.predicate & reply & "accept\n")
   result.stage.add(output & liveLoOut & proxyScope & "meta skuid " & $proxyUid & " " & reply & "jump startup_quota\n")
   result.stage.add(input & liveLoIn & proxyScope & request & "accept\n")
-  # No live UDP port range or unverified relay permission is compiled.
+  # Live UDP loopback is admitted only between the selected proxy cgroup/UID
+  # and each UDP-enabled HEV engine cgroup/UID, strictly directional via
+  # conntrack state. Exact 1-to-1 socket-cookie pairing remains authoritative
+  # in cgroup BPF, never granting an unverified relay port.
+  var hasUdpEngine = false
+  let liveUdpBase = local & "meta l4proto udp udp sport 1-65535 udp dport 1-65535 "
+  let liveUdpRequest = liveUdpBase & "ct direction original ct state { new, established } "
+  let liveUdpReply = liveUdpBase & "ct direction reply ct state established "
+  for engine in engineMatches:
+    if channelUdp notin engine.channels: continue
+    hasUdpEngine = true
+    let uid = if engine.driver == dkTproxy: tproxyUid else: tunnelUid
+    result.stage.add(output & liveLoOut & engine.predicate & "meta skuid " & $uid & " " &
+      liveUdpRequest & "jump startup_quota\n")
+    result.stage.add(input & liveLoIn & engine.predicate & liveUdpReply & "accept\n")
+  if hasUdpEngine:
+    result.stage.add(output & liveLoOut & proxyScope & "meta skuid " & $proxyUid & " " &
+      liveUdpReply & "jump startup_quota\n")
+    result.stage.add(input & liveLoIn & proxyScope & liveUdpRequest & "accept\n")
   for cell in result.startupProjection.cells:
     if cell.protocol==fpUdp:
       let udp=local & "meta l4proto udp ct original proto-src . ct original proto-dst @startup_relay "
@@ -2785,7 +2803,11 @@ proc privateStartupPolicySelfTest*():bool =
       ports: @[PortInterval(first:4444,last:4444)])])
   let staged6=privateStartupBatch(candidate,selected,v6,only6,budget,101,102,103,104,scopes)
   if "ip6 saddr fd12:3456:789a::2" notin staged6.stage or
-      "tcp dport 3129" notin staged6.stage or "udp dport 1-65535" in staged6.stage or
+      "tcp dport 3129" notin staged6.stage or
+      "udp sport 1-65535 udp dport 1-65535 ct direction original ct state { new, established } jump startup_quota" notin staged6.stage or
+      "udp sport 1-65535 udp dport 1-65535 ct direction original ct state { new, established } accept" notin staged6.stage or
+      "udp sport 1-65535 udp dport 1-65535 ct direction reply ct state established jump startup_quota" notin staged6.stage or
+      "udp sport 1-65535 udp dport 1-65535 ct direction reply ct state established accept" notin staged6.stage or
       ("meta oif @admission " & engineMatch & "meta skuid 103 ip6 daddr fd12:3456:789a:4000::2 ct direction reply") notin staged6.stage or
       "startup_relay { type inet_service . inet_service; flags timeout; size 1; }" notin staged6.stage or
       "ct original proto-src . ct original proto-dst @startup_relay" notin staged6.stage or
@@ -3006,7 +3028,9 @@ proc equivalentEffective*(previous,current:CandidateGeneration;
     for role in [cpuProxy,cpuEngine,cpuProbe]:
       if previous.transport.cpu[role]!=current.transport.cpu[role] or
           previous.transport.memoryHigh[role]!=current.transport.memoryHigh[role]:return false
-    if selectedSocks5(previous.proxy)!=selectedSocks5(current.proxy) or
+    if previous.proxy.driver!=current.proxy.driver or
+        previous.proxy.hevServer!=current.proxy.hevServer or
+        selectedSocks5(previous.proxy)!=selectedSocks5(current.proxy) or
         previous.proxy.timeouts!=current.proxy.timeouts or
         previous.proxy.connectionSummaries!=current.proxy.connectionSummaries or
         qualificationTargetsForPolicy(previous.proxy,a.profile.firewall)!=
@@ -4424,7 +4448,9 @@ proc equivalentInfrastructure*(previous,current:CandidateGeneration; kind:Infras
   of ikAdminProxy:
     # Admin HTTP is independently scoped. Retain only when its service
     # endpoint, timeouts and owner policy are unchanged.
-    selectedAdminHttp(previous.proxy)==selectedAdminHttp(current.proxy) and
+    previous.proxy.driver==current.proxy.driver and
+      previous.proxy.hevServer==current.proxy.hevServer and
+      selectedAdminHttp(previous.proxy)==selectedAdminHttp(current.proxy) and
       previous.proxy.timeouts==current.proxy.timeouts and
       previous.proxy.connectionSummaries==current.proxy.connectionSummaries and
       previous.transport.cpu[cpuProxy]==current.transport.cpu[cpuProxy] and

@@ -14,6 +14,8 @@ for member in CandidateMember:
 let trust = ["/fixture/ca.pem"]
 let g = compileCandidate(sources,trust)
 doAssert g.digest.len == 64
+doAssert g.proxy.driver == pdHevServer
+doAssert g.proxy.hevServer.workers == 1 and g.proxy.hevServer.taskStackSizeBytes == 38192 and g.proxy.hevServer.udpMode == pumUdp
 doAssert g.transport.profiles.len == 19
 doAssert g.firewall.policies.len == 14
 doAssert g.veth.maxLeases == 128
@@ -210,6 +212,28 @@ changedProxy.digest=repeat('c',64)
 changedProxy.proxy.timeouts[ptConnect]+=1
 doAssert classifyReload(g,changedProxy,browser,browserOverlay).disposition==rdReplace
 doAssert classifyReload(g,changedProxy,fast,fastOverlay).disposition==rdRetain
+var changedDriver=g
+changedDriver.digest=repeat('b',64)
+changedDriver.proxy.driver=pd3proxy
+doAssert classifyReload(g,changedDriver,browser,browserOverlay).disposition==rdReplace
+doAssert classifyReload(g,changedDriver,fast,fastOverlay).disposition==rdRetain
+var changedHevOpt=g
+changedHevOpt.digest=repeat('a',64)
+changedHevOpt.proxy.hevServer.tcpIdleMs+=1000
+doAssert classifyReload(g,changedHevOpt,browser,browserOverlay).disposition==rdReplace
+doAssert classifyReload(g,changedHevOpt,fast,fastOverlay).disposition==rdRetain
+changed = sources
+changed[cmProxies] = changed[cmProxies].replace("driver = \"hev-socks5-server\"", "driver = \"3proxy\"")
+doAssert compileCandidate(changed, trust).proxy.driver == pd3proxy
+changed = sources
+changed[cmProxies] = changed[cmProxies].replace("local_http = {\n            enabled = false,", "local_http = {\n            enabled = true,")
+reject(compileCandidate(changed, trust))
+changed = sources
+changed[cmProxies] = changed[cmProxies].replace("udp_mode = \"udp\",", "udp_mode = \"tcp\",")
+reject(compileCandidate(changed, trust))
+changed = sources
+changed[cmProxies] = changed[cmProxies].replace("task_stack_size_bytes = 38192,", "task_stack_size_bytes = 8192,")
+reject(compileCandidate(changed, trust))
 var changedCache=g
 changedCache.digest=repeat('d',64)
 changedCache.firewall.flowtable.enabled=false

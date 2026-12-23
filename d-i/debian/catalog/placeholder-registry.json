@@ -21217,6 +21217,34 @@
     },
     {
       "consumer": {
+        "module": "hooks/target/etc/labwc/managed-network/proxies.lua.tmpl",
+        "source_members": [
+          "hooks/target/etc/labwc/managed-network/proxies.lua.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [],
+      "must_be_absent_from_final_target": true,
+      "name": "INSTALLER_MANAGED_NETWORK_PROXY_DRIVER",
+      "namespace": "SCALAR",
+      "owner": {
+        "function": "managed_network_initial_placeholder_map",
+        "module": "scripts/late/security.sh",
+        "phase": "late-command"
+      },
+      "producer_map": "managed_network_initial_placeholder_map",
+      "publication_kind": "template-input",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "validated proxy server driver ('hev-socks5-server' or '3proxy')",
+      "token": "__INSTALLER_MANAGED_NETWORK_PROXY_DRIVER__"
+    },
+    {
+      "consumer": {
         "module": "hooks/target/etc/network/desktop/host.conf.tmpl",
         "source_members": [
           "hooks/target/etc/network/desktop/host.conf.tmpl",
@@ -97072,34 +97100,6 @@
       "final_assertion": "forbidden installer marker absent from every project-owned final target file",
       "literal_members": [],
       "must_be_absent_from_final_target": true,
-      "name": "THEME_WAYBAR_DROPDOWN_SYSTEM_APPLICATIONS_OTHER_ICON_NAME",
-      "namespace": "THEME",
-      "owner": {
-        "function": "installer_load_themes",
-        "module": "scripts/late/themes.sh",
-        "phase": "appearance"
-      },
-      "producer_map": "theme registry",
-      "publication_kind": "appearance",
-      "required": true,
-      "source_family": [
-        "target-asset"
-      ],
-      "syntax": "theme-schema-value",
-      "token": "__THEME_WAYBAR_DROPDOWN_SYSTEM_APPLICATIONS_OTHER_ICON_NAME__"
-    },
-    {
-      "consumer": {
-        "module": "hooks/target/etc/skel-desktop/.config/waybar/gtk/system-menu.xml.tmpl",
-        "source_members": [
-          "hooks/target/etc/skel-desktop/.config/waybar/gtk/system-menu.xml.tmpl"
-        ]
-      },
-      "default_policy": "fail-closed",
-      "encoding": "UTF-8",
-      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
-      "literal_members": [],
-      "must_be_absent_from_final_target": true,
       "name": "THEME_WAYBAR_DROPDOWN_SYSTEM_APPOINTMENT_NEW_ICON_NAME",
       "namespace": "THEME",
       "owner": {
@@ -108836,7 +108836,7 @@
     }
   ],
   "format": 2,
-  "source_fingerprint": "62a3f0ca8df63654b1f13cc7ffa876fb821995c767f84e9e264a44c768554ad3",
+  "source_fingerprint": "ad36031ebf212b972717c22c33c5ca48559d4042f75fb7c1c50df07aab388117",
   "source_root": "d-i/debian",
   "token_grammar": "__[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*__ with exact closing delimiters",
   "version": "2026-11-17"

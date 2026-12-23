@@ -10,6 +10,19 @@ import managed_network_transport
 import managed_network_firewall
 
 type
+  ProxyDriver* = enum pd3proxy, pdHevServer
+  ProxyUdpMode* = enum pumUdp
+  HevServerOptions* = object
+    workers*: int
+    taskStackSizeBytes*: int
+    udpReceiveBufferBytes*: int
+    udpCopyBuffers*: int
+    udpMode*: ProxyUdpMode
+    connectMs*: int
+    tcpIdleMs*: int
+    udpNewSessionTimeoutMs*: int
+    udpIdleMs*: int
+    logLevel*: string
   ProxyProtocol* = enum ppSocks5, ppHttp
   ExternalProxyTransport* = enum eptProtectedTunnel, eptLocalLanTrusted
   ExternalProxyEndpoint* = object
@@ -31,6 +44,8 @@ type
     port*: int
     channel*: ChannelKind
   ProxyCatalog* = object
+    driver*: ProxyDriver
+    hevServer*: HevServerOptions
     selected*: string
     services*: Table[string, ProxyService]
     timeouts*: array[ProxyTimeout, int]
@@ -47,7 +62,7 @@ type
     reservation:uint64
     ready,retired,probeCopy:bool
   SecretSink* = proc(data: pointer; length: int): bool {.closure, raises: [CatchableError].}
-  AuthFragment* = enum afProxy, afHev
+  AuthFragment* = enum afProxy, afHev, afHevServerAuth
   AuthProbeKind* = enum apkCorrect, apkWrongPassword, apkNoAuth
   AuthProbeResult* = enum aprNeedWrite, aprNeedRead, aprPassed, aprFailed
   ProbePhase = enum apFailed, apMethodSend, apMethodRead, apAuthSend, apAuthRead,
@@ -110,10 +125,31 @@ proc parseProxyCatalog*(node: JsonNode; bounds: ParserBounds): ProxyCatalog =
   validateBounds(node, bounds, path)
   shape(node, path, ["schema", "driver", "service", "defaults", "services"], ["qualification_targets", "qualification_targets_by_policy"])
   schema(node, path)
-  discard enumField(node, "driver", path, ["3proxy"])
+  let driver = enumField(node, "driver", path, ["3proxy", "hev-socks5-server"])
+  result.driver = if driver == "3proxy": pd3proxy else: pdHevServer
   result.selected = nameField(node, "service", path)
   let d = node["defaults"]
-  shape(d, path & ".defaults", ["timeouts", "logging"])
+  shape(d, path & ".defaults", ["timeouts", "logging"], ["hev"])
+  if d.hasKey("hev"):
+    let h = d["hev"]
+    let hp = path & ".defaults.hev"
+    shape(h, hp, ["workers", "task_stack_size_bytes",
+      "udp_receive_buffer_bytes", "udp_copy_buffers", "udp_mode", "connect_ms",
+      "tcp_idle_ms", "udp_new_session_timeout_ms", "udp_idle_ms", "log_level"])
+    discard enumField(h, "udp_mode", hp, ["udp"])
+    result.hevServer = HevServerOptions(
+      workers: integer(h, "workers", hp, 1, 1),
+      taskStackSizeBytes: integer(h, "task_stack_size_bytes", hp, 38192, 1048576),
+      udpReceiveBufferBytes: integer(h, "udp_receive_buffer_bytes", hp, 65536, 16777216),
+      udpCopyBuffers: integer(h, "udp_copy_buffers", hp, 1, 1024),
+      udpMode: pumUdp,
+      connectMs: integer(h, "connect_ms", hp, 1, 86400000),
+      tcpIdleMs: integer(h, "tcp_idle_ms", hp, 1, 86400000),
+      udpNewSessionTimeoutMs: integer(h, "udp_new_session_timeout_ms", hp, 1, 86400000),
+      udpIdleMs: integer(h, "udp_idle_ms", hp, 1, 86400000),
+      logLevel: enumField(h, "log_level", hp, ["debug", "info", "warn", "error"]))
+  elif result.driver == pdHevServer:
+    reject(path & ".defaults.hev", "HEV server options are required")
   shape(d["timeouts"], path & ".defaults.timeouts", timeoutFields)
   for key in ProxyTimeout:
     result.timeouts[key] = integer(d["timeouts"], timeoutFields[key],
@@ -164,6 +200,10 @@ proc parseProxyCatalog*(node: JsonNode; bounds: ParserBounds): ProxyCatalog =
           ".." notin credRef and '\0' notin credRef,
           ep & ".credential_ref", "external credential reference must be under root-owned credentials directory")
         ext.credentialRef = credRef
+    if result.driver == pdHevServer and boolean(row, "enabled", where) and protocol == "http":
+      reject(where & ".protocol", "hev-socks5-server does not provide HTTP CONNECT")
+    if result.driver == pdHevServer and ext.enabled:
+      reject(where & ".external.enabled", "hev-socks5-server does not support external proxy chaining")
     result.services[name] = ProxyService(
       enabled: boolean(row, "enabled", where),
       protocol: (if protocol == "socks5": ppSocks5 else: ppHttp),
@@ -498,8 +538,9 @@ done:
 /* Config bytes stream into an anonymous, close-on-exec inode. The owner
  * alone can pass a sealed descriptor to a confined service. No persistent
  * path, writable config, temporary file or argv/env credential. */
-static int mn_config_open(void) {
-    int fd=memfd_create("managed-network-config",MFD_CLOEXEC|MFD_ALLOW_SEALING);
+static int mn_config_open_named(const char *name) {
+    if(!name||!*name)return -1;
+    int fd=memfd_create(name,MFD_CLOEXEC|MFD_ALLOW_SEALING);
     if(fd<0)return -1;
     if(fd<3||fchmod(fd,0600)){close(fd);return -1;}
     return fd;
@@ -548,6 +589,8 @@ static int mn_secret_render(int kind, unsigned port,
         n = snprintf(out, cap, "socks5:\n  address: '127.0.0.1'\n  port: %u\n"
                     "  udp: 'udp'\n  username: '%s'\n  password: '%s'\n",
                     port, user, pass);
+    else if (kind == 2)
+        n = snprintf(out, cap, "%s %s\n", user, pass);
     return n >= 0 && (size_t)n < cap ? n : -1;
 }
 """.}
@@ -717,11 +760,12 @@ proc hevNonsecretConfig*(child:EngineProcess; facts:HevRuntimeFacts):tuple[befor
       "\n  max-session-count: " & $facts.sessionLimit & "\n")
 
 proc withHevConfig*(pair:CredentialPair; service:ProxyService; child:EngineProcess;
-                    facts:HevRuntimeFacts; sink:SecretSink):bool =
+                    facts:HevRuntimeFacts; sink:SecretSink;
+                    udpMode:ProxyUdpMode = pumUdp):bool =
   ## Write fragments directly into an owner-only private descriptor.
   ## Never concatenate a credential-bearing Nim string, place credentials
   ## in argv/env, or publish a complete config as a status object.
-  if not isReady(pair) or sink==nil: return false
+  if not isReady(pair) or sink==nil or udpMode!=pumUdp: return false
   let parts=hevNonsecretConfig(child,facts)
   if not sink(unsafeAddr parts.before[0],parts.before.len): return false
   if not withAuthFragment(pair,service,afHev,sink): return false
@@ -731,7 +775,7 @@ proc withHevConfig*(pair:CredentialPair; service:ProxyService; child:EngineProce
   sink(unsafeAddr parts.after[0],parts.after.len)
 
 
-proc configOpenRaw():cint {.importc:"mn_config_open",nodecl.}
+proc configOpenNamedRaw(name:cstring):cint {.importc:"mn_config_open_named",nodecl.}
 proc configWriteRaw(fd:cint; data:pointer; length,maximum:csize_t):cint
   {.importc:"mn_config_write",nodecl.}
 proc configFinishRaw(fd:cint; maximum:csize_t):cint {.importc:"mn_config_finish",nodecl.}
@@ -743,9 +787,9 @@ proc closePrivateConfig*(fd:var cint) =
 
 type ConfigProducer = proc(sink:SecretSink):bool {.closure.}
 
-proc sealPrivateConfig(producer:ConfigProducer; maximum:int):cint =
-  check(producer!=nil and maximum in 1..1048576,"proxies","invalid private configuration bound")
-  var fd=configOpenRaw()
+proc sealPrivateConfigNamed(name:string; producer:ConfigProducer; maximum:int):cint =
+  check(name.len>0 and producer!=nil and maximum in 1..1048576,"proxies","invalid private configuration bound")
+  var fd=configOpenNamedRaw(name.cstring)
   check(fd>=3,"proxies","cannot allocate private configuration")
   defer:closePrivateConfig(fd)
   let written=producer(proc(data:pointer; length:int):bool =
@@ -754,6 +798,9 @@ proc sealPrivateConfig(producer:ConfigProducer; maximum:int):cint =
     "proxies","private configuration staging failed")
   result=fd
   fd = -1
+
+proc sealPrivateConfig(producer:ConfigProducer; maximum:int):cint =
+  sealPrivateConfigNamed("managed-network-config",producer,maximum)
 
 proc stageServiceConfig*(configuration:string; maximum:int):cint =
   ## Non-secret, typed service renderers share the same sealed, unnamed,
@@ -807,9 +854,60 @@ proc stageAdminHttpConfig*(pair:CredentialPair; catalog:ProxyCatalog; service:Pr
     sink(unsafeAddr body[0],body.len),maximum)
 
 proc stagePrivateHevConfig*(pair:CredentialPair; service:ProxyService; child:EngineProcess;
-                            facts:HevRuntimeFacts; maximum:int):cint =
+                            facts:HevRuntimeFacts; maximum:int;
+                            udpMode:ProxyUdpMode = pumUdp):cint =
   sealPrivateConfig(proc(sink:SecretSink):bool =
-    withHevConfig(pair,service,child,facts,sink),maximum)
+    withHevConfig(pair,service,child,facts,sink,udpMode),maximum)
+
+proc hevServerConfigText*(service:ProxyService; options:HevServerOptions; nofile:int):string =
+  ## Non-secret YAML for hev-socks5-server 2.15.0 delivered on FD 3.
+  ## Credentials are streamed separately into a sealed memfd on FD 4.
+  check(service.enabled and service.protocol == ppSocks5 and
+    service.port in 1..65535 and nofile in 8..65536 and
+    options.workers == 1 and options.taskStackSizeBytes in 38192..1048576 and
+    options.udpReceiveBufferBytes in 65536..16777216 and
+    options.udpCopyBuffers in 1..1024 and options.udpMode == pumUdp and
+    options.connectMs in 1..86400000 and options.tcpIdleMs in 1..86400000 and
+    options.udpNewSessionTimeoutMs in 1..86400000 and options.udpIdleMs in 1..86400000 and
+    options.logLevel in ["debug","info","warn","error"],
+    "proxies.hev","invalid hev-socks5-server launch configuration")
+  "main:\n  workers: 1\n  port: " & $service.port &
+    "\n  listen-address: '127.0.0.1'\n  listen-ipv6-only: false\n  udp-port: 0\n" &
+    "  udp-listen-address: '127.0.0.1'\n  bind-address-v4: ''\n  bind-address-v6: ''\n" &
+    "  bind-interface: ''\n  domain-address-type: unspec\n" &
+    "auth:\n  file: '/proc/self/fd/4'\n" &
+    "misc:\n  task-stack-size: " & $options.taskStackSizeBytes &
+    "\n  udp-recv-buffer-size: " & $options.udpReceiveBufferBytes &
+    "\n  udp-copy-buffer-nums: " & $options.udpCopyBuffers &
+    "\n  connect-timeout: " & $options.connectMs &
+    "\n  tcp-read-write-timeout: " & $options.tcpIdleMs &
+    "\n  udp-new-timeout: " & $options.udpNewSessionTimeoutMs &
+    "\n  udp-read-write-timeout: " & $options.udpIdleMs &
+    "\n  log-file: stderr\n  log-level: " & options.logLevel &
+    "\n  limit-nofile: " & $nofile & "\n"
+
+proc withHevServerConfig*(service:ProxyService; options:HevServerOptions;
+                          nofile:int; sink:SecretSink):bool =
+  if sink == nil: return false
+  let body = hevServerConfigText(service, options, nofile)
+  sink(unsafeAddr body[0], body.len)
+
+proc withHevServerAuth*(pair:CredentialPair; service:ProxyService; sink:SecretSink):bool =
+  ## Stream one space-delimited USERNAME PASSWORD line for hev-socks5-server
+  ## auth.file into a dedicated sealed memfd (no disk file, no socket mark).
+  withAuthFragment(pair, service, afHevServerAuth, sink)
+
+proc stagePrivateHevServerConfig*(catalog:ProxyCatalog; nofile, maximum:int):cint =
+  check(catalog.driver == pdHevServer, "proxies.hev", "HEV server config requires hev-socks5-server driver")
+  let service = selectedSocks5(catalog)
+  sealPrivateConfig(proc(sink:SecretSink):bool =
+    withHevServerConfig(service, catalog.hevServer, nofile, sink), maximum)
+
+proc stagePrivateHevServerAuth*(pair:CredentialPair; catalog:ProxyCatalog; maximum:int):cint =
+  check(catalog.driver == pdHevServer, "proxies.hev", "HEV server auth requires hev-socks5-server driver")
+  let service = selectedSocks5(catalog)
+  sealPrivateConfigNamed("managed-network-auth", proc(sink:SecretSink):bool =
+    withHevServerAuth(pair, service, sink), maximum)
 
 proc withAuthFrame*(pair: CredentialPair; wrongPassword: bool; sink: SecretSink): bool =
   ## RFC 1929 username/password request for owner-only protocol readiness.
@@ -1020,9 +1118,11 @@ type
     control, datagram: cint
     controlCookie, datagramCookie, namespaceCookie: uint64
     deadlineMs: int64
+    driver: ProxyDriver
     kind: SocksFlowKind
     phase: SocksFlowPhase
     destination, connectAddress: IpAddress
+    connectUnspecified: bool
     port, relayPort, connectPort, offset, total: int
     datagramPort: uint16
     request, reply: array[22,uint8]
@@ -1096,19 +1196,40 @@ proc acceptSocksTail(p:var SocksFlowProbe):bool =
     else:return false
     address=normalizeAddress(address)
     let port=int(p.reply[p.total-2])*256+int(p.reply[p.total-1])
+    let isUnspecified = port == 0 and (
+      (address.family == IpAddressFamily.IPv4 and address.address_v4 == default(array[4,uint8])) or
+      (address.family == IpAddressFamily.IPv6 and address.address_v6 == default(array[16,uint8])))
+    if p.driver == pdHevServer and isUnspecified:
+      p.connectAddress = default(IpAddress)
+      p.connectPort = 0
+      p.connectUnspecified = true
+      p.phase = sfTcpWrite
+      p.offset = 0
+      p.total = p.nonce.len
+      return true
     if not validQualificationAddress(address) or
         address.family!=p.destination.family or port==0:return false
     p.connectAddress=address
     p.connectPort=port
+    p.connectUnspecified=false
     p.phase=sfTcpWrite
     p.offset=0
     p.total=p.nonce.len
     return true
   # The proxy was bound to this E namespace's private IPv4 loopback.
   # Never follow a server-supplied foreign address or zero port.
-  if p.total!=10 or p.reply[3]!=1 or p.reply[4]!=127 or
-    p.reply[5]!=0 or p.reply[6]!=0 or p.reply[7]!=1:return false
-  p.relayPort=int(p.reply[8])*256+int(p.reply[9])
+  # hev-socks5-server dual-stack sockets may report ::ffff:127.0.0.1 (ATYP=4).
+  if p.total == 10 and p.reply[3] == 1:
+    if p.reply[4]!=127 or p.reply[5]!=0 or p.reply[6]!=0 or p.reply[7]!=1:return false
+    p.relayPort=int(p.reply[8])*256+int(p.reply[9])
+  elif p.driver == pdHevServer and p.total == 22 and p.reply[3] == 4:
+    for i in 4..13:
+      if p.reply[i] != 0: return false
+    if p.reply[14]!=255 or p.reply[15]!=255 or p.reply[16]!=127 or
+        p.reply[17]!=0 or p.reply[18]!=0 or p.reply[19]!=1: return false
+    p.relayPort=int(p.reply[20])*256+int(p.reply[21])
+  else:
+    return false
   if p.relayPort==0 or p.datagramPort==0 or p.relayPort==int(p.datagramPort):return false
   p.packet[0]=0
   p.packet[1]=0
@@ -1126,8 +1247,14 @@ proc connectBoundEndpoint*(p:SocksFlowProbe):tuple[address:IpAddress,port:int] =
   ## The local proxy owner must independently authenticate the actual
   ## connected socket, service cgroup and original destination before
   ## sending qualification data or accepting its echoed nonce.
-  if p.kind==sfConnect and p.phase in {sfTcpWrite,sfTcpRead,sfPassed}:
+  if p.kind==sfConnect and not p.connectUnspecified and p.phase in {sfTcpWrite,sfTcpRead,sfPassed}:
     result=(p.connectAddress,p.connectPort)
+
+proc connectBoundUnspecified*(p:SocksFlowProbe):bool =
+  ## RFC 1928 permits 0.0.0.0:0 / :::0 in CONNECT BND for hev-socks5-server;
+  ## the proxy owner still authenticates the unique outbound socket in SOCK_DIAG.
+  p.driver == pdHevServer and p.kind == sfConnect and p.connectUnspecified and
+    p.phase in {sfTcpWrite,sfTcpRead,sfPassed}
 
 proc relayEndpointPort*(p:SocksFlowProbe):int =
   ## Only a structurally accepted reply on the authenticated association.
@@ -1156,7 +1283,8 @@ proc cancel*(p:var SocksFlowProbe) =
   wipe(addr p.packet[0],csize_t(p.packet.len))
 
 proc beginSocksFlowProbe*(auth:var AuthProbe; kind:SocksFlowKind;
-                          destination:IpAddress; port:int; datagram = -1.cint):SocksFlowProbe =
+                          destination:IpAddress; port:int; datagram = -1.cint;
+                          driver:ProxyDriver = pd3proxy):SocksFlowProbe =
   ## Consume a successful, positive RFC1929 exchange on this exact socket.
   ## The owner must use a controlled, policy-authorized echo fixture at the
   ## numeric destination, never an arbitrary Internet destination. The
@@ -1178,7 +1306,7 @@ proc beginSocksFlowProbe*(auth:var AuthProbe; kind:SocksFlowKind;
   result=SocksFlowProbe(control:auth.fd,datagram:datagram,
     controlCookie:auth.socketCookie,datagramCookie:cookie,datagramPort:datagramPort,
     namespaceCookie:auth.namespaceCookie,
-    deadlineMs:auth.deadlineMs,kind:kind,destination:destination,port:port)
+    deadlineMs:auth.deadlineMs,driver:driver,kind:kind,destination:destination,port:port)
   cancel(auth) # one-shot; cannot replay an authenticated handshake.
   if probeNonceRaw(addr result.nonce[0],csize_t(result.nonce.len))!=1 or
       not prepareSocksRequest(result):
@@ -1309,6 +1437,30 @@ proc socksFlowSelfTest():bool =
   p.reply[1]=0
   p.reply[3]=3
   if acceptSocksHead(p):return false
+  # Verify hev-socks5-server mapped ::ffff:127.0.0.1 UDP ASSOCIATE reply and
+  # unspecified CONNECT BND, while 3proxy keeps rejecting both.
+  var hevFlow=SocksFlowProbe(driver:pdHevServer,kind:sfConnect,
+    destination:parseIpAddress("198.51.100.7"),port:443)
+  hevFlow.reply[0]=5
+  hevFlow.reply[3]=1
+  if not acceptSocksHead(hevFlow) or not acceptSocksTail(hevFlow) or
+      not connectBoundUnspecified(hevFlow) or connectBoundEndpoint(hevFlow).port!=0:
+    return false
+  hevFlow.driver=pd3proxy
+  hevFlow.phase=sfReplyTail
+  if acceptSocksTail(hevFlow):return false
+  hevFlow=SocksFlowProbe(driver:pdHevServer,kind:sfAssociate,
+    destination:parseIpAddress("2001:db8::1"),port:5300,datagramPort:49100,datagramCookie:42)
+  hevFlow.reply[0]=5
+  hevFlow.reply[3]=4
+  hevFlow.reply[14]=255;hevFlow.reply[15]=255
+  hevFlow.reply[16]=127;hevFlow.reply[19]=1
+  hevFlow.reply[20]=200;hevFlow.reply[21]=2
+  if not acceptSocksHead(hevFlow) or not acceptSocksTail(hevFlow) or
+      hevFlow.relayPort!=51202:return false
+  hevFlow.driver=pd3proxy
+  hevFlow.phase=sfReplyTail
+  if acceptSocksTail(hevFlow):return false
   p.phase=sfPassed
   p.control= -1
   p.datagram= -1
@@ -1447,6 +1599,65 @@ proc proxySelfTest*(): bool =
   if not withAuthFragment(pair, service, afHev,
     compare("socks5:\n  address: '127.0.0.1'\n  port: 3129\n  udp: 'udp'\n  username: '" &
       user & "'\n  password: '" & pass & "'\n")): return false
+  if not withAuthFragment(pair, service, afHevServerAuth,
+    compare(user & " " & pass & "\n")): return false
+  # Exercise hev-socks5-server Schema-2 parsing, fail-closed capability checks,
+  # and Branch B non-secret YAML + sealed auth file rendering.
+  let hevCfg = cfg.copy
+  hevCfg["driver"] = %"hev-socks5-server"
+  try:
+    discard parseProxyCatalog(hevCfg, bounds)
+    return false
+  except ValueError: discard
+  hevCfg["defaults"]["hev"] = parseJson("""{"workers":1,"task_stack_size_bytes":38192,
+    "udp_receive_buffer_bytes":1048576,"udp_copy_buffers":10,
+    "udp_mode":"udp","connect_ms":10000,"tcp_idle_ms":300000,
+    "udp_new_session_timeout_ms":10000,"udp_idle_ms":60000,"log_level":"warn"}""")
+  let hevCat = parseProxyCatalog(hevCfg, bounds)
+  if hevCat.driver != pdHevServer or hevCat.hevServer.workers != 1 or
+      hevCat.hevServer.taskStackSizeBytes != 38192 or
+      hevCat.hevServer.udpMode != pumUdp: return false
+  let hevYaml = hevServerConfigText(selectedSocks5(hevCat), hevCat.hevServer, 4096)
+  if "bind-address-v4: ''\n" notin hevYaml or "bind-address-v6: ''\n" notin hevYaml or
+      "auth:\n  file: '/proc/self/fd/4'\n" notin hevYaml or
+      "task-stack-size: 38192\n" notin hevYaml or
+      "tcp-buffer-size:" in hevYaml or
+      "udp-new-timeout: 10000\n" notin hevYaml or
+      user in hevYaml or pass in hevYaml: return false
+  let smallStack = hevCfg.copy
+  smallStack["defaults"]["hev"]["task_stack_size_bytes"] = %8192
+  try:
+    discard parseProxyCatalog(smallStack, bounds)
+    return false
+  except ValueError: discard
+  let badHevUdp = hevCfg.copy
+  badHevUdp["defaults"]["hev"]["udp_mode"] = %"tcp"
+  try:
+    discard parseProxyCatalog(badHevUdp, bounds)
+    return false
+  except ValueError: discard
+  let hevHttp = hevCfg.copy
+  hevHttp["services"]["admin_http"] = parseJson("""{"enabled":true,"protocol":"http",
+    "listen":{"address":"127.0.0.1","port":3128},"authentication":"username_password"}""")
+  try:
+    discard parseProxyCatalog(hevHttp, bounds)
+    return false
+  except ValueError: discard
+  let hevExt = hevCfg.copy
+  hevExt["services"]["private"]["external"] = parseJson("""{"enabled":true,
+    "address":"10.0.0.5","port":1080,"transport":"local_lan_trusted",
+    "credential_ref":"/etc/labwc/managed-network/credentials/up.auth"}""")
+  try:
+    discard parseProxyCatalog(hevExt, bounds)
+    return false
+  except ValueError: discard
+  let bad3proxyUdp = cfg.copy
+  bad3proxyUdp["defaults"]["hev"] = hevCfg["defaults"]["hev"].copy
+  bad3proxyUdp["defaults"]["hev"]["udp_mode"] = %"tcp"
+  try:
+    discard parseProxyCatalog(bad3proxyUdp, bounds)
+    return false
+  except ValueError: discard
   let options=HevOptions(receiveBufferBytes:4194304,copyBuffers:32,
     connectMs:10000,tcpIdleMs:300000,udpIdleMs:60000,logLevel:"warn",fastOpen:true)
   let child=EngineProcess(group:0,ordinal:1,listenerPort:20001,

@@ -7,7 +7,7 @@ import std/[json,posix,strutils]
 import managed_network_transport, native_deadlines
 
 type
-  ServiceRole* = enum srProxy,srTproxy,srTunnel,srResolver,srCache
+  ServiceRole* = enum srProxy,srHevProxy,srTproxy,srTunnel,srResolver,srCache
   ServicePin* = object
     fd*:cint
     device*,inode*:uint64
@@ -540,7 +540,7 @@ done:
     close(cg);return ok;
 }
 
-static int ms_dup(int fd) {return fd>=3?fcntl(fd,F_DUPFD_CLOEXEC,6):-1;}
+static int ms_dup(int fd) {return fd>=3?fcntl(fd,F_DUPFD_CLOEXEC,8):-1;}
 /* The parent is the authenticated, broker-controlled systemd subtree.
  * Leaf names are derived from a durable transaction, reservation and role,
  * not supplied by an application. No recursive deletion is permitted. */
@@ -875,7 +875,7 @@ static void ms_child_fail(int fd) {
     _exit(125);
 }
 static int ms_spawn(int cg,uint64_t cgdev,uint64_t cgid,
-                    int ns,uint64_t nsdev,uint64_t nsino,int exe,int config,int sink,
+                    int ns,uint64_t nsdev,uint64_t nsino,int exe,int config,int auth_config,int sink,
                     uint32_t uid,uint32_t gid,unsigned caps,unsigned nofile,
                     uint64_t memory,uint64_t high,unsigned tasks,unsigned weight,uint64_t quota,
                     unsigned period,uint64_t burst,const char *cpus,const uint32_t *affinity,int host_dns,char *const *argv,int *pidfd,int *events,int *status,int *owner,uint32_t *pid) {
@@ -883,6 +883,7 @@ static int ms_spawn(int cg,uint64_t cgdev,uint64_t cgid,
        *status!=-1||*owner!=-1||!ms_cgroup(cg,cgdev,cgid)||
        !ms_pin(ns,nsdev,nsino,NSFS_MAGIC,S_IFREG)||
        ioctl(ns,NS_GET_NSTYPE,0)!=CLONE_NEWNET||!ms_executable(exe)||
+       (auth_config!=-1&&auth_config<3)||
        !ms_null(sink)||!uid||!gid||nofile<8||nofile>65536||!memory||!tasks||
        fcntl(0,F_GETFD)<0||fcntl(1,F_GETFD)<0||fcntl(2,F_GETFD)<0||
        !argv||!argv[0]||((cpus!=NULL)!=(affinity!=NULL)))return -1;
@@ -890,16 +891,18 @@ static int ms_spawn(int cg,uint64_t cgdev,uint64_t cgid,
      * and HEV services must remain in their private E namespace. Never
      * retry a private launch in H if entering the namespace fails. */
     struct stat current;
-    if((host_dns!=0&&host_dns!=1)||(host_dns&&caps)||
+    if((host_dns!=0&&host_dns!=1)||(host_dns&&(caps||auth_config>=0))||
        stat("/proc/self/ns/net",&current)||
        (((uint64_t)current.st_dev==nsdev&&(uint64_t)current.st_ino==nsino)!=host_dns))return -1;
     int cgpin=ms_dup(cg),nsfd=ms_dup(ns),bin=ms_dup(exe),cfg=ms_dup(config),nullfd=ms_dup(sink);
+    int auth_cfg=auth_config>=3?ms_dup(auth_config):-1;
     int ev=-1,pipefd[2]={-1,-1},err=-1,pin=-1,rc=-1;
-    if(cgpin<0||nsfd<0||bin<0||cfg<0||nullfd<0)goto done;
+    if(cgpin<0||nsfd<0||bin<0||cfg<0||nullfd<0||(auth_config>=3&&auth_cfg<0))goto done;
     ev=ms_control(cgpin,"cgroup.events",O_RDONLY);
     if(ev<0||ms_empty(ev)!=1||ms_memory(cgpin,cgdev,cgid,memory,high,1)||
        ms_limit(cgpin,"pids.max",tasks)||ms_cpu(cgpin,cgdev,cgid,weight,quota,period,burst,1)||
        ms_cpuset(cgpin,cgdev,cgid,cpus,1)||ms_empty(ev)!=1||ms_config(cfg,uid,gid)||
+       (auth_cfg>=0&&ms_config(auth_cfg,uid,gid))||
        pipe2(pipefd,O_CLOEXEC|O_NONBLOCK)||(err=ms_dup(pipefd[1]))<0)goto done;
     pid_t parent=getpid();
     struct clone_args args={.flags=CLONE_PIDFD|CLONE_INTO_CGROUP,
@@ -907,33 +910,39 @@ static int ms_spawn(int cg,uint64_t cgdev,uint64_t cgid,
     long child=syscall(SYS_clone3,&args,sizeof args);
     if(child<0)goto done;
     if(!child) {
+        int bin_fd=auth_cfg>=0?5:4;
+        int err_fd=auth_cfg>=0?6:5;
+        unsigned close_from=auth_cfg>=0?7U:6U;
         if(prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)||getppid()!=parent||
            (!host_dns&&setns(nsfd,CLONE_NEWNET))||setsid()<0||chdir("/")||
            dup2(nullfd,0)!=0||dup2(nullfd,1)!=1||dup2(nullfd,2)!=2||
-           dup3(cfg,3,0)!=3||dup3(bin,4,O_CLOEXEC)!=4||dup3(err,5,O_CLOEXEC)!=5)
+           dup3(cfg,3,0)!=3||
+           (auth_cfg>=0&&dup3(auth_cfg,4,0)!=4)||
+           dup3(bin,bin_fd,O_CLOEXEC)!=bin_fd||
+           dup3(err,err_fd,O_CLOEXEC)!=err_fd)
             ms_child_fail(err);
-        if(ms_child_affinity(affinity)||syscall(SYS_close_range,6,~0U,0))ms_child_fail(5);
+        if(ms_child_affinity(affinity)||syscall(SYS_close_range,close_from,~0U,0))ms_child_fail(err_fd);
         struct rlimit zero={0,0};
         if(setrlimit(RLIMIT_CORE,&zero)||ms_nofile_limit(nofile)||
            ms_creds(uid,gid,caps)||ms_install_engine_filter(caps)||
            prctl(PR_SET_DUMPABLE,0,0,0,0)||
-           prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)||getppid()!=parent)ms_child_fail(5);
+           prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)||getppid()!=parent)ms_child_fail(err_fd);
         sigset_t empty;struct sigaction d={.sa_handler=SIG_DFL};
-        if(sigemptyset(&empty)||sigemptyset(&d.sa_mask))ms_child_fail(5);
+        if(sigemptyset(&empty)||sigemptyset(&d.sa_mask))ms_child_fail(err_fd);
         const int reset[]={SIGINT,SIGTERM,SIGHUP,SIGPIPE,SIGCHLD,SIGQUIT};
         for(unsigned i=0;i<sizeof reset/sizeof reset[0];++i)
-            if(sigaction(reset[i],&d,NULL))ms_child_fail(5);
-        if(sigprocmask(SIG_SETMASK,&empty,NULL))ms_child_fail(5);
+            if(sigaction(reset[i],&d,NULL))ms_child_fail(err_fd);
+        if(sigprocmask(SIG_SETMASK,&empty,NULL))ms_child_fail(err_fd);
         char *const env[]={"PATH=/usr/bin:/bin","LANG=C","LC_ALL=C",NULL};
-        syscall(SYS_execveat,4,"",argv,env,AT_EMPTY_PATH);
-        ms_child_fail(5);
+        syscall(SYS_execveat,bin_fd,"",argv,env,AT_EMPTY_PATH);
+        ms_child_fail(err_fd);
     }
     /* CLONE_PIDFD is atomic with creation. Transfer every handle before
      * returning; no fallible post-clone action can lose the child receipt. */
     *pidfd=pin;pin=-1;*events=ev;ev=-1;*status=pipefd[0];pipefd[0]=-1;
     *owner=cgpin;cgpin=-1;*pid=(uint32_t)child;rc=0;
 done:
-    {int all[]={cgpin,nsfd,bin,cfg,nullfd,ev,pipefd[0],pipefd[1],err,pin};
+    {int all[]={cgpin,nsfd,bin,cfg,auth_cfg,nullfd,ev,pipefd[0],pipefd[1],err,pin};
      for(unsigned i=0;i<sizeof all/sizeof all[0];++i)if(all[i]>=0)close(all[i]);}
     return rc;
 }
@@ -1727,6 +1736,16 @@ static int ms_native4_classify(unsigned family,const uint32_t src[4],uint32_t ad
                             (src[3]==address||!src[3]))))return -1;
     return 0;
 }
+/* Strictly scoped dual-stack IPv4-mapped loopback matcher for hev-socks5-server
+ * private proxy sockets. Wildcards (::, 0.0.0.0, ::ffff:0.0.0.0) still fail. */
+static int ms_mapped_v4_loopback_classify(unsigned family,const uint32_t src[4],uint32_t address) {
+    if(address!=htonl(INADDR_LOOPBACK))return -1;
+    if(family==AF_INET)return ms_native4_classify(family,src,address);
+    if(family!=AF_INET6)return -1;
+    if(!src[0]&&!src[1]&&src[2]==htonl(0x0000ffff)&&src[3]==address)return 1;
+    if(!src[0]&&!src[1]&&((!src[2]&&!src[3])||(src[2]==htonl(0x0000ffff)&&!src[3])))return -1;
+    return 0;
+}
 static int ms_native_listener_options(const struct inet_diag_sockopt *option) {
     return option&&!option->transparent&&!option->freebind&&!option->hdrincl&&
            !option->bind_address_no_port;
@@ -1743,11 +1762,14 @@ static int ms_socket_family(unsigned family,unsigned proto,uint32_t address,unsi
                             uint64_t *cookie,unsigned *matched,
                             unsigned transparent_family,int v6only,unsigned capacity,
                             ms_diag_visitor visit,void *context,const struct in6_addr *address6,
-                            uint32_t bound_ifindex,int require_mark,int resolved_stub6) {
+                            uint32_t bound_ifindex,int require_mark,int resolved_stub6,
+                            int allow_mapped_v4) {
     if(mn_service_admission_check(deadline))return -1;
     if(resolved_stub6&&(family!=AF_INET6||port!=53||!address6||
        !IN6_IS_ADDR_LOOPBACK(address6)||bound_ifindex||!require_mark||
-       !unconnected||transparent_family||visit))return -1;
+       !unconnected||transparent_family||visit||allow_mapped_v4))return -1;
+    if(allow_mapped_v4&&(address!=htonl(INADDR_LOOPBACK)||address6||
+       transparent_family||visit||resolved_stub6||bound_ifindex))return -1;
     int fd=socket(AF_NETLINK,SOCK_RAW|SOCK_CLOEXEC|SOCK_NONBLOCK,NETLINK_SOCK_DIAG);
     if(fd<0)return -1;
     int rc=-1,done=0;
@@ -1809,6 +1831,8 @@ static int ms_socket_family(unsigned family,unsigned proto,uint32_t address,unsi
                 if(address6) {
                     if(family!=AF_INET6)goto out;
                     match=ms_native6_classify(d->id.idiag_src,address6);
+                } else if(allow_mapped_v4) {
+                    match=ms_mapped_v4_loopback_classify(family,d->id.idiag_src,address);
                 } else match=ms_native4_classify(family,d->id.idiag_src,address);
                 if(match<0)goto out;
                 if(!match)continue;
@@ -1840,7 +1864,8 @@ static int ms_socket_family(unsigned family,unsigned proto,uint32_t address,unsi
                 } else if((a->nla_type&NLA_TYPE_MASK)==INET_DIAG_SKV6ONLY) {
                     if(only++||family!=AF_INET6||n!=NLA_HDRLEN+1||
                        pos[NLA_HDRLEN]>1||
-                       (transparent_family&&pos[NLA_HDRLEN]!=(unsigned)v6only))goto out;
+                       (transparent_family&&pos[NLA_HDRLEN]!=(unsigned)v6only)||
+                       (allow_mapped_v4&&pos[NLA_HDRLEN]!=0))goto out;
                 } else if(!transparent_family&&(a->nla_type&NLA_TYPE_MASK)==INET_DIAG_MARK) {
                     uint32_t value=0;
                     if(mark++||n!=NLA_HDRLEN+sizeof value)goto out;
@@ -1872,7 +1897,7 @@ int mn_host_diag_visit(unsigned family,unsigned proto,int64_t deadline,
                        ms_diag_visitor visit,void *context) {
     if((family!=AF_INET&&family!=AF_INET6)||
        (proto!=IPPROTO_TCP&&proto!=IPPROTO_UDP)||!visit||!context)return -1;
-    return ms_socket_family(family,proto,0,0,0,0,0,deadline,NULL,NULL,0,0,0,visit,context,NULL,0,0,0);
+    return ms_socket_family(family,proto,0,0,0,0,0,deadline,NULL,NULL,0,0,0,visit,context,NULL,0,0,0,0);
 }
 /* A fresh E may not adopt any preexisting TCP/UDP socket, including a
  * wildcard, connected socket, or listener from a foreign service. Reuse
@@ -1902,26 +1927,27 @@ static int ms_empty_private_internet(int ns,uint64_t dev,uint64_t ino,int64_t de
  * authorization to bind or admit packets. */
 static int ms_owned_native_socket(const char *text,unsigned proto,unsigned port,uint32_t uid,
                                   uint64_t cg,uint32_t bound_ifindex,int unconnected,
-                                  int require_mark,int64_t deadline,uint64_t *identity) {
+                                  int require_mark,int allow_mapped_v4,int64_t deadline,uint64_t *identity) {
     struct in_addr address4;
     struct in6_addr address6;
     if(!text||(proto!=IPPROTO_TCP&&proto!=IPPROTO_UDP)||!port||port>65535||
        !uid||!cg||!identity||bound_ifindex>INT32_MAX||
        (unconnected!=0&&unconnected!=1)||(!unconnected&&proto!=IPPROTO_TCP)||
-       (require_mark!=0&&require_mark!=1)||
+       (require_mark!=0&&require_mark!=1)||(allow_mapped_v4!=0&&allow_mapped_v4!=1)||
        ms_socket_now()<0||ms_socket_now()>=deadline)return -1;
     uint64_t cookie=*identity;
     unsigned matched=0;
     if(inet_pton(AF_INET,text,&address4)==1) {
         if(!ms_native4_valid(address4.s_addr)||
+           (allow_mapped_v4&&(address4.s_addr!=htonl(INADDR_LOOPBACK)||bound_ifindex))||
            ms_socket_family(AF_INET,proto,address4.s_addr,port,uid,cg,unconnected,deadline,
-                            &cookie,&matched,0,0,1,NULL,NULL,NULL,bound_ifindex,require_mark,0)||
+                            &cookie,&matched,0,0,1,NULL,NULL,NULL,bound_ifindex,require_mark,0,allow_mapped_v4)||
            ms_socket_family(AF_INET6,proto,address4.s_addr,port,uid,cg,unconnected,deadline,
-                            &cookie,&matched,0,0,1,NULL,NULL,NULL,bound_ifindex,require_mark,0))return -1;
+                            &cookie,&matched,0,0,1,NULL,NULL,NULL,bound_ifindex,require_mark,0,allow_mapped_v4))return -1;
     } else {
-        if(inet_pton(AF_INET6,text,&address6)!=1||!ms_native6_valid(&address6)||
+        if(allow_mapped_v4||inet_pton(AF_INET6,text,&address6)!=1||!ms_native6_valid(&address6)||
            ms_socket_family(AF_INET6,proto,0,port,uid,cg,unconnected,deadline,
-                            &cookie,&matched,0,0,1,NULL,NULL,&address6,bound_ifindex,require_mark,0))return -1;
+                            &cookie,&matched,0,0,1,NULL,NULL,&address6,bound_ifindex,require_mark,0,0))return -1;
     }
     if(ms_socket_now()<0||ms_socket_now()>=deadline)return -1;
     if(!matched)return *identity?-1:1;
@@ -1929,15 +1955,16 @@ static int ms_owned_native_socket(const char *text,unsigned proto,unsigned port,
     return 0;
 }
 static int ms_owned_ipv4_socket(const char *text,unsigned proto,unsigned port,uint32_t uid,
-                                uint64_t cg,int unconnected,int64_t deadline,uint64_t *identity) {
+                                uint64_t cg,int unconnected,int allow_mapped_v4,
+                                int64_t deadline,uint64_t *identity) {
     struct in_addr address;
     if(!text||inet_pton(AF_INET,text,&address)!=1||(ntohl(address.s_addr)>>24)!=127)return -1;
-    return ms_owned_native_socket(text,proto,port,uid,cg,0,unconnected,0,deadline,identity);
+    return ms_owned_native_socket(text,proto,port,uid,cg,0,unconnected,0,allow_mapped_v4,deadline,identity);
 }
 /* After probe reap and fence closure, the selected private E must retain
  * only the same SOCKS listener. A file-less TCP TIME_WAIT entry is not
  * a live service socket; conntrack retirement is verified separately. */
-struct ms_startup_inventory {uint64_t listener;uint32_t uid;unsigned port,proto,seen,busy;};
+struct ms_startup_inventory {uint64_t listener;uint32_t uid;unsigned port,proto,seen,busy;int allow_mapped_v4;};
 static int ms_startup_inventory_row(const struct inet_diag_msg *d,const void *attrs,
                                     unsigned bytes,void *context) {
     (void)attrs;(void)bytes;
@@ -1947,26 +1974,35 @@ static int ms_startup_inventory_row(const struct inet_diag_msg *d,const void *at
         if(q->proto==IPPROTO_TCP&&d->idiag_state==6&&!d->idiag_inode)return 0;
         q->busy=1;return 0;
     }
-    if(q->proto!=IPPROTO_TCP||d->idiag_family!=AF_INET||d->idiag_state!=10||
+    int src_ok=0;
+    if(d->idiag_family==AF_INET) {
+        src_ok=d->id.idiag_src[0]==htonl(INADDR_LOOPBACK)&&!d->id.idiag_src[1]&&
+            !d->id.idiag_src[2]&&!d->id.idiag_src[3];
+    } else if(q->allow_mapped_v4&&d->idiag_family==AF_INET6) {
+        src_ok=!d->id.idiag_src[0]&&!d->id.idiag_src[1]&&
+            d->id.idiag_src[2]==htonl(0x0000ffff)&&d->id.idiag_src[3]==htonl(INADDR_LOOPBACK);
+    }
+    if(q->proto!=IPPROTO_TCP||!src_ok||d->idiag_state!=10||
        !d->idiag_inode||d->idiag_uid!=q->uid||d->id.idiag_if||
        ntohs(d->id.idiag_sport)!=q->port||d->id.idiag_dport||
-       d->id.idiag_src[0]!=htonl(INADDR_LOOPBACK)||d->id.idiag_src[1]||
-       d->id.idiag_src[2]||d->id.idiag_src[3]||d->id.idiag_dst[0]||
-       d->id.idiag_dst[1]||d->id.idiag_dst[2]||d->id.idiag_dst[3]||q->seen++)return -1;
+       d->id.idiag_dst[0]||d->id.idiag_dst[1]||d->id.idiag_dst[2]||
+       d->id.idiag_dst[3]||q->seen++)return -1;
     return 0;
 }
 static int ms_private_startup_sockets(int ns,uint64_t dev,uint64_t ino,unsigned port,
-                                      uint32_t uid,uint64_t cg,uint64_t listener,int64_t deadline) {
-    if(!listener||listener==UINT64_MAX||!ms_current_network_pin(ns,dev,ino))return -1;
+                                      uint32_t uid,uint64_t cg,uint64_t listener,
+                                      int allow_mapped_v4,int64_t deadline) {
+    if(!listener||listener==UINT64_MAX||(allow_mapped_v4!=0&&allow_mapped_v4!=1)||
+       !ms_current_network_pin(ns,dev,ino))return -1;
     uint64_t observed=listener;
-    if(ms_owned_ipv4_socket("127.0.0.1",IPPROTO_TCP,port,uid,cg,1,deadline,&observed))return -1;
-    struct ms_startup_inventory q={.listener=listener,.uid=uid,.port=port};
+    if(ms_owned_ipv4_socket("127.0.0.1",IPPROTO_TCP,port,uid,cg,1,allow_mapped_v4,deadline,&observed))return -1;
+    struct ms_startup_inventory q={.listener=listener,.uid=uid,.port=port,.allow_mapped_v4=allow_mapped_v4};
     const unsigned families[]={AF_INET,AF_INET6}, protocols[]={IPPROTO_TCP,IPPROTO_UDP};
     for(unsigned i=0;i<2;++i)for(unsigned j=0;j<2;++j) {
         q.proto=protocols[j];
         if(mn_host_diag_visit(families[i],q.proto,deadline,ms_startup_inventory_row,&q))return -1;
     }
-    if(q.seen!=1||ms_owned_ipv4_socket("127.0.0.1",IPPROTO_TCP,port,uid,cg,1,deadline,&observed)||
+    if(q.seen!=1||ms_owned_ipv4_socket("127.0.0.1",IPPROTO_TCP,port,uid,cg,1,allow_mapped_v4,deadline,&observed)||
        !ms_current_network_pin(ns,dev,ino)||mn_service_admission_check(deadline))return -1;
     return q.busy?1:0;
 }
@@ -1983,12 +2019,21 @@ static int ms_startup_inventory_selftest(void) {
     q.busy=0;q.proto=IPPROTO_UDP;d.idiag_state=6;
     if(ms_startup_inventory_row(&d,NULL,0,&q)||!q.busy)return 0;
     q.busy=0;q.proto=IPPROTO_TCP;d.idiag_inode=5;
-    return ms_startup_inventory_row(&d,NULL,0,&q)==0&&q.busy;
+    if(ms_startup_inventory_row(&d,NULL,0,&q)!=0||!q.busy)return 0;
+    /* Mapped ::ffff:127.0.0.1 listener accepted only when allow_mapped_v4=1. */
+    struct ms_startup_inventory qm={.listener=11,.uid=100,.port=1080,.proto=IPPROTO_TCP,.allow_mapped_v4=0};
+    struct inet_diag_msg dm={.idiag_family=AF_INET6,.idiag_state=10,.idiag_uid=100,.idiag_inode=5};
+    dm.id.idiag_cookie[0]=11;dm.id.idiag_sport=htons(1080);
+    dm.id.idiag_src[2]=htonl(0x0000ffff);dm.id.idiag_src[3]=htonl(INADDR_LOOPBACK);
+    if(ms_startup_inventory_row(&dm,NULL,0,&qm)!=-1)return 0;
+    qm.allow_mapped_v4=1;
+    if(ms_startup_inventory_row(&dm,NULL,0,&qm)!=0||qm.seen!=1)return 0;
+    qm.seen=0;dm.id.idiag_src[2]=0;dm.id.idiag_src[3]=htonl(1);
+    return ms_startup_inventory_row(&dm,NULL,0,&qm)==-1;
 }
-/* The private SOCKS control channel is deliberately native IPv4 loopback.
- * Validate the two live TCP endpoints, not just the listening socket or a
- * same-UID socket with the expected port. A mapped alias is not this lane.
- * This is a bounded readback in the already authenticated E namespace. */
+/* The private SOCKS control channel is IPv4 loopback. Validate both live TCP
+ * endpoints. For hev-socks5-server (allow_mapped_v4=1), side 1 (proxy accepted
+ * socket) may be dual-stack ::ffff:127.0.0.1; side 0 (probe) stays AF_INET. */
 struct ms_control_receipt {
     uint64_t client_cookie,accepted_cookie,listener_cookie;
     uint16_t client_port,service_port;
@@ -2000,6 +2045,7 @@ struct ms_control_pair {
     uint32_t uid[2];
     uint64_t cg[2];
     unsigned seen;
+    int allow_mapped_v4;
 };
 static int ms_control_pair_row(const struct inet_diag_msg *d,const void *attrs,
                                unsigned bytes,void *context) {
@@ -2012,14 +2058,15 @@ static int ms_control_pair_row(const struct inet_diag_msg *d,const void *attrs,
     uint32_t loop=htonl(INADDR_LOOPBACK);
     if(d->idiag_family==AF_INET6) {
         const uint32_t mapped[4]={0,0,htonl(0x0000ffff),loop};
-        return !memcmp(d->id.idiag_src,mapped,sizeof mapped)&&
-               !memcmp(d->id.idiag_dst,mapped,sizeof mapped)?-1:0;
-    }
-    if(d->idiag_family!=AF_INET)return -1;
-    if(d->id.idiag_src[0]!=loop||d->id.idiag_dst[0]!=loop)return 0;
-    if(d->id.idiag_src[1]||d->id.idiag_src[2]||d->id.idiag_src[3]||
-       d->id.idiag_dst[1]||d->id.idiag_dst[2]||d->id.idiag_dst[3]||
-       d->id.idiag_if||d->idiag_state!=1||!d->idiag_inode||
+        if(memcmp(d->id.idiag_src,mapped,sizeof mapped)||
+           memcmp(d->id.idiag_dst,mapped,sizeof mapped))return 0;
+        if(!(p->allow_mapped_v4&&side==1))return -1;
+    } else if(d->idiag_family==AF_INET) {
+        if(d->id.idiag_src[0]!=loop||d->id.idiag_dst[0]!=loop)return 0;
+        if(d->id.idiag_src[1]||d->id.idiag_src[2]||d->id.idiag_src[3]||
+           d->id.idiag_dst[1]||d->id.idiag_dst[2]||d->id.idiag_dst[3])return -1;
+    } else return -1;
+    if(d->id.idiag_if||d->idiag_state!=1||!d->idiag_inode||
        d->idiag_uid!=p->uid[side]||(p->seen&(1U<<side)))return -1;
     const unsigned char *pos=attrs;
     uint64_t cg=0;
@@ -2064,23 +2111,24 @@ static int ms_control_pair_row(const struct inet_diag_msg *d,const void *attrs,
 }
 static int ms_inspect_private_control_pair(uint32_t client_uid,uint64_t client_cg,
                                            uint32_t service_uid,uint64_t service_cg,
-                                           int64_t deadline,void *output) {
+                                           int allow_mapped_v4,int64_t deadline,void *output) {
     struct ms_control_receipt *receipt=output;
     if(!receipt||receipt->reserved||!receipt->client_cookie||!receipt->listener_cookie||
        receipt->client_cookie==receipt->listener_cookie||!receipt->client_port||
        !receipt->service_port||receipt->client_port==receipt->service_port||
        !client_uid||!service_uid||client_uid==service_uid||!client_cg||!service_cg||
-       client_cg==service_cg||ms_socket_now()<0||ms_socket_now()>=deadline)return -1;
+       client_cg==service_cg||(allow_mapped_v4!=0&&allow_mapped_v4!=1)||
+       ms_socket_now()<0||ms_socket_now()>=deadline)return -1;
     struct ms_control_pair p={.receipt=*receipt,.uid={client_uid,service_uid},
-                             .cg={client_cg,service_cg}};
+                             .cg={client_cg,service_cg},.allow_mapped_v4=allow_mapped_v4};
     uint64_t listener=receipt->listener_cookie;
     if(ms_owned_ipv4_socket("127.0.0.1",IPPROTO_TCP,receipt->service_port,service_uid,
-         service_cg,0,deadline,&listener)||
+         service_cg,0,allow_mapped_v4,deadline,&listener)||
        mn_host_diag_visit(AF_INET,IPPROTO_TCP,deadline,ms_control_pair_row,&p)||
        mn_host_diag_visit(AF_INET6,IPPROTO_TCP,deadline,ms_control_pair_row,&p)||
        p.seen!=3||!p.receipt.accepted_cookie||
        ms_owned_ipv4_socket("127.0.0.1",IPPROTO_TCP,receipt->service_port,service_uid,
-         service_cg,0,deadline,&listener)||
+         service_cg,0,allow_mapped_v4,deadline,&listener)||
        ms_socket_now()<0||ms_socket_now()>=deadline)return -1;
     *receipt=p.receipt;
     return 0;
@@ -2131,6 +2179,14 @@ static int ms_control_pair_selftest(void) {
     memset(d.id.idiag_dst,0,sizeof d.id.idiag_dst);
     d.id.idiag_src[2]=d.id.idiag_dst[2]=htonl(0x0000ffff);
     d.id.idiag_src[3]=d.id.idiag_dst[3]=htonl(INADDR_LOOPBACK);
+    if(ms_control_pair_row(&d,a.data,valid_bytes,&p)!=-1)return 0;
+    /* With allow_mapped_v4=1, side 1 (proxy accepted) accepts ::ffff:127.0.0.1
+     * when cookie matches, while side 0 (probe) remains strictly AF_INET. */
+    p.allow_mapped_v4=1;d.id.idiag_cookie[0]=12;
+    if(ms_control_pair_row(&d,a.data,valid_bytes,&p)!=0||p.seen!=3)return 0;
+    p.seen=0;d.id.idiag_sport=htons(40000);d.id.idiag_dport=htons(1080);
+    d.id.idiag_cookie[0]=11;d.idiag_uid=100;
+    memcpy(a.data+NLA_HDRLEN,&p.cg[0],sizeof(uint64_t));
     return ms_control_pair_row(&d,a.data,valid_bytes,&p)==-1;
 }
 static int ms_owned_loopback_socket(const char *text,unsigned proto,unsigned port,uint32_t uid,
@@ -2138,10 +2194,10 @@ static int ms_owned_loopback_socket(const char *text,unsigned proto,unsigned por
     struct in_addr address4;
     if(!text)return -1;
     if(inet_pton(AF_INET,text,&address4)==1)
-        return ms_owned_ipv4_socket(text,proto,port,uid,cg,unconnected,deadline,identity);
+        return ms_owned_ipv4_socket(text,proto,port,uid,cg,unconnected,0,deadline,identity);
     struct in6_addr address6;
     if(inet_pton(AF_INET6,text,&address6)!=1||!IN6_IS_ADDR_LOOPBACK(&address6))return -1;
-    return ms_owned_native_socket(text,proto,port,uid,cg,0,unconnected,0,deadline,identity);
+    return ms_owned_native_socket(text,proto,port,uid,cg,0,unconnected,0,0,deadline,identity);
 }
 static int ms_listener_scope(int ns,uint64_t nsdev,uint64_t nsino,int cg,uint64_t cgdev,uint64_t cgid) {
     struct stat current;
@@ -2175,12 +2231,12 @@ static int ms_pinned_listener_vacant(int ns,uint64_t nsdev,uint64_t nsino,int cg
        !ms_listener_scope(ns,nsdev,nsino,cg,cgdev,cgid))return -1;
     if(inet_pton(AF_INET,address,&q.address4)==1) {
         if(!ms_native4_valid(q.address4)||
-           ms_socket_family(AF_INET,proto,0,port,0,0,0,deadline,NULL,NULL,0,0,0,ms_vacant_row,&q,NULL,0,0,0)||
-           ms_socket_family(AF_INET6,proto,0,port,0,0,0,deadline,NULL,NULL,0,0,0,ms_vacant_row,&q,NULL,0,0,0))return -1;
+           ms_socket_family(AF_INET,proto,0,port,0,0,0,deadline,NULL,NULL,0,0,0,ms_vacant_row,&q,NULL,0,0,0,0)||
+           ms_socket_family(AF_INET6,proto,0,port,0,0,0,deadline,NULL,NULL,0,0,0,ms_vacant_row,&q,NULL,0,0,0,0))return -1;
     } else {
         q.v6=1;
         if(inet_pton(AF_INET6,address,&q.address6)!=1||!ms_native6_valid(&q.address6)||
-           ms_socket_family(AF_INET6,proto,0,port,0,0,0,deadline,NULL,NULL,0,0,0,ms_vacant_row,&q,NULL,0,0,0))return -1;
+           ms_socket_family(AF_INET6,proto,0,port,0,0,0,deadline,NULL,NULL,0,0,0,ms_vacant_row,&q,NULL,0,0,0,0))return -1;
     }
     return ms_socket_now()>=0&&ms_socket_now()<deadline&&
         ms_listener_scope(ns,nsdev,nsino,cg,cgdev,cgid)?1:-1;
@@ -2193,7 +2249,7 @@ static int ms_pinned_listener(int ns,uint64_t nsdev,uint64_t nsino,int cg,uint64
     /* A privileged ordinary-listener receipt must prove a zero mark.
      * Missing privileged attributes cannot establish an ownership grant.
      * The unprivileged loopback readiness probes remain readback-only. */
-    int rc=ms_owned_native_socket(address,proto,port,uid,cgid,bound_ifindex,1,1,deadline,&cookie);
+    int rc=ms_owned_native_socket(address,proto,port,uid,cgid,bound_ifindex,1,1,0,deadline,&cookie);
     if(rc<0||!ms_listener_scope(ns,nsdev,nsino,cg,cgdev,cgid))return -1;
     if(rc==0)*identity=cookie;
     return rc;
@@ -2318,7 +2374,7 @@ static int ms_pinned_resolved_stub6(int ns,uint64_t nsdev,uint64_t nsino,int cg,
        !ms_loopback6_present(deadline))return -1;
     uint64_t cookie=*identity;unsigned matched=0;
     if(ms_socket_family(AF_INET6,proto,0,53,uid,cgid,1,deadline,&cookie,&matched,
-                        0,0,1,NULL,NULL,&loop,0,1,1)||
+                        0,0,1,NULL,NULL,&loop,0,1,1,0)||
        !ms_listener_scope(ns,nsdev,nsino,cg,cgdev,cgid)||
        !ms_loopback6_present(deadline))return -1;
     if(!matched)return *identity?-1:1;
@@ -2345,8 +2401,8 @@ static int ms_owned_transparent_sockets(unsigned proto,unsigned port,uint32_t ui
        !uid||!cg||!cookies||!capacity||capacity>65535||!families||families>3)return -1;
     unsigned family=families&2?AF_INET6:AF_INET,matched=0;
     int v6only=families==2;
-    if(ms_socket_family(AF_INET,proto,0,port,uid,cg,1,deadline,cookies,&matched,family,v6only,capacity,NULL,NULL,NULL,0,0,0)||
-       ms_socket_family(AF_INET6,proto,0,port,uid,cg,1,deadline,cookies,&matched,family,v6only,capacity,NULL,NULL,NULL,0,0,0))return -1;
+    if(ms_socket_family(AF_INET,proto,0,port,uid,cg,1,deadline,cookies,&matched,family,v6only,capacity,NULL,NULL,NULL,0,0,0,0)||
+       ms_socket_family(AF_INET6,proto,0,port,uid,cg,1,deadline,cookies,&matched,family,v6only,capacity,NULL,NULL,NULL,0,0,0,0))return -1;
     qsort(cookies,matched,sizeof *cookies,ms_compare_cookie);
     for(unsigned i=1;i<matched;++i)if(cookies[i-1]==cookies[i])return -1;
     return (int)matched;
@@ -2373,7 +2429,11 @@ static int ms_parser_test(void) {
        ms_native4_classify(AF_INET,wildcard,local4[0])!=-1||
        ms_native4_classify(AF_INET6,wildcard,local4[0])!=-1||
        ms_native4_classify(AF_INET6,mapped4,local4[0])!=-1||
-       ms_native4_classify(AF_INET6,other,local4[0])!=0)return 0;
+       ms_native4_classify(AF_INET6,other,local4[0])!=0||
+       ms_mapped_v4_loopback_classify(AF_INET6,mapped,htonl(INADDR_LOOPBACK))!=1||
+       ms_mapped_v4_loopback_classify(AF_INET6,wildcard,htonl(INADDR_LOOPBACK))!=-1||
+       ms_mapped_v4_loopback_classify(AF_INET6,exact,htonl(INADDR_LOOPBACK))!=0||
+       ms_mapped_v4_loopback_classify(AF_INET6,mapped4,local4[0])!=-1)return 0;
     if(!ms_loopback6_row_test())return 0;
     struct inet_diag_sockopt option={0};
     if(!ms_native_listener_options(&option)||ms_resolved_stub6_options(&option))return 0;
@@ -2549,7 +2609,7 @@ proc serviceCpuCapacity*(parent:ServicePin):seq[int] =
 
 proc pinPrivateExecRaw(path:cstring):cint {.importc:"ms_pin_private_exec",nodecl.}
 proc spawnRaw(cg:cint; cgdev,cgid:uint64; ns:cint; nsdev,nsino:uint64;
-              exe,config,sink:cint; uid,gid,caps,nofile:uint32; memory,high:uint64; tasks,weight:uint32;
+              exe,config,authConfig,sink:cint; uid,gid,caps,nofile:uint32; memory,high:uint64; tasks,weight:uint32;
               quota:uint64; period:uint32; burst:uint64; cpus:cstring; affinity:ptr uint32; hostDns:cint; argv:cstringArray;
               pidfd,events,status,owner:ptr cint; pid:ptr uint32):cint {.importc:"ms_spawn",nodecl.}
 proc torrentStorageLockRaw(fd:cint; uid:uint32):cint {.importc:"ms_torrent_storage_lock",nodecl.}
@@ -2613,40 +2673,46 @@ proc privateInternetSocketsEmpty*(network:ServicePin; deadline:int64):bool =
   emptyPrivateInternetRaw(network.fd,network.device,network.inode,deadline)==0
 
 proc privateStartupSocketsRaw(ns:cint; device,inode:uint64; port:cuint; uid:uint32;
-                              cgroup,listener:uint64; deadline:int64):cint
+                              cgroup,listener:uint64; allowMappedV4:cint; deadline:int64):cint
   {.importc:"ms_private_startup_sockets",nodecl.}
 proc startupInventoryTestRaw():cint {.importc:"ms_startup_inventory_selftest",nodecl.}
 
 proc inspectPrivateStartupSockets*(network:ServicePin; port:cuint; uid:uint32;
-                                  cgroup,listener:uint64; deadline:int64):cint =
+                                  cgroup,listener:uint64; deadline:int64;
+                                  allowMappedV4 = false):cint =
   ## 0 = only the authenticated listener remains; 1 = complete inventory
   ## still contains another live socket; -1 = uncertain or changed owner.
-  privateStartupSocketsRaw(network.fd,network.device,network.inode,port,uid,cgroup,listener,deadline)
+  privateStartupSocketsRaw(network.fd,network.device,network.inode,port,uid,cgroup,listener,
+    cint(allowMappedV4),deadline)
 
 proc ownedIpv4Raw(address:cstring; protocol,port:cuint; uid:uint32;
-                  cgroup:uint64; unconnected:cint; deadline:int64;
+                  cgroup:uint64; unconnected,allowMappedV4:cint; deadline:int64;
                   identity:ptr uint64):cint {.importc:"ms_owned_ipv4_socket",nodecl.}
 
 proc inspectIpv4ServiceSocket*(address:string; protocol,port:cuint; uid:uint32;
                                cgroup:uint64; unconnected:bool; deadline:int64;
-                               identity:var uint64):cint =
+                               identity:var uint64; allowMappedV4 = false):cint =
   ## 0 = exact verified socket; 1 = complete inventory proves absence;
   ## -1 = conflicting, changed, or unavailable inventory. The caller
   ## supplies authenticated namespace and cgroup ownership, not a path.
-  ownedIpv4Raw(address.cstring,protocol,port,uid,cgroup,cint(unconnected),deadline,addr identity)
+  ownedIpv4Raw(address.cstring,protocol,port,uid,cgroup,cint(unconnected),
+    cint(allowMappedV4),deadline,addr identity)
 
 proc controlPairRaw(clientUid:uint32; clientCgroup:uint64; serviceUid:uint32;
-                    serviceCgroup:uint64; deadline:int64; receipt:ptr PrivateControlReceipt):cint
+                    serviceCgroup:uint64; allowMappedV4:cint; deadline:int64;
+                    receipt:ptr PrivateControlReceipt):cint
   {.importc:"ms_inspect_private_control_pair",nodecl.}
 proc controlPairTestRaw():cint {.importc:"ms_control_pair_selftest",nodecl.}
 
 proc inspectPrivateControlPair*(clientUid:uint32; clientCgroup:uint64; serviceUid:uint32;
                                 serviceCgroup:uint64; deadline:int64;
-                                receipt:var PrivateControlReceipt):bool =
+                                receipt:var PrivateControlReceipt;
+                                allowMappedV4 = false):bool =
   ## The caller owns the current private namespace and both service leaves.
   ## Seed the client/listener cookies and exact ports; once captured, the
   ## accepted cookie may only be read back, never replaced.
-  controlPairRaw(clientUid,clientCgroup,serviceUid,serviceCgroup,deadline,addr receipt)==0
+  controlPairRaw(clientUid,clientCgroup,serviceUid,serviceCgroup,
+    cint(allowMappedV4),deadline,addr receipt)==0
 
 proc ownedLoopbackRaw(address:cstring; protocol,port:cuint; uid:uint32;
                       cgroup:uint64; unconnected:cint; deadline:int64;
@@ -2793,6 +2859,7 @@ proc workloadCgroupTag*(transaction:string; reservation:uint64):string =
 proc serviceProfile(role:ServiceRole):string =
   case role
   of srProxy:"app-veth-private-proxy"
+  of srHevProxy:"app-veth-hev-server"
   of srTproxy:"app-veth-hev-tproxy"
   of srTunnel:"app-veth-hev-tunnel"
   of srResolver:"app-veth-dns-tls"
@@ -2801,6 +2868,7 @@ proc serviceProfile(role:ServiceRole):string =
 proc serviceArguments(role:ServiceRole):seq[string] =
   case role
   of srProxy: @["3proxy","/proc/self/fd/3"]
+  of srHevProxy: @["hev-socks5-server","/proc/self/fd/3"]
   of srTproxy: @["hev-socks5-tproxy","/proc/self/fd/3"]
   of srTunnel: @["hev-socks5-tunnel","/proc/self/fd/3"]
   of srResolver: @["stubby","-C","/proc/self/fd/3"]
@@ -2812,6 +2880,7 @@ proc privateServiceExecutable*(role:ServiceRole):string =
   # binary. A missing optional Tunnel must not affect other roles.
   case role
   of srProxy:"__INSTALLER_PATH_DIR_USR__/bin/3proxy"
+  of srHevProxy:"__INSTALLER_PATH_DIR_USR__/bin/hev-socks5-server"
   of srTproxy:"__INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tproxy"
   of srTunnel:"__INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tunnel"
   else:""
@@ -2819,9 +2888,9 @@ proc privateServiceExecutable*(role:ServiceRole):string =
 proc serviceOwnerSelfTest*():bool =
   for role in ServiceRole:
     let path=privateServiceExecutable(role)
-    if role in {srProxy,srTproxy,srTunnel}:
+    if role in {srProxy,srHevProxy,srTproxy,srTunnel}:
       if path!="__INSTALLER_PATH_DIR_USR__/bin/" & serviceArguments(role)[0]:return false
-      for other in {srProxy,srTproxy,srTunnel}:
+      for other in {srProxy,srHevProxy,srTproxy,srTunnel}:
         if role!=other and path==privateServiceExecutable(other):return false
     elif path.len!=0:return false
   for role in ServiceRole:
@@ -3085,13 +3154,16 @@ proc observeWorkloadRetirement*(child:WorkloadLaunch):ServiceRetireState =
 proc startServiceInternal(role:ServiceRole; cgroup,network:ServicePin; executable,config,sink:cint;
                    uid,gid,payloadUid:uint32; allocation:ServiceAllocation;
                    arguments:openArray[string]; budget:ResourceBudget;
-                   privateCapsQualified=false; hostNamespace=false):ServiceProcess =
+                   privateCapsQualified=false; hostNamespace=false;
+                   authConfig = -1.cint):ServiceProcess =
   ## The argument vector is constructed only by the typed service adapter
-  ## from reviewed vendor CLI syntax. Config fd 3 is the only inherited
-  ## private data descriptor. Do not pass credentials in arguments.
+  ## from reviewed vendor CLI syntax. Config fd 3 (and sealed auth fd 4
+  ## strictly for srHevProxy) are the only inherited private descriptors.
   let hostDns=role in {srResolver,srCache} or (hostNamespace and role==srProxy)
   check(uid!=0 and gid!=0 and (if hostDns:payloadUid==0 else:uid!=payloadUid and payloadUid!=0),
     "service.owner","invalid service/workload identity boundary")
+  check((authConfig == -1 or authConfig >= 3) and ((role == srHevProxy) == (authConfig >= 3)),
+    "service.owner","sealed auth descriptor restricted to HEV proxy server")
   let required=serviceCharge(allocation)
   let empty:ResourceBudget=default(ResourceBudget)
   checkReservation(empty,required,budget,"service.owner")
@@ -3109,7 +3181,7 @@ proc startServiceInternal(role:ServiceRole; cgroup,network:ServicePin; executabl
   check(@arguments==serviceArguments(role) and
     (role in {srTproxy,srTunnel} or not privateCapsQualified),
     "service.owner","unqualified typed service invocation")
-  check(allocation.hardTasks==0 or role in {srProxy,srTunnel},
+  check(allocation.hardTasks==0 or role in {srProxy,srHevProxy,srTunnel},
     "service.limits","explicit task ceiling restricted to non-worker private services")
   check((role==srTproxy and verifyTproxyTaskModel(allocation)) or
     (role==srTunnel and allocation.cpus.len==1 and allocation.workers==0) or
@@ -3143,7 +3215,7 @@ proc startServiceInternal(role:ServiceRole; cgroup,network:ServicePin; executabl
   for cpu in allocation.cpus:mask[cpu div 32]=mask[cpu div 32] or (1'u32 shl (cpu mod 32))
   let affinity=if cpus.len==0:nil else:addr mask[0]
   check(spawnRaw(cgroup.fd,cgroup.device,cgroup.inode,network.fd,network.device,network.inode,
-    executable,config,sink,uid,gid,caps,uint32(allocation.nofile),
+    executable,config,authConfig,sink,uid,gid,caps,uint32(allocation.nofile),
     uint64(allocation.memoryBytes),uint64(allocation.memoryHighBytes),uint32(tasks),uint32(allocation.cpu.weight),
     uint64(allocation.cpu.quotaUs),uint32(allocation.cpu.periodUs),uint64(allocation.cpu.burstUs),(if cpus.len==0:nil else:cpus.cstring),affinity,cint(hostDns),argv,addr result.pidfd,
     addr result.events,addr result.execStatus,addr result.cgroup,addr result.pid)==0,
@@ -3151,7 +3223,8 @@ proc startServiceInternal(role:ServiceRole; cgroup,network:ServicePin; executabl
 
 proc startService*(role:ServiceRole; cgroup,network:ServicePin; config,sink:cint;
                    uid,gid,payloadUid:uint32; allocation:ServiceAllocation;
-                   budget:ResourceBudget; privateCapsQualified=false):ServiceProcess =
+                   budget:ResourceBudget; privateCapsQualified=false;
+                   authConfig = -1.cint):ServiceProcess =
   let path=privateServiceExecutable(role)
   check(path.len>0,"service.owner","private service role required")
   # Acquire just the selected installed binary at actual launch. The
@@ -3161,7 +3234,7 @@ proc startService*(role:ServiceRole; cgroup,network:ServicePin; config,sink:cint
   check(executable>=3,"service.owner","selected private executable unavailable or unqualified")
   defer:discard posix.close(executable)
   startServiceInternal(role,cgroup,network,executable,config,sink,uid,gid,payloadUid,
-    allocation,serviceArguments(role),budget,privateCapsQualified)
+    allocation,serviceArguments(role),budget,privateCapsQualified,authConfig=authConfig)
 
 proc startHostAdminProxy*(cgroup,network:ServicePin; config,sink:cint;
                           uid,gid:uint32; allocation:ServiceAllocation;

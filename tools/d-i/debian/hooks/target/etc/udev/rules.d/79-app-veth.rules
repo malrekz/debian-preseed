@@ -1,4 +1,0 @@
-# RTM_NEWLINK sets the broker alias before the link can be brought up.
-# Follow the alias across configured pool name changes. This only tells
-# network managers to stand aside. The broker still verifies kernel IDs.
-SUBSYSTEM=="net", ACTION=="add|change|move", ATTR{ifalias}=="app-veth:[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]", ENV{NM_UNMANAGED}:="1", ENV{ID_NET_MANAGED_BY}:="org.labwc.ManagedNetwork"

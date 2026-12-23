@@ -1,5 +1,13 @@
 # Host profiles and installed policy
 
+Forky desktop profiles inherit the shared managed-network proxy selector.
+`RUNTIME_PROXY_SERVER` accepts exactly `hev` or `3proxy`. Both
+`hev-socks5-server` and `3proxy` are installed, while the native broker starts
+only the selected driver. The pinned HEV server release is controlled by
+`HEV_SERVER_SOURCE_BUILD`, `HEV_SERVER_VERSION`, `HEV_SERVER_URL`,
+`HEV_SERVER_SHA256`, `HEV_SERVER_SOURCE_URL`, and `HEV_SERVER_SOURCE_SHA256`.
+These settings do not activate managed-network services on Trixie server roles.
+
 > Source reference only. Follow root AGENTS.md; read only the affected section. Optional scoped non-executing syntax/lint/format checks are allowed. Operating procedures, tests, full validation, builds, generation and runtime acceptance are user/operator-only.
 
 Concrete profiles live in `profiles/desktop/` and `profiles/server/`, with one

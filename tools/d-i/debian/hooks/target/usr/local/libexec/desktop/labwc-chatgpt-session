@@ -1,8 +1,0 @@
-#!/bin/sh
-# Host user-manager reentry only. Keep the caller's private logging pipes open.
-set -eu
-[ "$#" -ge 1 ] || exit 64
-mode=$1
-shift
-case "$mode" in auto|launch|intel|nvidia) ;; *) exit 64 ;; esac
-exec __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app --session-reentry --application=chatgpt "--mode=$mode" -- "$@"

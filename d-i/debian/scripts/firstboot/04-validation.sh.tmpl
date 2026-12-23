@@ -1468,6 +1468,10 @@ validate_desktop_role() {
         [ "$(find -P "$path" -maxdepth 0 -printf "%U:%G:%m:%n")" = "0:0:644:1" ]
       done
       [ -x __INSTALLER_PATH_DIR_USR_BIN__/3proxy ]
+      [ -x __INSTALLER_PATH_DIR_USR_BIN__/hev-socks5-server ]
+      proxy=__INSTALLER_PATH_DIR_ETC_LABWC__/managed-network/proxies.lua
+      [ -f "$proxy" ] && [ ! -L "$proxy" ]
+      [ "$(find -P "$proxy" -maxdepth 0 -printf "%U:%G:%m:%n")" = "0:0:644:1" ]
       [ -x __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/nfsmnt ]
       [ -x __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/filenmnt ]
     ' sh
@@ -2243,6 +2247,9 @@ validate_desktop_role() {
     nfsmnt \
     filenmnt \
     3proxy \
+    hev-socks5-server \
+    hev-socks5-tproxy \
+    hev-socks5-tunnel \
     conntrack \
     labwc-desktop-appearance \
     labwc-ai-copilots \

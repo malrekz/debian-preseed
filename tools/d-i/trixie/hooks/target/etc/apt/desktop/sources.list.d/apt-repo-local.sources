@@ -1,6 +1,0 @@
-Types: deb
-URIs: file:__INSTALLER_PATH_DIR_VAR_LIB_SOFTWARE__/repo
-Suites: ./
-Architectures: amd64
-Signed-By: __INSTALLER_PATH_DIR_ETC__/apt/keyrings/apt-repo-local.gpg
-By-Hash: force

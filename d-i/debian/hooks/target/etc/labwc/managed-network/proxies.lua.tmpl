@@ -1,0 +1,59 @@
+-- One global SOCKS5 server driver and selected service. All HEV clients resolve this service automatically.
+-- Per-active-identity/generation private proxy instance in the private egress namespace.
+-- authentication = "username_password" selects broker-generated ephemeral credentials.
+-- No usernames/passwords are stored in Lua, environment, installer placeholders, or persistent files.
+-- local_http is disabled for the HEV server because it implements SOCKS5 only.
+return {
+    schema = 2,
+    driver = "__INSTALLER_MANAGED_NETWORK_PROXY_DRIVER__",
+    service = "local_socks5",
+    defaults = {
+        timeouts = {
+            byte_short_seconds = 1,
+            byte_long_seconds = 5,
+            string_short_seconds = 30,
+            string_long_seconds = 60,
+            connection_short_seconds = 180,
+            connection_long_seconds = 900,
+            dns_seconds = 15,
+            chain_seconds = 60,
+            connect_seconds = 15,
+            connectback_seconds = 5,
+        },
+        hev = {
+            workers = 1,
+            task_stack_size_bytes = 38192,
+            udp_receive_buffer_bytes = 1048576,
+            udp_copy_buffers = 10,
+            udp_mode = "udp",
+            connect_ms = 10000,
+            tcp_idle_ms = 300000,
+            udp_new_session_timeout_ms = 10000,
+            udp_idle_ms = 60000,
+            log_level = "warn",
+        },
+        logging = {
+            connection_summaries = false,
+        },
+    },
+    services = {
+        local_socks5 = {
+            enabled = true,
+            protocol = "socks5",
+            listen = {
+                address = "127.0.0.1",
+                port = 3129,
+            },
+            authentication = "username_password",
+        },
+        local_http = {
+            enabled = false,
+            protocol = "http",
+            listen = {
+                address = "127.0.0.1",
+                port = 3128,
+            },
+            authentication = "username_password",
+        },
+    },
+}

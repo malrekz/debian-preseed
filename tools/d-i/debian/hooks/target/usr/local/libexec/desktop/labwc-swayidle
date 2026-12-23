@@ -1,3 +1,0 @@
-#!/bin/sh
-set -eu
-exec __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-idle-toggle --run

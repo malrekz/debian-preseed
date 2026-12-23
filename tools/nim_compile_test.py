@@ -1481,7 +1481,7 @@ def lua_members(source: dict[str, bytes]) -> list[str]:
                 TOMAT_LUA + 'tomat.lua', TOMAT_LUA + 'overlay.lua',
                 webapps_lua + 'defaults.lua', webapps_lua + 'policy.lua',
                 managed_net_lua + 'defaults.lua', managed_net_lua + 'profiles.lua',
-                managed_net_lua + 'backends.lua', managed_net_lua + 'proxies.lua',
+                managed_net_lua + 'backends.lua', managed_net_lua + 'proxies.lua.tmpl',
                 managed_net_lua + 'limits.lua', managed_net_lua + 'firewall.lua.tmpl',
                 managed_net_lua + 'dns.lua.tmpl', managed_net_lua + 'veth.lua.tmpl'}
     if not required.issubset(source):

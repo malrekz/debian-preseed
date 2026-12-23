@@ -244,7 +244,7 @@ def publish(path: Path, data: bytes) -> None:
 # templates, never from an existing installed network stack. The installer
 # has no reason to translate old profiles or snapshot old service files.
 NETWORK_SOURCES = (
-    'defaults.lua', 'profiles.lua', 'backends.lua', 'proxies.lua',
+    'defaults.lua', 'profiles.lua', 'backends.lua', 'proxies.lua.tmpl',
     'firewall.lua.tmpl', 'dns.lua.tmpl', 'veth.lua.tmpl', 'limits.lua',
 )
 NETWORK_VERIFIER = Path('__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-network-validate')
@@ -265,9 +265,13 @@ def render_initial_network(sources: dict[str, str], raw_map: bytes) -> dict[str,
         'SYSTEM_DNS_UPSTREAM_TLS_CA_FILE', 'SYSTEM_NAMESERVERS_UPSTREAMS_JSON',
         'SYSTEM_DNS_CACHE_SIZE', 'SYSTEM_DNS_CACHE_MIN_TTL',
         'LABWC_QBITTORRENT_ETHERNET_PORT', 'LABWC_QBITTORRENT_WIFI_PORT',
+        'MANAGED_NETWORK_PROXY_DRIVER',
     }
     if set(values) != required:
         raise ValueError('fresh managed-network initializer requires exactly the validated scalar inputs')
+
+    if values['MANAGED_NETWORK_PROXY_DRIVER'] not in ('hev-socks5-server', '3proxy'):
+        raise ValueError('invalid managed-network proxy driver')
 
     def number(key: str, low: int, high: int) -> str:
         value = values[key]
@@ -310,6 +314,7 @@ def render_initial_network(sources: dict[str, str], raw_map: bytes) -> dict[str,
         'APP_VETH_TLS_HOST_ADDRESS': address('APP_VETH_TLS_HOST_ADDRESS', listener=True),
         'APP_VETH_DNS_HOST_ADDRESS': address('APP_VETH_DNS_HOST_ADDRESS', listener=True),
         'SYSTEM_DNS_UPSTREAM_TLS_CA_FILE': values['SYSTEM_DNS_UPSTREAM_TLS_CA_FILE'],
+        'MANAGED_NETWORK_PROXY_DRIVER': values['MANAGED_NETWORK_PROXY_DRIVER'],
     }
     integers = {
         'APP_VETH_MAX_LEASES': leases,

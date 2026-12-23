@@ -104,14 +104,14 @@ class StubbyPolicyTests(unittest.TestCase):
 . "$1/hosts/installer/identity.env"
 . "$1/scripts/common/modules/app-veth-identity.sh"
 . "$1/scripts/late/security.sh"
-managed_network_initial_placeholder_map
+RUNTIME_PROXY_SERVER=hev managed_network_initial_placeholder_map
 '''
         result = subprocess.run(['/bin/sh', '-eu', '-c', code, 'fresh-network-fixture', str(SEED)],
                                 env={'PATH': '/usr/bin:/bin'}, capture_output=True,
                                 text=True, encoding='utf-8', timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         values, _ = HELPER['parse_policy'](result.stdout.encode('ascii'))
-        self.assertEqual(len(values), 18)
+        self.assertEqual(len(values), 19)
         self.assertNotIn('APP_VETH_APPS_JSON', values)
         self.assertNotIn('SYSTEM_NAMESERVERS_IPV4_ALLOWLIST', values)
         sources = {leaf: initial_source(leaf).read_text(encoding='utf-8')
@@ -121,10 +121,17 @@ managed_network_initial_placeholder_map
         values['SYSTEM_DNS_UPSTREAM_TLS_CA_FILE'] = '/fixture/ca.pem'
         render = HELPER['render_initial_network']
         with mock.patch.dict(render.__globals__, {'PUBLIC_CA': '/fixture/ca.pem', 'CUSTOM_CA': '/fixture/ca.pem'}):
+            for driver in ('hev-socks5-server', '3proxy'):
+                values['MANAGED_NETWORK_PROXY_DRIVER'] = driver
+                raw = ''.join(key + '=' + value + '\n' for key, value in values.items()).encode('ascii')
+                rendered = render(sources, raw)
+                self.assertEqual(len(rendered), 8)
+                self.assertTrue(all(b'__INSTALLER_' not in data for data in rendered.values()))
+                self.assertIn(f'driver = "{driver}"'.encode('ascii'), rendered['proxies.lua'])
+            values['MANAGED_NETWORK_PROXY_DRIVER'] = 'invalid-driver'
             raw = ''.join(key + '=' + value + '\n' for key, value in values.items()).encode('ascii')
-            rendered = render(sources, raw)
-        self.assertEqual(len(rendered), 8)
-        self.assertTrue(all(b'__INSTALLER_' not in data for data in rendered.values()))
+            with self.assertRaises(ValueError):
+                render(sources, raw)
 
     @unittest.skipUnless(os.geteuid() == 0, 'fresh target initializer requires isolated root')
     def test_fresh_network_custom_ca_publication_is_no_replace_and_gate_first(self):

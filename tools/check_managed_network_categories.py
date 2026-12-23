@@ -10,7 +10,7 @@ NATIVE = SEED / "scripts/native"
 NETWORK = NATIVE / "networking"
 TARGET = SEED / "hooks/target"
 POLICY = TARGET / "etc/labwc/managed-network"
-SOURCES = ("defaults.lua", "profiles.lua", "backends.lua", "proxies.lua",
+SOURCES = ("defaults.lua", "profiles.lua", "backends.lua", "proxies.lua.tmpl",
            "firewall.lua.tmpl", "dns.lua.tmpl", "veth.lua.tmpl", "limits.lua")
 FILES = tuple(name.removesuffix(".tmpl") for name in SOURCES)
 LEGACY = ("proxy.lua", "tun2socks.lua", "managed-network-config/", "loadPinnedPolicyGeneration")
@@ -75,14 +75,28 @@ def check_overlays():
         names.extend(re.findall(r'"([a-z0-9-]+)"', body))
     overlays = POLICY.parent / "managed-apps/applications.d"
     leaves = {("tuta" if name == "tutanota" else name) + ".lua" for name in names}
-    require(len(names) == len(leaves) and leaves == {p.name for p in overlays.glob("*.lua")},
+    require(len(names) == len(leaves), "canonical workload inventory mismatch")
+    actual = {p.name for p in overlays.glob("*.lua")}
+    webapp_leaves = {"webapp.lua"} if 'webappNetworkFamily* = "webapp"' in catalog else set()
+    generic_leaves = {name for name in actual if name.endswith(".desktop.lua")}
+    require(actual == leaves | webapp_leaves | generic_leaves,
             "canonical workload inventory mismatch")
-    for leaf in sorted(leaves):
+    for leaf in sorted(leaves | webapp_leaves):
         text = source(overlays / leaf)
-        require(len(re.findall(r'(?m)^\s*network\s*=\s*\{\s*profile\s*=\s*"[\w-]+"\s*,?\s*\}', text)) == 1
+        blocks = re.findall(r'(?m)^  network\s*=\s*\{(?:\n    [^\n]*)*\n  \},$', text)
+        require(len(blocks) == 1
+                and re.search(r'(?m)^    profile\s*=\s*"[\w-]+",', blocks[0]) is not None
+                and not re.search(r'\bfirewall\s*=', text), leaf)
+    for leaf in sorted(generic_leaves):
+        text = source(overlays / leaf)
+        blocks = re.findall(r'(?m)^  network\s*=\s*\{(?:\n    [^\n]*)*\n  \},$', text)
+        require(len(blocks) == 1
+                and re.search(r'(?m)^    enabled\s*=\s*true,', blocks[0]) is not None
+                and not re.search(r'\bprofile\s*=', blocks[0])
                 and not re.search(r'\bfirewall\s*=', text), leaf)
     transport = source(NETWORK / "managed_network_transport.nim")
-    contains(transport, 'not overlay.hasKey("firewall")', 'shape(overlay["network"]',
+    contains(transport, 'not overlay.hasKey("firewall")',
+             'let net = overlay["network"]', 'shape(net, where & ".network",',
              'check(profile.enabled,', 'check(backend.available,', "proc checkReservation*")
     firewall = source(NETWORK / "managed_network_firewall.nim")
     contains(firewall, "proc compileFirewall*", "proc flowtableDecision*", "for rule in policy.denies:")
@@ -127,6 +141,7 @@ def check_publication():
              "verifyPrivateProbeRelaySockets(")
     proxy = source(NETWORK / "managed_network_proxy_owner.nim")
     contains(proxy, "generateCredentials(", "stagePrivateProxyConfig(", "stagePrivateHevConfig(",
+             "stagePrivateHevServerConfig(", "stagePrivateHevServerAuth(", "srHevProxy",
              "verifyPrivateProbeRelaySockets*(", "retirePrivateProxy*(")
 
 

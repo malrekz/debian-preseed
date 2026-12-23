@@ -31,6 +31,7 @@
 #define MN_HOST_TCP_LISTENERS 8U
 #define MN_ROUTED_LISTENERS 16U
 #define MN_GENERAL_ICMP 32U
+#define MN_PRIVATE_MAPPED_V4_LOOPBACK 64U
 #define MN_SOCKET_FAULT 1U
 #define MN_SOCKET_LISTENER4_USED 2U
 #define MN_SOCKET_LISTENER6_USED 4U
@@ -386,7 +387,7 @@ static __inline __attribute__((always_inline)) int mn_live_relay_receipt_matches
 static __inline int mn_socket_listener_port_valid(const struct mn_socket_id *row)
 {
     if(row->protocol==MN_RELAY_PORT_PROTO)
-        return row->family==2&&row->listener_receipt!=0;
+        return (row->family==2||row->family==10)&&row->listener_receipt!=0;
     if(row->protocol==17)
         return (!row->listener_receipt||(row->family==2||row->family==10))&&
             (mn_udp_listener_receipt_valid(row->listener_receipt)||

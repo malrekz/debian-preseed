@@ -1,2 +1,0 @@
-/* Calendar Popup loads its own scoped provider.  Keep the global GTK4
- * stylesheet free of component-specific imports. */

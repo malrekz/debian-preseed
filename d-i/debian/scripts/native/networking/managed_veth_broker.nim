@@ -19002,6 +19002,12 @@ proc activationPreflight(): int =
   var blockers:seq[string]
   var selections=newJObject()
   var requiredRoles:set[ServiceRole]
+  let selectedProxyRole = if generation.proxy.driver == schemaProxy.pdHevServer:
+      srHevProxy
+    else:
+      srProxy
+  if schemaProxy.selectedAdminHttp(generation.proxy).present:
+    requiredRoles.incl(srProxy)
   # Check the enrolled workload inventory, not unused example strategies.
   # A non-desktop service requires its own authenticated enrollment path.
   for identity in @registeredApplications & @sandboxOnlyOnlineApplications:
@@ -19011,7 +19017,7 @@ proc activationPreflight(): int =
         else:resolvePinnedSandbox(generation,identity)
       reasons.add(nativeSelectionBlockers(generation,selected))
       if selected.transport.needsPrivateProxy:
-        requiredRoles.incl(srProxy)
+        requiredRoles.incl(selectedProxyRole)
         for group in selected.transport.groups:
           case group.backend.driver
           of dkTproxy:requiredRoles.incl(srTproxy)
@@ -19031,7 +19037,7 @@ proc activationPreflight(): int =
           let sel = schemaGeneration.resolvePinnedWebApp(generation, prof, true)
           webReasons.add(nativeSelectionBlockers(generation, sel))
           if sel.transport.needsPrivateProxy:
-            requiredRoles.incl(srProxy)
+            requiredRoles.incl(selectedProxyRole)
             for group in sel.transport.groups:
               case group.backend.driver
               of dkTproxy: requiredRoles.incl(srTproxy)

@@ -1573,6 +1573,7 @@ EOF
 security_mask_target_systemd_unit_if_available() {
   unit=$1
   scope=${2:-system}
+  optional=${3:-false}
 
   validate_systemd_unit_name "$unit"
   base_dir=$(target_systemd_scope_base_dir "$scope")
@@ -1584,7 +1585,11 @@ security_mask_target_systemd_unit_if_available() {
 
   unit_path=$(target_systemd_unit_path "$unit" "$scope" 2>__INSTALLER_PATH_DIR_DEV__/null || true)
   if [ -z "$unit_path" ]; then
-    installer_warn "target ${scope} unit is unavailable; skipping security mask: ${unit}"
+    if [ "$optional" = true ]; then
+      installer_info "target ${scope} unit is absent; no security mask needed: ${unit}"
+    else
+      installer_warn "target ${scope} unit is unavailable; skipping security mask: ${unit}"
+    fi
     return 0
   fi
 
@@ -1805,10 +1810,14 @@ app_veth_dns_placeholder_map() (
 managed_network_initial_placeholder_map() (
   initial_dns=$(app_veth_dns_placeholder_map) || exit "$?"
   initial_peer=$(qbittorrent_peer_port_placeholder_map) || exit "$?"
-  printf '%s\n%s\n' "$initial_dns" "$initial_peer" | LC_ALL=C awk '
+  proxy_driver=$(installer_runtime_proxy_server_driver) || {
+    installer_fatal 'invalid RUNTIME_PROXY_SERVER'
+    exit 1
+  }
+  printf 'MANAGED_NETWORK_PROXY_DRIVER=%s\n%s\n%s\n' "$proxy_driver" "$initial_dns" "$initial_peer" | LC_ALL=C awk '
     /^[A-Z0-9_]+=/ {
       key = substr($0, 1, index($0, "=") - 1)
-      if (key ~ /^(APP_VETH_(IPV4_CIDR|MAX_LEASES|HOST_INTERFACE_PREFIX|HOST_INTERFACE_SUFFIX|PEER_INTERFACE_SUFFIX|NAMESPACE_INTERFACE|DNS_ADDRESS|TLS_HOST_ADDRESS|TLS_HOST_PORT|DNS_HOST_ADDRESS|DNS_HOST_PORT)|SYSTEM_(DNS_UPSTREAM_TLS_CA_CUSTOM_ENABLE|DNS_UPSTREAM_TLS_CA_FILE|NAMESERVERS_UPSTREAMS_JSON|DNS_CACHE_SIZE|DNS_CACHE_MIN_TTL)|LABWC_QBITTORRENT_(ETHERNET|WIFI)_PORT)$/) {
+      if (key ~ /^(APP_VETH_(IPV4_CIDR|MAX_LEASES|HOST_INTERFACE_PREFIX|HOST_INTERFACE_SUFFIX|PEER_INTERFACE_SUFFIX|NAMESPACE_INTERFACE|DNS_ADDRESS|TLS_HOST_ADDRESS|TLS_HOST_PORT|DNS_HOST_ADDRESS|DNS_HOST_PORT)|SYSTEM_(DNS_UPSTREAM_TLS_CA_CUSTOM_ENABLE|DNS_UPSTREAM_TLS_CA_FILE|NAMESERVERS_UPSTREAMS_JSON|DNS_CACHE_SIZE|DNS_CACHE_MIN_TTL)|LABWC_QBITTORRENT_(ETHERNET|WIFI)_PORT|MANAGED_NETWORK_PROXY_DRIVER)$/) {
         if (key in seen) { invalid = 1; exit 1 }
         seen[key] = 1
         count++
@@ -1816,7 +1825,7 @@ managed_network_initial_placeholder_map() (
       }
     }
     END {
-      if (invalid || count != 18) exit 1
+      if (invalid || count != 19) exit 1
       for (i = 1; i <= count; i++) print lines[i]
     }
   '
@@ -1899,18 +1908,19 @@ stage_target_native_managed_network_identities() {
     __INSTALLER_PATH_DIR_USR_BIN__/systemd-sysusers __INSTALLER_PATH_DIR_USR_LIB_SYSUSERS_D__/managed-network.conf
 }
 
-# Native engine acquisition and compilation are installation-only. Prepare
-# these executables independently of configuration/runtime activation.
-# The same cache and source selector serve online and offline installation.
+# Native engine acquisition (and optional source compilation) are
+# installation-only. Prepare these executables independently of
+# configuration/runtime activation. The same cache and release selector
+# serve online and offline installation.
 stage_target_native_hev_engines() (
   set -eu
   umask 077
-  require_in_target "prepare native HEV engines"
+  require_in_target "prepare native HEV engines" || exit $?
   hev_arch=$(capture_in_target "detect native HEV target architecture" \
-    __INSTALLER_PATH_DIR_USR_BIN__/dpkg --print-architecture)
-  [ "$hev_arch" = amd64 ] || installer_fatal 'HEV source build requires amd64'
-  hev_stage=$(target_private_stage_dir managed-hev)
-  hev_host=$(target_asset_host_path "$hev_stage")
+    __INSTALLER_PATH_DIR_USR_BIN__/dpkg --print-architecture) || exit $?
+  [ "$hev_arch" = amd64 ] || installer_fatal 'HEV engines require amd64'
+  hev_stage=$(target_private_stage_dir managed-hev) || exit $?
+  hev_host=$(target_asset_host_path "$hev_stage") || exit $?
   hev_candidate=
   hev_helper_staged=false
   hev_cleanup() {
@@ -1932,67 +1942,108 @@ stage_target_native_hev_engines() (
   [ "$(installer_metadata_value "$hev_host" uid_gid_mode)" = '0:0:700' ] || exit 1
   hev_helper_staged=true
   stage_target_asset "$(installer_repo_file_value scripts/desktop/hev-source-build.py)" \
-    "$hev_stage/source-build.py" 0600
-  hev_unshare=$(target_real_unshare_command) || exit $?
-  hev_jobs=$(LC_ALL=C awk '/^processor[[:space:]]*:/ { count++ } END { if (count < 1) count = 2; else if (count > 8) count = 8; print count }' /proc/cpuinfo 2>__INSTALLER_PATH_DIR_DEV__/null || printf '2\n')
-  case "$hev_jobs" in
-    [1-8]) ;;
-    *) hev_jobs=2 ;;
-  esac
-  # Acquire and build both engines before publishing either executable.
-  # Build offline even for an online installation: no git/submodule
-  # download, latest URL, vendored install hook or runtime engine start.
-  for hev_role in tproxy tunnel; do
+    "$hev_stage/source-build.py" 0600 || exit $?
+  hev_unshare=
+  hev_jobs=
+  # Acquire (and build when SOURCE_BUILD=1) both engines before publishing
+  # either executable. Source builds run offline even for online installs:
+  # no git/submodule download, latest URL, vendored hook or runtime start.
+  for hev_role in tproxy tunnel server; do
     installer_hev_source_select "$hev_role" || installer_fatal 'invalid HEV release pin'
-    hev_archive="$hev_stage/$hev_name.tar.xz"
-    hev_cached=false
-    if installer_artifact_restore_wait "$hev_digest" "$hev_host/$hev_name.tar.xz" \
-        "$hev_archive_max" "$hev_url"; then
-      hev_cached=true
-    else
-      source_network_acquisition_allowed || installer_fatal "offline HEV source unavailable: $hev_name"
-      run_in_target "download pinned $hev_name source" \
+    if [ "$hev_source_build" = 1 ]; then
+      hev_archive="$hev_stage/$hev_name.tar.xz"
+      hev_cached=false
+      if installer_artifact_restore_wait "$hev_digest" "$hev_host/$hev_name.tar.xz" \
+          "$hev_archive_max" "$hev_url"; then
+        hev_cached=true
+      else
+        source_network_acquisition_allowed || installer_fatal "offline HEV source unavailable: $hev_name"
+        run_in_target "download pinned $hev_name source" \
+          __INSTALLER_PATH_DIR_USR_BIN__/env -i HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C \
+          PATH=__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_USR_SBIN__:__INSTALLER_PATH_DIR_BIN__:__INSTALLER_PATH_DIR_SBIN__ \
+          __INSTALLER_PATH_DIR_USR_BIN__/curl --disable --fail --silent --show-error --location \
+          --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
+          --max-redirs 4 --retry 2 --retry-all-errors --retry-max-time 180 \
+          --max-filesize "$hev_archive_max" --output "$hev_archive" --url "$hev_url" || exit $?
+      fi
+      [ -f "$hev_host/$hev_name.tar.xz" ] && [ ! -L "$hev_host/$hev_name.tar.xz" ] || exit 1
+      case "$(installer_metadata_value "$hev_host/$hev_name.tar.xz" uid_gid_mode_links)" in
+        0:0:600:1|0:0:644:1) ;;
+        *) installer_fatal 'unsafe HEV source archive metadata'; exit 1 ;;
+      esac
+      chmod 0600 "$hev_host/$hev_name.tar.xz" || exit $?
+      run_in_target "authenticate and extract $hev_name source" \
+        __INSTALLER_PATH_DIR_USR_BIN__/timeout --signal=TERM --kill-after=5s 90s \
+        __INSTALLER_PATH_DIR_USR_BIN__/python3 -IB "$hev_stage/source-build.py" extract \
+        "$hev_archive" "$hev_stage/$hev_name" "$hev_name" "$hev_version" "$hev_digest" \
+        "$hev_archive_max" "$hev_extracted_max" || exit $?
+      if [ "$hev_cached" = false ]; then
+        installer_artifact_publish_verified "$hev_digest" "$hev_host/$hev_name.tar.xz" \
+          "$hev_archive_max" "$hev_url" || :
+      fi
+      if [ -z "$hev_unshare" ]; then
+        hev_unshare=$(target_real_unshare_command) || exit $?
+        hev_jobs=$(LC_ALL=C awk '/^processor[[:space:]]*:/ { count++ } END { if (count < 1) count = 2; else if (count > 8) count = 8; print count }' /proc/cpuinfo 2>__INSTALLER_PATH_DIR_DEV__/null || printf '2\n')
+        case "$hev_jobs" in
+          [1-8]) ;;
+          *) hev_jobs=2 ;;
+        esac
+      fi
+      run_in_target "build pinned $hev_name without network access" \
+        __INSTALLER_PATH_DIR_USR_BIN__/timeout --signal=TERM --kill-after=10s 600s \
+        "$hev_unshare" --net -- \
         __INSTALLER_PATH_DIR_USR_BIN__/env -i HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C \
-        PATH=__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_USR_SBIN__:__INSTALLER_PATH_DIR_BIN__:__INSTALLER_PATH_DIR_SBIN__ \
-        __INSTALLER_PATH_DIR_USR_BIN__/curl --disable --fail --silent --show-error --location \
-        --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
-        --max-redirs 4 --retry 2 --retry-all-errors --retry-max-time 180 \
-        --max-filesize "$hev_archive_max" --output "$hev_archive" --url "$hev_url" || exit $?
+        PATH=__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_BIN__ \
+        __INSTALLER_PATH_DIR_USR_BIN__/make -C "$hev_stage/$hev_name" "-j${hev_jobs}" || exit $?
+      run_in_target "verify amd64 $hev_name executable" \
+        __INSTALLER_PATH_DIR_USR_BIN__/python3 -IB "$hev_stage/source-build.py" elf \
+        "$hev_stage/$hev_name/bin/$hev_name" || exit $?
+    else
+      hev_download="$hev_stage/$hev_name-linux-x86_64"
+      hev_download_host="$hev_host/$hev_name-linux-x86_64"
+      hev_cached=false
+      if installer_artifact_restore_wait "$hev_digest" "$hev_download_host" \
+          "$hev_archive_max" "$hev_url"; then
+        hev_cached=true
+      else
+        source_network_acquisition_allowed || installer_fatal "offline HEV binary unavailable: $hev_name"
+        run_in_target "download pinned $hev_name binary" \
+          __INSTALLER_PATH_DIR_USR_BIN__/env -i HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C \
+          PATH=__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_USR_SBIN__:__INSTALLER_PATH_DIR_BIN__:__INSTALLER_PATH_DIR_SBIN__ \
+          __INSTALLER_PATH_DIR_USR_BIN__/curl --disable --fail --silent --show-error --location \
+          --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
+          --max-redirs 4 --retry 2 --retry-all-errors --retry-max-time 180 \
+          --max-filesize "$hev_archive_max" --output "$hev_download" --url "$hev_url" || exit $?
+      fi
+      [ -f "$hev_download_host" ] && [ ! -L "$hev_download_host" ] || exit 1
+      case "$(installer_metadata_value "$hev_download_host" uid_gid_mode_links)" in
+        0:0:600:1|0:0:644:1) ;;
+        *) installer_fatal 'unsafe HEV binary metadata'; exit 1 ;;
+      esac
+      chmod 0600 "$hev_download_host" || exit $?
+      run_in_target "authenticate and verify amd64 $hev_name binary" \
+        __INSTALLER_PATH_DIR_USR_BIN__/timeout --signal=TERM --kill-after=5s 90s \
+        __INSTALLER_PATH_DIR_USR_BIN__/python3 -IB "$hev_stage/source-build.py" binary \
+        "$hev_download" "$hev_name" "$hev_digest" "$hev_archive_max" || exit $?
+      if [ "$hev_cached" = false ]; then
+        installer_artifact_publish_verified "$hev_digest" "$hev_download_host" \
+          "$hev_archive_max" "$hev_url" || :
+      fi
     fi
-    [ -f "$hev_host/$hev_name.tar.xz" ] && [ ! -L "$hev_host/$hev_name.tar.xz" ] || exit 1
-    case "$(installer_metadata_value "$hev_host/$hev_name.tar.xz" uid_gid_mode_links)" in
-      0:0:600:1|0:0:644:1) ;;
-      *) installer_fatal 'unsafe HEV source archive metadata'; exit 1 ;;
-    esac
-    chmod 0600 "$hev_host/$hev_name.tar.xz" || exit $?
-    run_in_target "authenticate and extract $hev_name source" \
-      __INSTALLER_PATH_DIR_USR_BIN__/timeout --signal=TERM --kill-after=5s 90s \
-      __INSTALLER_PATH_DIR_USR_BIN__/python3 -IB "$hev_stage/source-build.py" extract \
-      "$hev_archive" "$hev_stage/$hev_name" "$hev_name" "$hev_version" "$hev_digest" \
-      "$hev_archive_max" "$hev_extracted_max" || exit $?
-    if [ "$hev_cached" = false ]; then
-      installer_artifact_publish_verified "$hev_digest" "$hev_host/$hev_name.tar.xz" \
-        "$hev_archive_max" "$hev_url" || :
-    fi
-    run_in_target "build pinned $hev_name without network access" \
-      __INSTALLER_PATH_DIR_USR_BIN__/timeout --signal=TERM --kill-after=10s 600s \
-      "$hev_unshare" --net -- \
-      __INSTALLER_PATH_DIR_USR_BIN__/env -i HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C \
-      PATH=__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_BIN__ \
-      __INSTALLER_PATH_DIR_USR_BIN__/make -C "$hev_stage/$hev_name" "-j${hev_jobs}" || exit $?
-    run_in_target "verify amd64 $hev_name executable" \
-      __INSTALLER_PATH_DIR_USR_BIN__/python3 -IB "$hev_stage/source-build.py" elf \
-      "$hev_stage/$hev_name/bin/$hev_name" || exit $?
   done
   # Never replace a different existing executable. An exact previously
   # staged file is accepted only with current trusted metadata.
-  for hev_role in tproxy tunnel; do
-    installer_hev_source_select "$hev_role"
+  for hev_role in tproxy tunnel server; do
+    installer_hev_source_select "$hev_role" || exit $?
     hev_target="$DIR_USR_BIN/$hev_name"
-    ensure_target_asset_parent "$hev_target"
-    hev_destination=$(target_asset_host_path "$hev_target")
+    ensure_target_asset_parent "$hev_target" || exit $?
+    hev_destination=$(target_asset_host_path "$hev_target") || exit $?
     hev_parent=${hev_destination%/*}
-    hev_binary="$hev_host/$hev_name/bin/$hev_name"
+    if [ "$hev_source_build" = 1 ]; then
+      hev_binary="$hev_host/$hev_name/bin/$hev_name"
+    else
+      hev_binary="$hev_host/$hev_name-linux-x86_64"
+    fi
     [ -d "$hev_parent" ] && [ ! -L "$hev_parent" ] &&
       [ "$(installer_metadata_value "$hev_parent" uid_gid_mode)" = '0:0:755' ] || exit 1
     if [ -e "$hev_destination" ] || [ -L "$hev_destination" ]; then
@@ -2000,21 +2051,21 @@ stage_target_native_hev_engines() (
         [ "$(installer_metadata_value "$hev_destination" uid_gid_mode_links)" = '0:0:755:1' ] &&
         cmp -s "$hev_binary" "$hev_destination" || installer_fatal "foreign HEV executable: $hev_target"
     else
-      hev_candidate=$(mktemp "$hev_parent/.$hev_name.XXXXXX")
-      cp -- "$hev_binary" "$hev_candidate"
-      chown 0:0 "$hev_candidate"
-      chmod 0755 "$hev_candidate"
+      hev_candidate=$(mktemp "$hev_parent/.$hev_name.XXXXXX") || exit $?
+      cp -- "$hev_binary" "$hev_candidate" || exit $?
+      chown 0:0 "$hev_candidate" || exit $?
+      chmod 0755 "$hev_candidate" || exit $?
       cmp -s "$hev_binary" "$hev_candidate" &&
         [ "$(installer_metadata_value "$hev_candidate" uid_gid_mode_links)" = '0:0:755:1' ] &&
         [ "$(target_asset_host_path "$hev_target")" = "$hev_destination" ] || exit 1
       # Atomic no-replace publication on the same filesystem.
-      ln -T -- "$hev_candidate" "$hev_destination"
-      rm -f -- "$hev_candidate"
+      ln -T -- "$hev_candidate" "$hev_destination" || exit $?
+      rm -f -- "$hev_candidate" || exit $?
       hev_candidate=
     fi
     [ "$(installer_metadata_value "$hev_destination" uid_gid_mode_links)" = '0:0:755:1' ] &&
       cmp -s "$hev_binary" "$hev_destination" || exit 1
-    installer_target_ownership_record generated "$hev_target" plain 0755
+    installer_target_ownership_record generated "$hev_target" plain 0755 || exit $?
   done
 )
 
@@ -2049,8 +2100,8 @@ configure_target_fresh_managed_network() (
     "$network_stage" config/profiles.lua || exit $?
   stage_target_template_input "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/backends.lua)" \
     "$network_stage" config/backends.lua || exit $?
-  stage_target_template_input "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/proxies.lua)" \
-    "$network_stage" config/proxies.lua || exit $?
+  stage_target_template_input "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/proxies.lua.tmpl)" \
+    "$network_stage" config/proxies.lua.tmpl || exit $?
   stage_target_template_input "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/firewall.lua.tmpl)" \
     "$network_stage" config/firewall.lua.tmpl || exit $?
   stage_target_template_input "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/dns.lua.tmpl)" \
@@ -2074,8 +2125,8 @@ configure_target_fresh_managed_network() (
     "${DIR_ETC}/labwc/managed-network/profiles.lua" plain 0644 || exit $?
   installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/backends.lua)" \
     "${DIR_ETC}/labwc/managed-network/backends.lua" plain 0644 || exit $?
-  installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/proxies.lua)" \
-    "${DIR_ETC}/labwc/managed-network/proxies.lua" plain 0644 || exit $?
+  installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/proxies.lua.tmpl)" \
+    "${DIR_ETC}/labwc/managed-network/proxies.lua" template 0644 || exit $?
   installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/firewall.lua.tmpl)" \
     "${DIR_ETC}/labwc/managed-network/firewall.lua" template 0644 || exit $?
   installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/dns.lua.tmpl)" \
@@ -2094,7 +2145,7 @@ configure_target_app_veth() {
   # The packages provide the executables. The broker owns their processes,
   # private configuration descriptors and listener lifetimes on desktop.
   security_mask_target_systemd_unit_if_available stubby.service system || return $?
-  security_mask_target_systemd_unit_if_available dnsmasq.service system || return $?
+  security_mask_target_systemd_unit_if_available dnsmasq.service system true || return $?
   [ -z "${BOOTSTRAP_PREPARED_SOURCE_ROOT:-}" ] || installer_profile_batch_begin app-veth || return $?
   for veth_asset in \
     etc/systemd/system/app-veth.service \

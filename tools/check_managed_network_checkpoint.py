@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Pure source-contract inspection; never execute native or host network code."""
+import ast
+import sys
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SEED = ROOT / 'd-i/debian'
 NATIVE = SEED / 'scripts/native'
 NET = NATIVE / 'networking'
 
-def main():
-    firewall = (SEED / 'hooks/target/etc/app-veth.nft.tmpl').read_text()
+def _checks():
+    assert not (SEED / 'hooks/target/etc/app-veth.nft.tmpl').exists()
+    assert not (SEED / 'hooks/target/etc/app-veth.json.tmpl').exists()
+    assert not (SEED / 'hooks/target/usr/local/sbin/desktop/app-veth').exists()
     schema_firewall = (SEED / 'hooks/target/etc/labwc/managed-network/firewall.lua.tmpl').read_text()
     resolver_guard = schema_firewall.split('external_resolution_deny = {', 1)[1].split('known_resolution_deny = {', 1)[0]
     for zone in ('loopback', 'host', 'lan', 'wan'):
@@ -24,12 +28,13 @@ def main():
     assert not (NET / 'proxy_config.nim').exists()
     assert not (NET / 'lease.nim').exists()
     resources = (NATIVE / 'application/persistent_resources.nim').read_text()
-    model = (NET / 'managed_network_policy.nim').read_text()
+    assert not (NET / 'managed_network_policy.nim').exists()
+    generation = (NET / 'managed_network_generation.nim').read_text()
     evaluator = (NET / 'managed_network_eval.c').read_text()
     validate = (NET / 'managed_network_validate.nim').read_text()
     assert 'int copy=openat(dir,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);' in evaluator
     assert 'same_identity(&pinned_root,&s->root_identity)' in evaluator
-    assert 'revision.handle = snapshot' in model and 'snapshot = nil' in model
+    assert 'revision.handle = handle' in generation and 'handle = nil' in generation
     assert 'loadPinnedDeploymentCandidate(revision)' in validate
     assert 'not candidateCurrent(revision) or not candidateCurrent(revision)' in validate
     assert 'loadPinnedPolicyGeneration' not in validate
@@ -38,12 +43,6 @@ def main():
     assert desktop.index('desktop_stage_target_assets || return $?') < desktop.index(publication_check)
     assert desktop.index(publication_check) < desktop.index('desktop_enable_target_services')
     assert 'MANAGED_NETWORK_SCHEMA2_ONLY' not in evaluator
-    for scope in ('host', 'lan', 'wan'):
-        chain = firewall.split('chain typed_' + scope + '_policy {', 1)[1].split('\n    }', 1)[0]
-        for proto in ('tcp', 'udp'):
-            prefix = 'typed_' + scope + '_' + proto
-            assert all(('set ' + prefix + '_' + kind + ' {') in firewall for kind in ('deny', 'allow', 'any'))
-            assert chain.index('@' + prefix + '_deny') < chain.index('@' + prefix + '_any') < chain.index('@' + prefix + '_allow')
     # The unreachable schema-1 broker has been physically retired. The
     # shared kernel adapters and schema-2 generation tests remain required.
     for obsolete in ('proc admitLease(', 'proc runBroker(', 'proc installBaseRules(',
@@ -78,7 +77,8 @@ def main():
         assert retired not in broker
     assert 'createPrivatePairRaw(router.host.fd,router.application.fd,router.network.fd' in broker
     assert 'verifyPrivateRouter(receipt.router)' in broker
-    assert 'retirePrivatePair(router,local,peer,tag' in broker
+    assert 'proc retirePrivatePair(router:PrivateRouterPin; local,peer,tag:string;' in broker
+    assert 'retirePrivatePair(w.router,w.egressAppName,w.directPeerName,w.transitTag,' in broker
     assert 'schemaGeneration.tproxyBatchSelfTest()' in broker
     assert 'dnsGraphOwnerSelfTest()' in broker and 'dnsBpfRoleSelfTest()' in broker
     assert 'bpfReservationCharge' in (NET / 'managed_network_dns_owner.nim').read_text()
@@ -125,7 +125,7 @@ def main():
     assert 'retireDns6ProbeFlows' in bootstrap
     assert 'relatedErrors:uint32' in bpf
     assert 'value.relatedErrors=uint32(ord(candidate.firewall.relatedErrors and' in bpf
-    assert 'related_transport_error(skb,o,id,family,offset,local,ingress)' in kernel
+    assert 'related_transport_error(skb,o,id,family,offset,local,packet_bytes,ingress)' in kernel
     assert 'skb->local_port!=bpf_ntohs(ports[0])' in kernel
     assert '!mn_transport_error_type(family,error[0],error[1])' in kernel
     assert '!quoted_socket_addresses(skb,family,proto,source,remote)' in kernel
@@ -318,12 +318,15 @@ def main():
     assert 'openAdminListener()' in broker
     assert 'readAdminRequest(client,deadline)' in broker
     assert 'writeAdminReply(client,request,reply.ok,reply.payload,deadlineAfter(requestDeadlineMs))' in broker
-    assert 'mb_notify_ready' not in broker and '"READY=1' not in broker
+    assert 'mb_notify_ready' not in broker
     notifier = broker.split('static int mb_notify_progress(',1)[1].split('static int mb_sysctl(',1)[0]
     assert 'strcmp(path,expected)' in notifier and 'S_ISSOCK(s.st_mode)' in notifier
+    assert '"READY=1\\nSTATUS=Schema-2 infrastructure and admission qualified"' in notifier
+    assert 'if(!path||!*path)return phase==3?-1:0;' in notifier
     assert '/systemd/notify w,' in native_aa
-    assert 'discard notifyProgressRaw(3)' in broker
-    assert 'notifyStopping()\n    if not closeWorkloadListener(workListener)' in broker
+    assert 'require(notifyProgressRaw(3)==0,"cannot acknowledge Schema-2 broker readiness")' in startup
+    assert startup.index('verifyNativeBootstrap(state,candidate,startupDeadline,true)') < startup.index('notifyProgressRaw(3)==0')
+    assert startup.index('notifyStopping()') < startup.index('if not closeWorkloadListener(workListener)')
     assert 'adminProtocolSelfTest()' in broker
     assert 'sigprocmask(SIG_BLOCK,&stop,&previous)' in broker
     assert 'ppoll(fds,count,timeout<0?NULL:&limit,&waiting)' in broker
@@ -354,14 +357,14 @@ def main():
     assert 'int event=mb_route_event_read(fd,NULL);' in broker
     assert 'if(event)mb_route_invalid=1;' in broker
     assert 'if(result)mb_route_invalid=1;' in broker
-    assert 'stoppingRaw()==0 and routeInvalidatedRaw()==0 and polls.len>0' in broker
+    assert 'polls.len>0 and remainingMillis(deadline)>0 and stoppingRaw()==0 and\n    routeInvalidatedRaw()==0' in broker
     assert 'while stoppingRaw()==0 and routeInvalidatedRaw()==0:' in broker
     assert 'wrong=p;wrong.peer++;' in broker
     assert 'wrong.name="foreign";' in broker
     assert 'IFLA_MASTER,&master,sizeof master' in broker
     assert 'if routeEventRaw(routeWatch)!=0:return lppUncertain' in broker
-    assert '"".cstring,deadline)!=0:return lppUncertain' in broker
-    assert 'gateway.cstring,gateway6.cstring,deadline)!=0:return -2' in broker
+    assert '"".cstring,"".cstring,1,deadline)!=0:return lppUncertain' in broker
+    assert 'gateway.cstring,gateway6.cstring,0,deadline)!=0:return -2' in broker
     assert 'other==c[].otherIndex' in broker
     assert 'other==d.otherIndex' in broker
     assert 'mb_pool_route_shape(address,info->rtm_dst_len' in broker
@@ -378,7 +381,7 @@ def main():
     assert 't->ula_prefix&&(retire||t->family!=AF_INET6' in broker
     assert 'freshUlaFlowsRaw(inputs.host.fd,addr inputs.ulaPrefix[0],deadline)' in broker
     assert 'payload["routed_ipv6_admission_open"]= %v6' in broker
-    assert 'payload["forwarded_ipv6_global_source_qualified"]= %false' in broker
+    assert 'payload["forwarded_ipv6_global_source_qualified"]= %delegatedQualified' in broker
     assert 'payload["forwarded_ipv6_masquerade_uplink_qualified"]= %(v6 and candidate.veth.routing.ipv6Nat)' in broker
     assert 'inventory.ipv6Ready=w.directLink.ipv6Ready' in broker
     assert 'inventory.ipv4Ready=w.directLink.ipv4Ready' in broker
@@ -393,9 +396,9 @@ def main():
     assert 'mn_ipv6_pinned_uplink' in broker
     assert 'mtu<lease_mtu||strcmp(actual_name,uplink_name)' in broker
     assert 'strcmp(actual_gateway,uplink_gateway)' in broker
-    assert 'rc=mb_ipv6_uplink_source(*index,address,deadline)' in broker
+    assert 'rc=mb_uplink_source(AF_INET6,*index,address,deadline);' in broker
     assert 'mb_ipv6_gateway_self_test()' in broker
-    assert 'mb_ipv6_uplink_source_self_test()' in broker
+    assert 'mb_uplink_source_self_test()' in broker
     assert 'reconcileWorkloadV6(w,false,deadline)' in broker
     assert 'reconcileWorkloadV6(w,true,deadline)' in broker
     assert 'routedHostRoute6Claim(w,deadline)' in broker
@@ -408,7 +411,7 @@ def main():
     assert 'fact.kind==0 and fact.ready==1 and ip.address_v6[0]!=255' in broker
     host_inventory = broker.split('proc hostInventory(', 1)[1].split('proc bootstrapDnsFloor(', 1)[0]
     assert 'if server.address.family==IpAddressFamily.IPv6:result.ipv6Ready else:result.ipv4Ready' in host_inventory
-    assert 'let route=if familyAllowed:dnsRouteRaw(' in host_inventory
+    assert 'route = dnsRouteRaw(addressText.cstring,' in host_inventory
     assert 'if endpoint.ownerAuthorized:inc reachable' in broker
     dns_catalog_source = (NET / 'managed_network_dns.nim').read_text()
     dns_owner_source = (NET / 'managed_network_dns_owner.nim').read_text()
@@ -419,8 +422,9 @@ def main():
     listener_source = (NET / 'managed_network_service_owner.nim').read_text()
     assert 'ms_native6_classify(d->id.idiag_src,address6)' in listener_source
     assert '(require_mark&&mark!=1)' in listener_source
-    assert 'ms_owned_native_socket(address,proto,port,uid,cgid,bound_ifindex,1,1,deadline,&cookie)' in listener_source
-    assert 'ms_owned_native_socket(text,proto,port,uid,cg,0,unconnected,0,deadline,identity)' in listener_source
+    assert 'ms_owned_native_socket(address,proto,port,uid,cgid,bound_ifindex,1,1,0,deadline,&cookie)' in listener_source
+    assert 'ms_owned_native_socket(text,proto,port,uid,cg,0,unconnected,0,allow_mapped_v4,deadline,identity)' in listener_source
+    assert 'ms_mapped_v4_loopback_classify(AF_INET6,mapped,htonl(INADDR_LOOPBACK))!=1' in listener_source
     assert 'ms_native6_classify(wildcard,&loop)!=-1' in listener_source
     assert 'ms_native6_classify(mapped,&loop)!=0' in listener_source
     assert 'ms_native4_classify(AF_INET6,mapped4,local4[0])!=-1' in listener_source
@@ -433,7 +437,9 @@ def main():
     assert 'nativeListenerBindingVacant(inputs.host,inputs.parent,$binding.uplink.address,' in broker
     assert 'ms_vacant_row' in listener_source
     assert 'req.r.idiag_states=visit?UINT32_MAX:' in listener_source
-    assert 'for binding in schemaFirewall.effectiveListenerBindings(result):' in broker
+    assert 'let bindings=schemaFirewall.effectiveListenerBindings(result)' in broker
+    assert 'hostListenerBindingsAvailable(bindings,pending,live)' in broker
+    assert 'for binding in bindings:' in broker
     assert 'MN_LISTENER_BIND_LANE' in abi and 'MN_LISTENER_BIND_LANE' in kernel
     assert 'MN_INBOUND_PEER_LANE' in abi and 'MN_INBOUND_PEER_LANE' in kernel
     assert 'bpfInboundPeerLane,uint16(binding.port)' in firewall
@@ -441,20 +447,26 @@ def main():
     assert 'listener_udp_socket_peer(o,ctx->sk,family,address' in kernel
     assert 'listener_udp_packet_peer(skb,o,family,local,address' in kernel
     # A recorded inbound listener must not fall through to the outbound ACL.
-    assert 'listener_bound=row->listener_port!=0;' in kernel
+    assert 'listener_bound=receipt!=0;' in kernel
     assert 'if(listener_bound) {' in kernel
-    assert '} else if(!tuple_lane(o,family,proto,address' in kernel
+    assert 'if(!tuple_lane(o,family,proto,address,ports[ingress?0:1],lane))return 0;' in kernel
     assert 'int bound=udp_listener_bound(o,id,cookie,ctx->family);' in kernel
     assert 'return !connecting&&family==ctx->family&&' in kernel
     assert '__sync_val_compare_and_swap(&row->listener_port,0,port)' in kernel
-    assert 'listener_cookie_port(o,id,cookie,family,sk->src_port,0)' in kernel
-    assert 'listener_cookie_port(o,id,bpf_get_socket_cookie(skb),family,skb->local_port,0)' in kernel
-    assert 'MN_INET,sk->src_port,1)' in kernel and 'MN_INET6,sk->src_port,1)' in kernel
+    assert 'listener_cookie_port(o,id,cookie,family,sk->src_port,' in kernel
+    assert 'listener_cookie_port(o,id,bpf_get_socket_cookie(skb),family,skb->local_port,ifindex,0)' in kernel
+    assert 'listener_ingress_ifindex(o,MN_INET,address,' in kernel and 'listener_ingress_ifindex(o,MN_INET6,(const __u8*)ip,' in kernel
     assert 'ctx->sk->src_port<=65535&&!ctx->sk->dst_port&&!ctx->sk->dst_ip4' in kernel
-    relay_packet = kernel.split('/* Both roles must still own the exact unconnected socket.',1)[1].split('if(role==MN_PRIVATE_PROXY)',1)[0]
-    assert 'skb->local_port==bpf_ntohs(local_port)' in relay_packet
-    assert '!skb->remote_port&&!skb->remote_ip4&&' in relay_packet
+    relay_packet = kernel.split('if(proto==IPPROTO_UDP&&(role==MN_PRIVATE_PROXY||role==MN_PRIVATE_PROBE||',1)[1].split('if(role==MN_PRIVATE_PROXY)\n                return private_proxy_loopback_packet',1)[0]
+    assert 'skb->local_port!=bpf_ntohs(local_port)' in relay_packet
+    assert '!skb->remote_port&&!skb->remote_ip4' in relay_packet
     assert 'private_startup_relay(o,id,role,cookie,local_port,remote_port)' in relay_packet
+    assert 'private_live_relay(o,id,role,cookie,local_port,remote_port)' in relay_packet
+    assert 'private_claim_live_relay(o,id,cookie,local_port,remote_port)' in relay_packet
+    assert 'MN_PRIVATE_MAPPED_V4_LOOPBACK' in abi and 'MN_PRIVATE_MAPPED_V4_LOOPBACK' in kernel
+    assert 'private_socket_family_allowed(o,MN_INET6,ctx->protocol)' in kernel
+    assert 'privateMappedV4Loopback=64\'u32' in bpf and 'maxLiveRelayToken* = 0x3fffffff\'u32' in bpf
+    assert 'bpf_map_delete_elem(&mn_socket_ids,&port_key);' in kernel.split('static __always_inline int private_claim_live_relay(',1)[1].split('static __always_inline int private_proxy_loopback_packet(',1)[0]
     assert 'listenerBind=true' in firewall
     assert 'MN_EXPLICIT_SERVICE_REPLIES' in kernel and 'MN_SERVICE_REPLY_LANE' in kernel
     assert 'serviceReply=true' in firewall
@@ -468,7 +480,7 @@ def main():
     assert 'scoped.endpoints = @[]' in firewall_source
     assert 'facts.direction=fdInbound' in firewall_source
     assert 'ambiguous listener port ownership' in firewall_source
-    assert 'preflightInboundListeners(candidate,w.selected,inputs,inventory,w.directLink,w.peer.uid,deadline)' in broker
+    assert 'preflightInboundListeners(candidate,w.selected,inputs,inventory,w.directLink,\n      w.peer.uid,w,live,deadline)' in broker
     assert 'inbound listener owner unavailable' in broker
     resolved_source = (NET / "managed_network_resolved.nim").read_text()
     assert 'pinnedLoopbackIndex(owner.host)==loopback' in resolved_source
@@ -507,10 +519,10 @@ def main():
     assert 'dnsProjectionFingerprint(upstreamProjection)==dnsNftProjection(nft,dorUpstream,false)' in dns_owner_source
     assert 'mn_verify_forward_ipv6' in broker
     assert 'RTA_SRC,src,width' in broker and 'RTA_IIF,&ingress,sizeof ingress' in broker
-    assert 'mb_forward_fib(host,AF_INET6,(uint32_t)index,(uint32_t)uplink,source,probe,&forwarding,deadline)' in broker
-    assert 'mb_forward_fib(host,AF_INET6,(uint32_t)uplink,(uint32_t)index,probe,source,NULL,deadline)' in broker
-    assert 'mb_forward_fib(host,AF_INET,(uint32_t)index,(uint32_t)uplink_index,lease,probe,NULL,deadline)' in broker
-    assert 'mb_forward_fib(host,AF_INET,(uint32_t)uplink_index,(uint32_t)index,probe,lease,NULL,deadline)' in broker
+    assert 'mb_forward_fib(host,AF_INET6,(uint32_t)index,(uint32_t)uplink,source,probe,&forwarding,NULL,deadline)' in broker
+    assert 'mb_forward_fib(host,AF_INET6,(uint32_t)uplink,(uint32_t)index,probe,source,&returning,NULL,deadline)' in broker
+    assert 'mb_forward_fib(host,AF_INET,(uint32_t)index,(uint32_t)uplink_index,lease,probe,NULL,forwarded_gateway,deadline)' in broker
+    assert 'mb_forward_fib(host,AF_INET,(uint32_t)uplink_index,(uint32_t)index,probe,lease,&returning,NULL,deadline)' in broker
     assert 'pinnedUplinkRaw(host.fd,addr name[0]' in broker
     assert 'mb_forward_fib_self_test()' in broker
     assert 'mb_route_mtu_metric_self_test()' in broker
@@ -539,7 +551,8 @@ def main():
     assert 'rnVerifyClosed' in broker
     assert 'rnOpen,rnVerifyOpen' in broker
     assert 'verifyHostForwardForRouter(hostGate,receipt.batch,true,deadline)' in broker
-    assert 'reconcileRoutedNft(hostNs,routerNs,-1,receipt,rnClose,rollback)' in broker
+    assert 'reconcileRoutedNft(w.directHost.fd,w.router.network.fd,-1,\n          w.routed,rnClose,deadline)!=0:result=false' in broker
+    assert 'reconcileRoutedNft(w.directHost.fd,w.router.network.fd,-1,w.routed,rnClose,deadline)==0' in broker
     assert 'verifyFreshPoolFlows(candidate.veth,inputs.host,deadline)' in broker
     assert 'hostForwardNftSelfTest()' in broker
     assert 'compileNativeWorkloadOutbound(state,candidate,w.selected,inventory,deadline)' in broker
@@ -571,7 +584,9 @@ def main():
     assert 'nativeSelectionQualificationSelfTest()' in broker
     assert admission.index('liveAdmissionIntent(') < admission.index('prepareRoutedWorkload(') < admission.index('liveAdmissionPrepared(')
     assert admission.index('liveAdmissionAuthorize(') < admission.index('releaseRoutedNft(') < admission.index('openClientBpfGate(')
-    routed = broker.split('proc prepareRoutedWorkload(',1)[1].split('proc verifyWorkloadGates(',1)[0]
+    routed_full = broker.split('proc prepareRoutedWorkload(',1)[1].split('proc verifyWorkloadGates(',1)[0]
+    assert 'if attachingShared:' in routed_full and routed_full.index('if attachingShared:') < routed_full.index('w.router=createPrivateRouter(')
+    routed = routed_full.split('w.router=createPrivateRouter(',1)[1]
     assert routed.index('privateRouterClaim(') < routed.index('preparePrivatePair(')
     assert routed.index('stageHostWorkloadNft(') < routed.index('rnStage') < routed.index('reconcileRouterLinks(w,false,deadline)')
     assert routed.index('stageHostWorkloadNft(') < routed.index('stagePrivateIngressNft(') < routed.index('prepareDirectHostLink(')
@@ -582,16 +597,16 @@ def main():
     marked_routes = broker.split('proc stagePrivatePolicyRoutes(',1)[1].split('proc releaseRoutedNft(',1)[0]
     assert marked_routes.index('receipt.policyRoutes.add(route)') < marked_routes.index('stagePrivateRoute(') < marked_routes.index('liveAdmissionReceipts(') < marked_routes.index('rnVerifyClosed')
     assert 'if not w.routed.batch.interceptOnly:' in routed
-    assert 'w.directLink,inventory,projection,w.routed.batch,w.forwardGate,deadline,w.privateDispatch)' in routed
+    assert 'w.directLink,inventory,projection,w.routed.batch,w.forwardGate,deadline,w.privateDispatch,\n      icmpProjection=w.icmpProjection,inbound=w.inboundProjection)' in routed
     router_links = broker.split('proc reconcileRouterLinks(',1)[1].split('type DirectGuestOperation',1)[0]
     assert 'if w.directLink.ipv4Ready:' in router_links
     assert 'reconcileRouterIpv4(w.router,w.peer.fd,w.routerFacts,verifyOnly,deadline)' in router_links
     assert 'w.directLink.ipv6Ready and verifyPrivateRouter(w.router)' in router_links
     assert 'privateNoIpv4Operation' in router_links
     assert routed.index('hostTransitRaw(') < routed.index('privateRouteWatchRaw(') < routed.index('rnVerifyClosed') < routed.index('stageNativeHostForward(')
-    assert 'w.budget=hostWorkloadBudget(candidate,w.selected,projection,hooks,dedicatedStorage,inbound)' in admission
-    assert 'workloadBpfRequirement(candidate,projection,w.budget,clientControlFds(w.selected,dedicatedStorage),inbound)' in admission
-    assert 'candidate.digest,w.id,w.budget,clientControlFds(w.selected,dedicatedStorage),inbound)' in admission
+    assert 'w.budget=hostWorkloadBudget(candidate,w.selected,projection,hooks,dedicatedStorage,inbound,w.icmpProjection)' in admission
+    assert 'workloadBpfRequirement(candidate,projection,w.budget,clientControlFds(w.selected,dedicatedStorage),inbound,w.icmpProjection)' in admission
+    assert 'candidate.digest,w.id,w.budget,clientControlFds(w.selected,dedicatedStorage),inbound,w.icmpProjection)' in admission
     assert admission.index('w.budget=hostWorkloadBudget') < admission.index('w.id=reserveCandidate')
     assert admission.index('liveAdmissionAuthorize(') < admission.index('openHostWorkloadNft(') < admission.index('openClientBpfGate(')
     assert admission.index('openClientBpfGate(') < admission.index('liveAdmissionReleased(') < admission.index('operation:woReady')
@@ -603,7 +618,7 @@ def main():
     private_budget = broker.split('proc privateWorkloadBudget(',1)[1].split('proc privateWorkloadBudgetSelfTest(',1)[0]
     assert 'privateServiceBpfFloor(candidate.firewall,serviceLeaves)' in private_budget
     assert 'checkReservation(result.workload,floor,result.reservation,' in private_budget
-    assert 'workloadBpfRequirement(candidate,projection,result,clientControlFds(selected,dedicatedStorage),inbound)' in broker
+    assert 'workloadBpfRequirement(candidate,projection,result,clientControlFds(selected,dedicatedStorage),inbound,icmp)' in broker
     direct = broker.split('proc prepareDirectWorkload(',1)[1].split('proc verifyWorkloadGates(',1)[0]
     assert direct.index('directSourceEmptyRaw(') < direct.index('prepareConfiguredLinkPair(')
     assert direct.index('prepareConfiguredLinkPair(') < direct.index('directVethClaims(') < direct.index('stageHostWorkloadNft(')
@@ -775,11 +790,11 @@ def main():
     assert 'retirePrivateRoute(t.packetRoutes[ipv6],deadline)' in broker
     assert 'verifyPrivateRoute(t.packetRoutes[ipv6],client,deadline)' in broker
     assert 'if(!*attempted)return !routes&&!rules&&mb_namespace_current(ns)?0:-1;' in broker
-    assert 'ms_tun_queue_scan(pid,nofile,name,&first,deadline)' in service_owner
-    assert 'ms_tun_queue_scan(pid,nofile,name,&second,deadline)' in service_owner
+    assert 'ms_tun_queue_scan(pid,nofile,name,multi_queue,&first,&q1,deadline)' in service_owner
+    assert 'ms_tun_queue_scan(pid,nofile,name,multi_queue,&second,&q2,deadline)' in service_owner
     assert 'ms_tun_fdinfo_test' in service_owner
-    assert 'observeTunnelQueue(child,instance.network,instance.tunnelAllocation.name,deadline)' in private_proxy
-    assert 'of dkTunnel:observeTunnelQueue(child,instance.network,instance.tunnelAllocation.name,limit)' in private_proxy
+    assert 'observeTunnelQueue(child,instance.network,instance.tunnelAllocation.name,deadline,\n          instance.tunnelAllocation.multiQueue)' in private_proxy
+    assert 'of dkTunnel:observeTunnelQueue(child,instance.network,instance.tunnelAllocation.name,limit,\n            instance.tunnelAllocation.multiQueue)' in private_proxy
     assert 'mb_private_route_change(r,0,1,deadline)' in broker
     assert 'mb_private_rule_change(r,1,deadline)' in broker
     assert 'mb_private_route_change(r,1,1,deadline)' in broker
@@ -827,9 +842,10 @@ def main():
     assert 'let total=operational+int64(rollbackMs)' in reload
     assert 'let cleanup=min(total,deadlineAfter(rollbackMs))' in reload
     assert 'state.recoveryDeadline=cleanup' in reload
+    emergency_revoke = broker.split('proc emergencyRevokeWorkloads(',1)[1].split('proc revokeAffectedWorkloads(',1)[0]
+    assert emergency_revoke.index('closeAllWorkloadBpf(') < emergency_revoke.index('requestAllWorkloadTermination(') < emergency_revoke.index('reconcileNamespaceWorkerUntilRaw(') < emergency_revoke.index('closeAllWorkloadNft(')
     reload_failure = reload.split('let cleanup=min(total,deadlineAfter(rollbackMs))',1)[1]
-    assert reload_failure.index('closeAllWorkloadGates') < reload_failure.index('beginActivationRecovery(')
-    assert reload_failure.index('beginActivationRecovery(') < reload_failure.index('requestAllWorkloadTermination(')
+    assert reload_failure.index('emergencyRevokeWorkloads(') < reload_failure.index('closeBootstrapGates(') < reload_failure.index('beginActivationRecovery(') < reload_failure.index('stopUncertainBootstrapChildren(state)')
     assert 'state.transaction=observed.transaction' in reload_failure
     assert 'stopUncertainBootstrapChildren(state)' in reload_failure
     assert 'state.recoveryDeadline=retiring' in broker
@@ -838,7 +854,7 @@ def main():
     assert 'replaceIdleGeneration' not in broker
     assert 'revokeChangedWorkloads' not in broker
     revoke = broker.split('proc revokeInfrastructure(',1)[1].split('proc ',1)[0]
-    assert revoke.index('closeAllWorkloadGates') < revoke.index('closeBootstrapGates') < revoke.index('requestAllWorkloadTermination')
+    assert revoke.index('emergencyRevokeWorkloads(') < revoke.index('closeBootstrapGates(')
     assert broker.index('proc requestAllWorkloadTermination(') < broker.index('proc revokeInfrastructure(')
     assert 'if left<=0:return min(deadline,monotonicMillis())' in broker
     termination = broker.split('proc requestWorkloadTermination(',1)[1].split('proc requestAllWorkloadTermination(',1)[0]
@@ -935,7 +951,8 @@ def main():
     assert 'routed.ingress.routerIpv6==link.routerIpv6' in forward_nft
     assert 'relatedErrors:candidate.firewall.relatedErrors' in forward_nft
     assert 'nftRelatedErrorType(family)' in forward_nft
-    assert 'link.sourceIpv6==ulaSlot(candidate.veth,ula,segment,link.slot).application' in forward_nft
+    assert 'else:ulaSlot(candidate.veth,ula,segment,link.slot).application' in forward_nft
+    assert 'link.sourceIpv6==expectedApp6' in forward_nft
     assert 'ct original ip6 daddr " & prefix' in forward_nft
     assert 'scoped.reservedOrdinary.add(Cidr(address:ulaPoolAddress(ula),bits:48))' in (NET / 'managed_network_bootstrap.nim').read_text()
     assert 'qualifiedUlaPrefix(state)' in broker
@@ -960,7 +977,7 @@ def main():
     assert 'let natScope=if o.routed.startupOnly:"meta iif @" & admission' in forward_nft
     assert 'addForwardDns(batch,o,quota,hostScope,hostReply)' in forward_nft
     assert 'startupBatch.stage.count("ct count ")!=3' in forward_nft
-    assert 'w.selected.dnsProtocols!={})' in broker
+    assert 'w.selected.dnsProtocols!={},secondaryDns=w.selected.secondaryDns.protocols!={})' in broker
     assert 'expectedForward.len==0 or forwardCount!=expectedForward.len' in broker
     assert 'private_proxy_exact_relay_kernel_grant_unavailable' in broker
     assert 'o!=nil and not o.routed.interceptOnly and' in forward_nft
@@ -974,7 +991,7 @@ def main():
     assert 'mb_ct_exact_scan(ns,target.family,&target,0,deadline)' in broker
     assert 'routerConntrackEmptyRaw(ns,work.deadline)==0' in broker
     assert 'retireRouterFlowsRaw(ns,ipv4.cstring,ipv6.cstring,' in broker
-    assert 'router4.cstring,router6.cstring,cint(ord(work.retireFlows)),' in broker
+    assert 'router4.cstring,router6.cstring,cbool(work.retireFlows),' in broker
     assert '(if r.serviceTrafficAttempted:r.startupPolicy.controlPort else:0\'u16),work.deadline)==0' in broker
     assert 'mb_router_flow_targets_self_test()' in broker
     assert 'retireApplicationFlowsRaw(ns,c.pin.device,c.pin.inode' in broker
@@ -1176,15 +1193,19 @@ def main():
     assert cold_startup.index('claimStartupFlowRetirement(store,journal.transaction,id,evidence,false)') < cold_startup.index('startupHostFlowsRaw(')
     assert cold_startup.index('claimStartupFlowRetirement(store,journal.transaction,id,evidence,true)') < cold_startup.index('linkCleanupWorkerRaw(')
     assert 'probeRelayPublishRaw(context.receipt,udp,control,cookie,client.cookie,client.port,' in private_proxy
-    flow = private_proxy.split('proc flowExchange(',1)[1].split('proc ',1)[0]
-    assert flow.index('associationClient(flow)') < flow.index('probeRelayPublishRaw(') < flow.index('awaitRelayState(context,relayIndex,2,relayReceipt)') < flow.index('discard stepSocksFlowProbe(flow)')
-    assert 'awaitRelayState(context,relayIndex,4,relayReceipt)' in flow
-    assert flow.count('verifySocksFlowCompletion(flow)') == 2
-    assert flow.index('verifySocksFlowCompletion(flow)') < flow.index('if target.channel==channelTcp:return true')
-    assert flow.index('awaitRelayState(context,relayIndex,4,relayReceipt)') < flow.rindex('verifySocksFlowCompletion(flow)')
-    await_relay = private_proxy.split('proc awaitRelayState(',1)[1].split('proc ',1)[0]
-    assert await_relay.index('if row!=expected:return false') < await_relay.index('if state==wanted:return true')
-    assert 'proto==17,deadline,identity[]' in private_proxy
+    flow = private_proxy.split('proc flowExchange(',1)[1].split('\nproc ',1)[0]
+    assert flow.index('associationClient(flow)') < flow.index('probeRelayPublishRaw(') < flow.index('awaitRelayState(context,control,relayIndex,2,relayReceipt)') < flow.index('discard stepSocksFlowProbe(flow)')
+    assert 'awaitRelayState(context,control,relayIndex,4,relayReceipt)' in flow
+    assert flow.count('verifySocksFlowCompletion(flow)') == 3
+    assert flow.index('if not verifySocksFlowCompletion(flow):return false') < flow.index('if target.channel==channelTcp:\n')
+    assert flow.index('connectedTargetCurrent() and verifySocksFlowCompletion(flow)') < flow.index('awaitRelayState(context,control,relayIndex,4,relayReceipt)')
+    assert flow.index('awaitRelayState(context,control,relayIndex,4,relayReceipt)') < flow.rindex('verifySocksFlowCompletion(flow)')
+    await_relay = private_proxy.split('proc awaitRelayState(',1)[1].split('\nproc ',1)[0]
+    assert await_relay.index('if row!=expected:return false') < await_relay.index('if state==wanted:return controlIdleRaw(control)==1')
+    assert 'proto==17,deadline,identity[],allowMappedV4)' in private_proxy
+    assert 'hev-socks5-server rPx -> app-veth-hev-server,' in native_aa
+    assert '"/memfd:managed-network-auth{, (deleted)}" rw,' in native_aa
+    assert 'profile app-veth-hev-server ' in (SEED / 'hooks/target/etc/apparmor.d/desktop/app-veth.tmpl').read_text()
     assert 'bindStartupProbeBpf(pool,instance.bpfOwners[0],instance.bpfOwners[1])' in private_proxy
     assert startup.index('verifyPrivateProbeRelayOwner(w,row,deadline)') < startup.index('changeStartupRelayNft(w.routed,w.peer.fd,row,true,deadline)') < startup.index('changePrivateProbeRelayBpf(instance,state.pool,index,row,true)') < startup.index('acknowledgePrivateProbeRelay(instance,state.pool,index,row,true)')
     assert 'changePrivateProbeRelayBpf(instance,state.pool,index,row,false)' in startup
@@ -1193,10 +1214,10 @@ def main():
     assert grant.index('changePrivateProbeRelayBpf(instance,state.pool,index,row,true)') < grant.rindex('privateStartupBoundary(') < grant.rindex('verifyPrivateProbeRelayOwner(w,row,deadline)') < grant.index('acknowledgePrivateProbeRelay(instance,state.pool,index,row,true)')
     revoke = startup.split('of 3:',1)[1].split('else:reject',1)[0]
     assert revoke.index('changeStartupRelayNft(w.routed,-1,row,false,deadline)') < revoke.index('bpfRevoked and nftRevoked and') < revoke.index('privateStartupBoundary(') < revoke.index('acknowledgePrivateProbeRelay(instance,state.pool,index,row,false)')
-    nft_verify = broker.split('proc routedNftOperation(',1)[1].split('proc ',1)[0]
+    nft_verify = broker.split('proc routedNftOperation(',1)[1].split('\nproc ',1)[0]
     assert 'relay.clientPort,relay.relayPort,relayTtl,liveRelay=relayTtl>0' in nft_verify
     assert 'routedSnapshot(grantReadback,startup,1,false,false,true,40000,40001,5,liveRelay=true)' in broker
-    control_projection = bpf.split('proc privateControlProjection(', 1)[1].split('proc ', 1)[0]
+    control_projection = bpf.split('proc privateControlProjection(', 1)[1].split('\nproc ', 1)[0]
     assert 'endpoint:epSocks5Control' in control_projection
     assert 'endpoint:epAssociatedRelay' not in control_projection
     assert 'publishStartupProbeRelay*' in bpf and 'revokeStartupProbeRelay*' in bpf
@@ -1234,6 +1255,7 @@ def main():
     assert 'w.hostZone=reserveHostConntrackZone(state.ledger,w.id,w.owner,candidate,occupied)' in broker
     assert 'hostWorkloadZoneHandle(w.hostGate,w.hostZone)==w.hostZoneRule' in broker
     assert 'w.hostZone,hostWorkloadTable(w.resourceEpoch,w.id).cstring,w.hostZoneRule,' in broker
+    assert 'w.hostZone,hostWorkloadTableName.cstring,w.hostZoneRule,deadline)==0' in broker
     assert 'w.hostZone,hostWorkloadTable(state.transaction,w.id).cstring,w.hostZoneRule,' not in broker
     assert '1,addr totals[0],deadline)' in broker
     assert 'w.directHost.inode,w.hostZone,nil,0,deadline)' in broker
@@ -1287,8 +1309,6 @@ def main():
     assert 'mb_ct_exact_scan(ns,target.family,&target,0,deadline)' in broker
     assert 'owned.hasKey(index) and isOwnedPoolRoute(row,owned[index])' in broker
     assert 'actual == endpoint.index' in broker
-    assert 'completeGeneration(result,canonicalJson(stored["installer_identity"]))' in model
-    assert 'raw == canonicalJson(policyProjection(result))' in model
     assert 'stageAdminHttpProxy' in (NET / 'managed_network_bootstrap.nim').read_text()
     assert 'retireAdminHttpProxy' in (NET / 'managed_network_bootstrap.nim').read_text()
     browser_resources = resources.split('proc prepareBrowserResources*',1)[1].split('proc expandNamedLayout*',1)[0]
@@ -1321,14 +1341,13 @@ def main():
     assert 'peer.identity==identity and peer.label==label' in ipc
     assert 'peer.groups==admittedGroups' in ipc
     payload_gate = (NATIVE / 'entrypoints/payload_gate.nim').read_text()
-    assert 'if not sealedNamed or args[6] notin ["broker-host","broker-private","broker-isolated"]:quit(1)' in payload_gate
+    assert 'if args.len<8 or not sealedNamed or args[6] notin ["broker-host","broker-private","broker-isolated"]:quit(1)' in payload_gate
     assert 'not verifiedWorkloadChannel(brokerChannel)' in payload_gate
     assert 'requireBrokerTorrentSession()' in payload_gate
     assert 'if name.startsWith("DBUS_") or inheritedNetworkProxy(name):reject()' in owner
     ordinary = admission.split("proc admitOrdinaryNamed(", 1)[1].split("proc prepareNamedRendererArguments*", 1)[0]
     assert 'networkFlag notin ["broker-host","broker-private","broker-isolated"]' in ordinary
     assert "proxySession" not in ordinary and "transparent" not in ordinary
-    assert 'result.ports = @[]' in model
     assert 'openGenerationTunnelSession(' not in torrent
     assert 'tunnelWatchDescriptors(tunnel)' not in torrent
     assert 'closeTunnelSession(tunnel,deadline)' not in torrent
@@ -1412,7 +1431,7 @@ def main():
     assert 'not nativeUlaDestination(prefix)' in fw_source
     assert 'scoped.nativeUlaOnly=selected.transport.topology.kind' in gen_source
     assert 'check(nativeUlaDestination(cell.remote)' in gen_source
-    assert 'check(v4 or o.ipv6Nat or nativeUlaDestination(cell.remote)' in nft_source
+    assert 'check(v4 or o.ipv6Nat or o.delegatedIpv6 or nativeUlaDestination(cell.remote)' in nft_source
     assert 'configured IPv6 masquerade requires a qualified global-scope uplink source' in nft_source
     assert 'forwarded_ipv6_source_mode' in broker_source
     assert 'native_ula_private_only' in broker_source
@@ -1455,7 +1474,7 @@ def main():
     assert 'liveHostZoneTrafficIntent(store,state.transaction,w.id,revision,state.ledger,w.claims)' in broker_source
     assert 'row.hostZoneTrafficAttempted or row.hostZoneRetirementAttempted' in activation
     assert 'recoveryHostZoneWriterRaw(' in zone_recovery
-    assert 'cint(ord(retireWriters))' in zone_recovery
+    assert 'cbool(retireWriters)' in zone_recovery
     assert zone_recovery.index('duplicateZones.incl(zone)') < zone_recovery.index('uint16(value) in duplicateZones')
     assert zone_recovery.index('duplicateOwners.incl(ownerKey)') < zone_recovery.index('ownerKey in duplicateOwners')
     assert zone_recovery.index('ownerKey in duplicateOwners') < zone_recovery.index('recoveryHostZoneWriterRaw(')
@@ -1475,7 +1494,7 @@ def main():
     assert 'mb_nft_zone_delete_self_test()' in broker_source
     bpf_recovery = (NET / 'managed_network_bpf_loader.c').read_text()
     drain = bpf_recovery.split('static int mn_recovery_drained(', 1)[1].split('int mn_bpf_recovery_gate(', 1)[0]
-    assert 'cap.live||cap.fault' in drain
+    assert 'cap.live||mn_socket_fault(cap.fault,&o)' in drain
     assert 'mn_bpf_socket_scope_state(&p,id,o.scope,deadline)!=0' in drain
     assert 'bpf_map_delete_elem' not in drain and 'bpf_map_update_elem' not in drain
     assert 'mn_recovery_drained(cg,device,id,map_ids,deadline)' in bpf_recovery
@@ -1490,9 +1509,40 @@ def main():
     assert 'recoveryPrivateNftSelfTest()' in nft_source
     link_recovery = broker_source.split('static int mb_recovery_link_probe(', 1)[1].split('/* The same native nftables', 1)[0]
     assert 'RTM_GETLINK' in link_recovery and 'NLM_F_DUMP' in link_recovery
-    assert 'if(!name&&!alias&&!index)continue;' in link_recovery
-    assert '!q->index||!name||!alias||!index||!kind||found' in link_recovery
+    assert 'mb_recovery_link_match(name,alias,index,birth_mac,birth_group,\n                q->index!=0,kind,found,info->ifi_flags)' in link_recovery
+    assert 'mb_recovery_link_match_self_test()' in broker_source
     assert 'RTM_DELLINK' not in link_recovery and 'RTM_SETLINK' not in link_recovery
+
+def main():
+    path = Path(__file__)
+    source_text = path.read_text(encoding='utf-8')
+    lines = source_text.splitlines()
+    tree = ast.parse(source_text, filename=str(path))
+    fn = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_checks')
+    ns = dict(globals())
+    failures = []
+    failed_vars = set()
+    for stmt in fn.body:
+        mod = ast.Module(body=[stmt], type_ignores=[])
+        ast.fix_missing_locations(mod)
+        try:
+            exec(compile(mod, str(path), 'exec'), ns)
+        except Exception as exc:
+            if isinstance(exc, NameError) and getattr(exc, 'name', None) in failed_vars:
+                continue
+            if isinstance(stmt, ast.Assign):
+                for target in stmt.targets:
+                    for node in ast.walk(target):
+                        if isinstance(node, ast.Name):
+                            failed_vars.add(node.id)
+            snippet = lines[stmt.lineno - 1].strip() if 1 <= stmt.lineno <= len(lines) else ''
+            detail = f'{type(exc).__name__}: {exc}' if str(exc) else type(exc).__name__
+            failures.append(f'  line {stmt.lineno}: {detail}\n    {snippet}')
+    if failures:
+        print(f'FAIL: {len(failures)} check(s) failed in {path.name}:', file=sys.stderr)
+        for item in failures:
+            print(item, file=sys.stderr)
+        raise SystemExit(1)
     print('PASS: retained legacy consumer contracts, schema-2 native broker boundary and source-level owner adapters')
 
 if __name__ == '__main__':

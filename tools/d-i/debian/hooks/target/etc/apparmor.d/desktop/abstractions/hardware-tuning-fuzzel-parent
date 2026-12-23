@@ -1,3 +1,0 @@
-# Installed only with a gated tuning backend. Child completion, not hardware access.
-signal (send) set=(chld) peer=hardware-tuning-client,
-signal (receive) set=(term kill) peer=hardware-tuning-client,

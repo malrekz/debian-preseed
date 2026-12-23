@@ -1,4 +1,4 @@
-"""Pure release archive tests. No compiler, network, or vendor program runs."""
+"""Pure release archive and binary tests. No compiler, network, or vendor program runs."""
 
 import hashlib
 import importlib.util
@@ -17,10 +17,20 @@ build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
 
 
-def elf():
+def elf(loader=None):
+    if loader is None:
+        header = struct.pack('<16sHHIQQQIHHHHHH', b'\x7fELF\x02\x01\x01' + b'\0'*9,
+                             2, 62, 1, 0x400040, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+        return header + struct.pack('<IIQQQQQQ', 1, 5, 0, 0x400000, 0, 120, 120, 4096)
+    ph_size = 56 * 2
+    interp_offset = 64 + ph_size
+    total = interp_offset + len(loader)
     header = struct.pack('<16sHHIQQQIHHHHHH', b'\x7fELF\x02\x01\x01' + b'\0'*9,
-                         2, 62, 1, 0x400040, 64, 0, 0, 64, 56, 1, 0, 0, 0)
-    return header + struct.pack('<IIQQQQQQ', 1, 5, 0, 0x400000, 0, 120, 120, 4096)
+                         3, 62, 1, 0x400040, 64, 0, 0, 64, 56, 2, 0, 0, 0)
+    load_ph = struct.pack('<IIQQQQQQ', 1, 5, 0, 0x400000, 0, total, total, 4096)
+    interp_ph = struct.pack('<IIQQQQQQ', 3, 4, interp_offset, 0x400000 + interp_offset,
+                            0, len(loader), len(loader), 1)
+    return header + load_ph + interp_ph + loader
 
 
 class HevSourceTests(unittest.TestCase):
@@ -39,7 +49,7 @@ class HevSourceTests(unittest.TestCase):
         return path
 
     def extract(self, path, output, digest=None):
-        build.extract_source(path, output, "hev-socks5-tproxy", "2.14.0",
+        build.extract_source(path, output, "hev-socks5-tproxy", "2.15.0",
                              digest or hashlib.sha256(path.read_bytes()).hexdigest(),
                              16777216, 67108864)
 
@@ -53,16 +63,20 @@ class HevSourceTests(unittest.TestCase):
         self.assertIn("stage_target_native_hev_engines", fresh)
         builder = security.split("stage_target_native_hev_engines() (", 1)[1].split("\n)\n", 1)[0]
         self.assertIn('[ "$hev_arch" = amd64 ] || installer_fatal', builder)
+        self.assertIn('if [ "$hev_source_build" = 1 ]; then', builder)
         self.assertLess(builder.index("installer_artifact_restore_wait"), builder.index("source_network_acquisition_allowed"))
         self.assertLess(builder.index("source_network_acquisition_allowed"), builder.index("download pinned"))
         self.assertLess(builder.index("authenticate and extract"), builder.index("installer_artifact_publish_verified"))
         self.assertIn("hev_unshare=$(target_real_unshare_command) || exit $?", builder)
         self.assertIn('"$hev_unshare" --net --', builder)
         self.assertIn("verify amd64", builder)
+        self.assertIn("download pinned $hev_name binary", builder)
+        self.assertIn("authenticate and verify amd64 $hev_name binary", builder)
+        self.assertIn('"$hev_stage/source-build.py" binary', builder)
         offline = (seed / "scripts/common/modules/offline-snapshot.sh").read_text()
         inventory = offline.split("offline_selection_direct_artifacts() (", 1)[1].split("\n)\n", 1)[0]
         self.assertIn('installer_hev_source_select "$hev_role" || exit 1', inventory)
-        self.assertIn("for hev_role in tproxy tunnel; do", inventory)
+        self.assertIn("for hev_role in tproxy tunnel server; do", inventory)
 
     def test_all_desktop_roles_supply_native_build_prerequisites(self):
         suite_root = Path(__file__).resolve().parents[2]
@@ -83,20 +97,48 @@ class HevSourceTests(unittest.TestCase):
                 self.assertTrue(role_required <= selected, (suite, role, role_required - selected))
 
     def test_exact_pinned_source(self):
-        for prefix in ("", "hev-socks5-tproxy-2.14.0/"):
-            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as work:
+        for engine, prefix in (
+            ("hev-socks5-tproxy", ""),
+            ("hev-socks5-tproxy", "hev-socks5-tproxy-2.15.0/"),
+            ("hev-socks5-server", "hev-socks5-server-2.15.0/"),
+        ):
+            with self.subTest(engine=engine, prefix=prefix), tempfile.TemporaryDirectory() as work:
                 root = Path(work)
                 path = self.bundle(root, [
                     (prefix + "Makefile", b"all:\n", tarfile.REGTYPE),
                     (prefix + "src/main.c", b"int main(void) {return 0;}", tarfile.REGTYPE),
-                    (prefix + "third-part/lib/x.c", b"int x;", tarfile.REGTYPE),
+                    (prefix + "bin/" + engine, elf(), tarfile.REGTYPE),
                 ])
-                self.extract(path, root / "source")
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                build.extract_source(path, root / "source", engine, "2.15.0",
+                                     digest, 16777216, 67108864)
                 self.assertTrue((root / "source/Makefile").is_file())
-                self.assertFalse((root / "source/bin/hev-socks5-tproxy").exists())
+                self.assertTrue((root / "source/bin" / engine).is_file())
                 with self.assertRaises(ValueError):
-                    self.extract(path, root / "wrong", "0" * 64)
+                    build.extract_source(path, root / "wrong", engine, "2.15.0",
+                                         "0" * 64, 16777216, 67108864)
                 self.assertFalse((root / "wrong").exists())
+
+    def test_verify_binary_authenticates_digest_and_elf(self):
+        for engine in ("hev-socks5-tproxy", "hev-socks5-server"):
+            for loader in (None, b"/lib64/ld-linux-x86-64.so.2\0", b"/lib/ld-musl-x86_64.so.1\0"):
+                with self.subTest(engine=engine, loader=loader), tempfile.TemporaryDirectory() as work:
+                    binary = Path(work) / f"{engine}-linux-x86_64"
+                    data = elf(loader)
+                    binary.write_bytes(data)
+                    binary.chmod(0o600)
+                    digest = hashlib.sha256(data).hexdigest()
+                    build.verify_binary(binary, engine, digest, 16777216)
+                    with self.assertRaises(ValueError):
+                        build.verify_binary(binary, engine, "0" * 64, 16777216)
+        with tempfile.TemporaryDirectory() as work:
+            binary = Path(work) / "foreign-loader"
+            data = elf(b"/tmp/foreign-loader.so\0")
+            binary.write_bytes(data)
+            binary.chmod(0o600)
+            with self.assertRaises(ValueError):
+                build.verify_binary(binary, "hev-socks5-tunnel",
+                                    hashlib.sha256(data).hexdigest(), 16777216)
 
     def test_engine_program_headers(self):
         with tempfile.TemporaryDirectory() as work:
@@ -120,7 +162,7 @@ class HevSourceTests(unittest.TestCase):
             [("hardlink", b"", tarfile.LNKTYPE)],
             [("same", b"x", tarfile.REGTYPE), ("./same", b"y", tarfile.REGTYPE)],
             [(".git/config", b"x", tarfile.REGTYPE)],
-            [("Makefile", b"x", tarfile.REGTYPE)],
+            [("README.md", b"x", tarfile.REGTYPE)],
         ]:
             with self.subTest(entries=entries), tempfile.TemporaryDirectory() as work:
                 root = Path(work)

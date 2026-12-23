@@ -60,21 +60,82 @@ installer_plan_value() {
         for path in sorted((PROFILES / 'desktop').glob('*.env')):
             self.assertNotIn('TUN2SOCKS_', path.read_text())
             policy = {**self.policy, **release_data(path)}
+            self.assertEqual(policy['HEV_TPROXY_SOURCE_BUILD'], '0')
+            self.assertEqual(policy['HEV_TUNNEL_SOURCE_BUILD'], '0')
+            self.assertEqual(policy['HEV_SERVER_SOURCE_BUILD'], '0')
             result = self.invoke('offline_selection_direct_artifacts\n', policy)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.decode().splitlines(), [
                 policy['HEV_TPROXY_SHA256'] + '|16777216',
                 policy['HEV_TUNNEL_SHA256'] + '|16777216',
+                policy['HEV_SERVER_SHA256'] + '|16777216',
             ])
+        source_both = self.invoke(
+            'offline_selection_direct_artifacts\n',
+            {**self.policy, 'HEV_TPROXY_SOURCE_BUILD': '1',
+             'HEV_TUNNEL_SOURCE_BUILD': '1', 'HEV_SERVER_SOURCE_BUILD': '1'},
+        )
+        self.assertEqual(source_both.returncode, 0, source_both.stderr)
+        self.assertEqual(source_both.stdout.decode().splitlines(), [
+            self.policy['HEV_TPROXY_SOURCE_SHA256'] + '|16777216',
+            self.policy['HEV_TUNNEL_SOURCE_SHA256'] + '|16777216',
+            self.policy['HEV_SERVER_SOURCE_SHA256'] + '|16777216',
+        ])
+        mixed = self.invoke(
+            'offline_selection_direct_artifacts\n',
+            {**self.policy, 'HEV_TPROXY_SOURCE_BUILD': '1',
+             'HEV_TUNNEL_SOURCE_BUILD': '0', 'HEV_SERVER_SOURCE_BUILD': '0'},
+        )
+        self.assertEqual(mixed.returncode, 0, mixed.stderr)
+        self.assertEqual(mixed.stdout.decode().splitlines(), [
+            self.policy['HEV_TPROXY_SOURCE_SHA256'] + '|16777216',
+            self.policy['HEV_TUNNEL_SHA256'] + '|16777216',
+            self.policy['HEV_SERVER_SHA256'] + '|16777216',
+        ])
         server = self.invoke('offline_selection_direct_artifacts\n', role='server')
         self.assertEqual(server.returncode, 0, server.stderr)
         self.assertEqual(server.stdout, b'')
         for change in (
+                {'HEV_TPROXY_SOURCE_BUILD': ''},
+                {'HEV_TPROXY_SOURCE_BUILD': '2'},
+                {'HEV_TUNNEL_SOURCE_BUILD': 'true'},
+                {'HEV_SERVER_SOURCE_BUILD': ''},
+                {'HEV_SERVER_SOURCE_BUILD': 'true'},
                 {'HEV_TPROXY_SHA256': 'wrong'},
+                {'HEV_TUNNEL_SHA256': 'wrong'},
+                {'HEV_SERVER_SHA256': 'wrong'},
+                {'HEV_TPROXY_URL': 'https://example.invalid/hev-socks5-tproxy-linux-x86_64'},
+                {'HEV_TUNNEL_URL': 'https://example.invalid/hev-socks5-tunnel-linux-x86_64'},
+                {'HEV_SERVER_URL': 'https://example.invalid/hev-socks5-server-linux-x86_64'},
+                {'HEV_TPROXY_SOURCE_BUILD': '1', 'HEV_TPROXY_SOURCE_SHA256': 'wrong'},
+                {'HEV_TUNNEL_SOURCE_BUILD': '1', 'HEV_TUNNEL_SOURCE_SHA256': 'wrong'},
+                {'HEV_SERVER_SOURCE_BUILD': '1', 'HEV_SERVER_SOURCE_SHA256': 'wrong'},
+                {'HEV_TPROXY_SOURCE_BUILD': '1', 'HEV_TPROXY_SOURCE_URL': 'https://example.invalid/hev-socks5-tproxy-2.15.0.tar.xz'},
+                {'HEV_SERVER_SOURCE_BUILD': '1', 'HEV_SERVER_SOURCE_URL': 'https://example.invalid/hev-socks5-server-2.15.0.tar.xz'},
                 {'HEV_TUNNEL_VERSION': 'latest'},
                 {'HEV_TPROXY_VERSION': 'latest'},
-                {'HEV_TUNNEL_SHA256': 'wrong'}):
+                {'HEV_SERVER_VERSION': 'latest'}):
             result = self.invoke('offline_selection_direct_artifacts\n',
                                  {**self.policy, **change})
-            self.assertNotEqual(result.returncode, 0)
+            self.assertNotEqual(result.returncode, 0, change)
             self.assertEqual(result.stdout, b'')
+
+    def test_runtime_proxy_server_selector_fails_closed(self):
+        selector = definition('scripts/common/modules/app-veth-identity.sh',
+                              'installer_runtime_proxy_server_driver')
+        for value, expected in (('hev', 'hev-socks5-server'), ('3proxy', '3proxy')):
+            result = subprocess.run(
+                ['/bin/sh', '-eu', '-c', selector + 'installer_runtime_proxy_server_driver\n'],
+                env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'RUNTIME_PROXY_SERVER': value},
+                capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), expected)
+        for bad in ('', 'HEV', '3PROXY', 'hev ', 'squid'):
+            result = subprocess.run(
+                ['/bin/sh', '-eu', '-c', selector + 'installer_runtime_proxy_server_driver\n'],
+                env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'RUNTIME_PROXY_SERVER': bad},
+                capture_output=True, text=True, timeout=5,
+            )
+            self.assertNotEqual(result.returncode, 0, bad)
+            self.assertEqual(result.stdout, '')

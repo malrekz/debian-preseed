@@ -1138,6 +1138,8 @@ proc stageAdminHttpProxy*(state:NativeBootstrap; candidate:CandidateGeneration;
   ## Never started automatically because an application uses a proxy profile.
   let admin = selectedAdminHttp(candidate.proxy)
   if not admin.present: return
+  check(candidate.proxy.driver == pd3proxy,
+    "activation.admin_proxy","admin HTTP proxy requires 3proxy driver")
   check(state!=nil and state.adminProxyId==0 and wait!=nil and remainingMillis(deadline)>0,
     "activation.admin_proxy","admin HTTP proxy already staged or expired")
   let account=inputs.privateAccounts[parProxy]
