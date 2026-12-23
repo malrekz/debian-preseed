@@ -1,0 +1,280 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""Provision the Calix account in firstboot; deliver its secret at session startup.
+
+No network discovery happens here.
+The native application's normal startup completes its additive SQLite schema.
+"""
+import fcntl
+import json
+import os
+from pathlib import Path
+import pwd
+import sqlite3
+import stat
+import sys
+import tempfile
+import time
+import urllib.parse
+
+
+class Error(ValueError):
+    pass
+
+
+class Pending(Error):
+    pass
+
+
+def owned(path, *, directory=False, private=False):
+    info = path.lstat()
+    if (not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
+            or info.st_uid != os.getuid() or info.st_mode & (0o077 if private else 0o022)
+            or (not directory and info.st_nlink != 1)):
+        raise Error('unsafe Calix account state')
+    return info
+
+
+def make_directory(path, *, private=False):
+    if path == Path.home():
+        owned(path, directory=True)
+        return
+    make_directory(path.parent)
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    else:
+        sync_directory(path.parent)
+    owned(path, directory=True, private=private)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def private_json(path):
+    before = owned(path, private=True)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        pinned = os.fstat(stream.fileno())
+        if (pinned.st_dev, pinned.st_ino) != (before.st_dev, before.st_ino):
+            raise Error('Fruux state identity changed')
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise Error('Fruux state exceeds limit')
+    return json.loads(raw), before
+
+
+def server_value(value):
+    if not isinstance(value, str) or not value:
+        raise Error('invalid calendar server')
+    parsed = urllib.parse.urlsplit(value)
+    if (parsed.scheme != 'https' or not parsed.hostname or parsed.username
+            or parsed.password or parsed.query or parsed.fragment
+            or parsed.port not in (None, 443) or parsed.path not in ('', '/')):
+        raise Error('invalid calendar server')
+    return value.rstrip('/')
+
+
+def publish_state(config, username, server, stage):
+    destination = config / 'fruux-state.json'
+    if destination.exists() or destination.is_symlink():
+        owned(destination, private=True)
+    fd, temporary = tempfile.mkstemp(prefix='.fruux-state-', dir=config)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write((json.dumps({'version': 1, 'server': server,
+                                      'username': username, 'stage': stage}) + '\n').encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+        sync_directory(config)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def complete(config, bootstrap):
+    # A permanent, non-secret receipt makes interrupted secondboot cleanup
+    # repeatable. It never authorizes execution of user-owned code as root.
+    if bootstrap.exists() or bootstrap.is_symlink():
+        raise Pending('Fruux credential delivery is pending')
+    try:
+        account, _ = private_json(config / 'fruux-account.json')
+        state, _ = private_json(config / 'fruux-state.json')
+    except FileNotFoundError:
+        raise Pending('Fruux completion is pending') from None
+    if (not isinstance(account, dict) or set(account) != {'version', 'username', 'server'}
+            or account.get('version') != 1 or server_value(account.get('server')) != account.get('server')
+            or not isinstance(account.get('username'), str) or not account['username']
+            or state != {**account, 'stage': 'credentials-ready'}):
+        raise Error('invalid Fruux completion receipt')
+    # A prior unlink may have succeeded before its directory fsync failed.
+    # Prove the current absence durable before cleanup can retire boot assets.
+    sync_directory(config)
+
+
+def main():
+    args = sys.argv[1:]
+    if os.getuid() == 0 or os.getuid() != os.geteuid() or args not in (["--provision"], ["--install-secret"], ["--check-complete"]):
+        raise Error('Fruux setup requires the desktop account')
+    provision_only = args == ["--provision"]
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    if home != Path.home():
+        raise Error('Calix home identity mismatch')
+    # The managed units deliberately use these default XDG paths.
+    config = home / '.config/calix'
+    path = config / 'fruux-bootstrap.json'
+    owned(home, directory=True)
+    owned(home / '.config', directory=True)
+    owned(config, directory=True, private=True)
+    lock = os.open(config / '.fruux-bootstrap.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(lock)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise Error('unsafe Fruux setup lock')
+        # Firstboot and the automatic credential publisher use one owner lock.
+        deadline = time.monotonic() + 50
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Error('Fruux setup remains busy') from None
+                time.sleep(0.1)
+        if not path.exists() and not path.is_symlink():
+            complete(config, path)
+            return
+        if args == ['--check-complete']:
+            raise Pending('Fruux credential delivery is pending')
+        data, before = private_json(path)
+        if not isinstance(data, dict) or set(data) != {'username', 'password'}:
+            raise Error('invalid Fruux input shape')
+        username, password = data['username'], data['password']
+        if (not isinstance(username, str) or not isinstance(password, str)
+                or not 1 <= len(username.encode()) <= 4096 or not 1 <= len(password.encode()) <= 4096
+                or username != username.strip() or ':' in username
+                or any(ord(c) < 32 or ord(c) == 127 for c in username) or '\0' in password):
+            raise Error('invalid Fruux input values')
+        account, _ = private_json(config / 'fruux-account.json')
+        server = server_value(account.get('server'))
+        expected = {'version': 1, 'server': server, 'username': username}
+        if account != expected:
+            raise Error('Fruux account identity differs from installer input')
+        if not provision_only:
+            state, _ = private_json(config / 'fruux-state.json')
+            if state not in ({**expected, 'stage': 'account-provisioned'},
+                             {**expected, 'stage': 'credentials-ready'}):
+                raise Error('Fruux firstboot completion is missing')
+        token = 'caldav-password:' + server + '|' + username.lower()
+        make_directory(home / '.local/share/calix', private=True)
+        database = home / '.local/share/calix/calix.sqlite3'
+        if provision_only and not database.exists():
+            fd = os.open(database, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            os.close(fd)
+        owned(database, private=True)
+        for suffix in ('-wal', '-shm', '-journal'):
+            sidecar = Path(str(database) + suffix)
+            if sidecar.exists() or sidecar.is_symlink():
+                owned(sidecar, private=True)
+        connection = sqlite3.connect(database if provision_only else database.as_uri() + '?mode=ro',
+                                     timeout=5, uri=not provision_only)
+        try:
+            connection.execute('PRAGMA trusted_schema=OFF')
+            if provision_only:
+                connection.execute('PRAGMA synchronous=FULL')
+                connection.execute('BEGIN IMMEDIATE')
+                connection.execute('''CREATE TABLE IF NOT EXISTS accounts (
+                    id INTEGER PRIMARY KEY, provider TEXT NOT NULL, provider_account_id TEXT NOT NULL,
+                    display_name TEXT NOT NULL, token_key TEXT NOT NULL, server_url TEXT,
+                    last_sync_at TEXT, last_sync_error TEXT)''')
+            columns = {row[1] for row in connection.execute('PRAGMA table_info(accounts)')}
+            if not {'id', 'provider', 'provider_account_id', 'display_name', 'token_key', 'server_url',
+                    'last_sync_at', 'last_sync_error'} <= columns:
+                raise Error('unsupported Calix account schema')
+            existing = connection.execute('SELECT token_key FROM accounts WHERE provider=? AND provider_account_id=? AND server_url=?',
+                                          ('caldav', username, server)).fetchall()
+            identities = connection.execute('SELECT provider,provider_account_id,server_url FROM accounts WHERE token_key=?',
+                                            (token,)).fetchall()
+            if identities and identities != [('caldav', username, server)]:
+                raise Error('Calix keyring token belongs to a different account row')
+            if existing and existing != [(token,)]:
+                raise Error('existing Calix account identity differs')
+            if not existing and not provision_only:
+                raise Error('Fruux account was not provisioned during firstboot')
+            if not existing:
+                connection.execute('INSERT INTO accounts (provider,provider_account_id,display_name,token_key,server_url) VALUES (?,?,?,?,?)',
+                                   ('caldav', username, 'Fruux', token, server))
+            connection.commit()
+        finally:
+            connection.close()
+        # Firstboot publishes the complete account without a bus, display or keyring.
+        fd = os.open(database, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        sync_directory(database.parent)
+        if provision_only:
+            publish_state(config, username, server, 'account-provisioned')
+            return
+        # The unit's start deadline bounds keyring unlock prompts and all GI I/O.
+        import gi
+        gi.require_version('Secret', '1')
+        from gi.repository import Secret
+        from labwc_fruux_secret import open_managed_wallet
+        wallet = open_managed_wallet()
+        service = wallet.service
+        schema = Secret.Schema.new('org.freedesktop.Secret.Generic', Secret.SchemaFlags.DONT_MATCH_NAME,
+                                   {'service': Secret.SchemaAttributeType.STRING,
+                                    'username': Secret.SchemaAttributeType.STRING})
+        attributes = {'service': 'com.ianswope.Calix', 'username': token}
+
+        def items():
+            return service.search_sync(schema, attributes, Secret.SearchFlags.ALL |
+                                       Secret.SearchFlags.UNLOCK | Secret.SearchFlags.LOAD_SECRETS, None)
+
+        saved = items()
+        if len(saved) > 1:
+            raise Error('ambiguous Calix keyring account')
+        if saved:
+            value = saved[0].get_secret()
+            if value is None or value.get_text() != password:
+                raise Error('existing Calix password differs; installer input retained')
+        else:
+            wallet.verify()
+            value = Secret.Value.new(password, -1, 'text/plain')
+            if not service.store_sync(schema, attributes, Secret.COLLECTION_DEFAULT,
+                                      'Calix Fruux calendar', value, None):
+                raise Error('Calix keyring write failed')
+        saved = items()
+        if len(saved) != 1 or saved[0].get_secret() is None or saved[0].get_secret().get_text() != password:
+            raise Error('Calix keyring readback failed')
+        wallet.verify()
+        # Only automatic session delivery touches Secret Service. Account
+        # configuration above is read-only in this mode and already exists.
+        after = owned(path, private=True)
+        if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (
+                before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns):
+            raise Error('Fruux input changed during setup')
+        # Publish readiness before unlinking. If interrupted, plaintext still
+        # present always defers cleanup and delivery safely checks readback again.
+        publish_state(config, username, server, 'credentials-ready')
+        path.unlink()
+        sync_directory(config)
+    finally:
+        os.close(lock)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Pending:
+        raise SystemExit(75) from None
+    except Exception:
+        print('calix-fruux-bootstrap: automatic provisioning or credential delivery incomplete; private input retained if present', file=sys.stderr)
+        raise SystemExit(1) from None

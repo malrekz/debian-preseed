@@ -1,0 +1,3186 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""Publish the host's signed, flat APT repository; never run apt or dpkg installs.
+
+The inbox is private, pool objects are immutable, and a single current symlink
+commits both the catalogue and its signed indexes. Old by-hash indexes and pool
+objects deliberately remain usable by concurrent/cached APT readers.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import copy
+import datetime
+import email.utils
+import email.message
+import errno
+import fcntl
+import fnmatch
+import functools
+import gzip
+import hashlib
+import hmac
+import io
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import selectors
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.parse
+import uuid
+import xml.etree.ElementTree as ET
+import zlib
+
+# These ceilings are rendered from shared-de.env. Keep package, archive, and
+# expanded-tree budgets separate so each trust boundary has an explicit cap.
+MAX_DEB = __INSTALLER_SOFTWARE_APT_REPO_LOCAL_DEB_MAXIMUM_BYTES__
+MAX_ARCHIVE = __INSTALLER_SOFTWARE_APT_REPO_LOCAL_ARCHIVE_MAXIMUM_BYTES__
+MAX_EXTRACTED = __INSTALLER_SOFTWARE_APT_REPO_LOCAL_EXTRACTED_MAXIMUM_BYTES__
+MAX_CONTROL = __INSTALLER_SOFTWARE_APT_REPO_LOCAL_CONTROL_MAXIMUM_BYTES__
+MAX_HEADERS = __INSTALLER_SOFTWARE_APT_REPO_LOCAL_HEADERS_MAXIMUM_BYTES__
+MAX_METADATA = __INSTALLER_SOFTWARE_APT_REPO_LOCAL_METADATA_MAXIMUM_BYTES__
+ENV = {"PATH": "__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin", "HOME": "__INSTALLER_PATH_DIR_ROOT_HOME__", "LC_ALL": "C.UTF-8"}
+NAME = re.compile(r"[a-z0-9][a-z0-9+.-]+\Z")
+ARCH = re.compile(r"[a-z0-9][a-z0-9-]{0,31}\Z")
+VERSION = re.compile(r"[0-9][A-Za-z0-9.+:~\-]{0,127}\Z")
+OPERATION_DEADLINE = time.monotonic() + 7200
+REQUEST_SECONDS = 900
+LOCK_SECONDS = 120
+POOL_PATH = re.compile(r"pool/[a-z0-9][a-z0-9+.-]+/[0-9a-f]{64}/[A-Za-z0-9_.+:~-]+\.deb\Z")
+INDEX_FIELDS = {"filename", "size", "md5sum", "sha1", "sha256", "sha512"}
+
+
+class Error(Exception):
+    """A rejected input or a failed repository transaction."""
+
+
+class CommandFailure(Error):
+    def __init__(self, message: str, returncode: int):
+        super().__init__(message)
+        self.returncode = returncode
+
+
+class OutcomeUnknown(Error):
+    """A worker might still own its workspace; preserve it for reconciliation."""
+
+
+@contextlib.contextmanager
+def vendor_workspace(inbox: Path, app: str):
+    directory = Path(tempfile.mkdtemp(prefix=f'.vendor-{app}-', dir=inbox))
+    retained = False
+    try:
+        yield directory
+    except OutcomeUnknown as error:
+        retained = True
+        raise OutcomeUnknown(f'{error}; vendor workspace retained at {directory}') from error
+    finally:
+        if not retained:
+            shutil.rmtree(directory)
+
+
+def warn(message: str) -> None:
+    print(f"apt-repo-local: {message}", file=sys.stderr)
+
+
+def checked_file(path: Path, *, private: bool = True, limit: int | None = MAX_DEB, single_link: bool = True) -> int:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    st = os.fstat(fd)
+    if (not stat.S_ISREG(st.st_mode) or (single_link and st.st_nlink != 1)
+            or (limit is not None and st.st_size > limit)
+            or (private and (st.st_uid != 0 or st.st_mode & 0o022))):
+        os.close(fd)
+        raise Error(f"unsafe regular file: {path}")
+    return fd
+
+
+def read_bytes(path: Path, limit: int = MAX_CONTROL) -> bytes:
+    with os.fdopen(checked_file(path, limit=limit), "rb") as stream:
+        data = stream.read(limit + 1)
+        if len(data) > limit:
+            raise Error(f"file exceeds limit: {path}")
+        return data
+
+
+def safe_dir(path: Path, mode: int = 0o755) -> None:
+    # Check each existing ancestor, not only the final component. The production
+    # roots are fixed; callers cannot redirect privileged writes with an env var.
+    for parent in reversed((path, *path.parents)):
+        try:
+            st = parent.lstat()
+        except FileNotFoundError:
+            created_mode = mode if parent == path else 0o755
+            parent.mkdir(mode=created_mode)
+            os.chmod(parent, created_mode)
+            st = parent.lstat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+            raise Error(f"unsafe repository directory: {parent}")
+        if parent == path and stat.S_IMODE(st.st_mode) != mode:
+            os.chmod(parent, mode)
+
+
+def fsync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic_bytes(path: Path, data: bytes, mode: int = 0o644) -> None:
+    if path.exists() or path.is_symlink():
+        fd = checked_file(path)
+        os.close(fd)
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            os.fchmod(stream.fileno(), mode)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+        fsync_dir(path.parent)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def _child_limits(file_limit: int | None) -> None:
+    if file_limit is not None:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def run(argv: list[str], *, timeout: int | None = 180, limit: int = MAX_CONTROL,
+        env: dict[str, str] | None = None, file_limit: int | None = MAX_CONTROL) -> bytes:
+    remaining = OPERATION_DEADLINE - time.monotonic()
+    if remaining <= 0:
+        raise Error("repository operation deadline exhausted")
+    timeout = remaining if timeout is None else min(timeout, remaining)
+    # Capture into bounded files rather than allocating unbounded child output.
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=out,
+                                  stderr=err, env=env or ENV, timeout=timeout,
+                                  check=False, preexec_fn=functools.partial(_child_limits, file_limit))
+        except subprocess.TimeoutExpired as exc:
+            raise Error(f"{Path(argv[0]).name} timed out") from exc
+        out.seek(0)
+        result = out.read(limit + 1)
+        err.seek(0)
+        detail = err.read(4096).decode("utf-8", "replace").strip()
+        detail = re.sub(r"https?://[^\s]+", "[redacted-url]", detail)
+        if proc.returncode or len(result) > limit:
+            raise CommandFailure(f"{Path(argv[0]).name} failed ({proc.returncode}): {detail}", proc.returncode)
+        return result
+
+
+def newer(left: str, right: str) -> bool:
+    proc = subprocess.run(["__INSTALLER_PATH_DIR_USR__/bin/dpkg", "--compare-versions", left, "gt", right],
+                          env=ENV, stdin=subprocess.DEVNULL, capture_output=True,
+                          timeout=10, check=False)
+    if proc.returncode not in (0, 1):
+        raise Error("invalid Debian version comparison")
+    return proc.returncode == 0
+
+
+def digest_file(path: Path) -> str:
+    with os.fdopen(checked_file(path), "rb") as stream:
+        digest = hashlib.sha256()
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+        return digest.hexdigest()
+
+
+def file_identity(value: os.stat_result) -> tuple[int, ...]:
+    return (value.st_dev, value.st_ino, value.st_size,
+            value.st_mtime_ns, value.st_ctime_ns)
+
+
+def file_size(path: Path) -> int:
+    """Read protected artifact metadata without rescanning published bytes."""
+    with os.fdopen(checked_file(path), "rb") as stream:
+        return os.fstat(stream.fileno()).st_size
+
+
+def parse_control(raw: bytes) -> dict[str, str]:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError as exc:
+        raise Error("control metadata is not UTF-8") from exc
+    if "\0" in text or "\r" in text or len(raw) > MAX_CONTROL:
+        raise Error("invalid control metadata")
+    fields: dict[str, str] = {}
+    seen: set[str] = set()
+    key = ""
+    for line in text.rstrip("\n").split("\n"):
+        if line.startswith((" ", "\t")) and key:
+            fields[key] += "\n" + line
+            continue
+        match = re.fullmatch(r"([A-Za-z][A-Za-z0-9-]*):[ \t]*(.*)", line)
+        if not match or match[1].lower() in seen:
+            raise Error("duplicate or malformed control field")
+        key = match[1]
+        seen.add(key.lower())
+        fields[key] = match[2]
+    for name, pattern in (("Package", NAME), ("Version", VERSION), ("Architecture", ARCH)):
+        if not pattern.fullmatch(fields.get(name, "")):
+            raise Error(f"invalid or missing {name}")
+    run(["__INSTALLER_PATH_DIR_USR__/bin/dpkg", "--validate-version", fields["Version"]], timeout=10)
+    return fields
+
+
+def control_bytes(fields: dict[str, str]) -> bytes:
+    return ("\n".join(f"{key}: {value}" for key, value in fields.items()) + "\n").encode()
+
+
+def inspect_deb(path: Path, architectures: set[str]) -> dict[str, str]:
+    """Read the control fields needed to publish an APT index, once."""
+    with os.fdopen(checked_file(path), "rb") as stream:
+        before = file_identity(os.fstat(stream.fileno()))
+    fields = parse_control(run(["__INSTALLER_PATH_DIR_USR__/bin/dpkg-deb", "--field", str(path)]))
+    if fields["Architecture"] not in architectures | {"all"}:
+        raise Error(f"unsupported architecture: {fields['Architecture']}")
+    with os.fdopen(checked_file(path), "rb") as stream:
+        if file_identity(os.fstat(stream.fileno())) != before:
+            raise Error("package changed during inspection")
+    return fields
+
+
+def installer_path(value: str) -> str:
+    if (not re.fullmatch(r"/[A-Za-z0-9_./@%:+,~-]+", value)
+            or ".." in Path(value).parts or "//" in value or value == "/"):
+        raise Error("unsafe installer package path")
+    return value
+
+
+def installer_plan(path: Path) -> list[dict]:
+    """Read a bounded, data-only, single-operation installer package plan."""
+    text = read_bytes(path, 65536).decode("utf-8")
+    lines = text[:-1].split("\n")
+    if (re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text) or not text.endswith("\n") or not lines
+            or lines[0] != "installer-deb-plan-v1" or not 1 <= len(lines) - 1 <= 32):
+        raise Error("invalid installer package plan header or package count")
+    result = []
+    seen = set()
+    for line in lines[1:]:
+        values = line.split("\t")
+        if len(values) != 9:
+            raise Error("installer package plan must have nine fields per row")
+        source, packages, arch, executable, desktop, library, digest, version, label = values
+        names = packages.split(" ")
+        if (not names or any(not NAME.fullmatch(name) for name in names)
+                or len(set(names)) != len(names) or arch != "amd64"
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._+/-]{0,95}", label)):
+            raise Error("invalid installer package identity or label")
+        installer_path(source)
+        installer_path(executable)
+        for member in (desktop, library):
+            if member != "-":
+                installer_path(member)
+        if digest != "-" and not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise Error("invalid installer package SHA-256 expectation")
+        if version != "-" and not VERSION.fullmatch(version):
+            raise Error("invalid installer package version expectation")
+        if source in seen:
+            raise Error("duplicate installer package source")
+        seen.add(source)
+        result.append({"source": source, "packages": names, "architecture": arch,
+                       "executable": executable, "desktop_file": desktop,
+                       "runtime_library": library, "sha256": digest,
+                       "upstream_version": version, "label": label})
+    return result
+
+
+def remove_dependencies(depends: str, names: list[str]) -> str:
+    requested = set(names)
+    if not requested or any(not NAME.fullmatch(name) for name in requested):
+        raise Error("enter exact, unqualified Debian dependency names")
+    found: set[str] = set()
+    groups = []
+    for group in depends.replace("\n", " ").split(","):
+        alternatives = []
+        for atom in group.split("|"):
+            atom = atom.strip()
+            match = re.match(r"([a-z0-9][a-z0-9+.-]+)(?=[:\s(\[]|$)", atom)
+            if not match:
+                raise Error("cannot safely parse Depends")
+            if match[1] in requested:
+                found.add(match[1])
+            else:
+                alternatives.append(atom)
+        if alternatives:
+            groups.append(" | ".join(alternatives))
+    if requested - found:
+        raise Error("not present in Depends: " + ", ".join(sorted(requested - found)))
+    return ", ".join(groups)
+
+
+def ar_members(stream):
+    if stream.read(8) != b"!<arch>\n":
+        raise Error("invalid ar framing")
+    while header := stream.read(60):
+        if len(header) != 60 or header[58:] != b"`\n":
+            raise Error("invalid ar member header")
+        try:
+            name = header[:16].decode("ascii").strip().rstrip("/")
+            size = int(header[48:58].decode("ascii").strip())
+        except (ValueError, UnicodeError) as exc:
+            raise Error("invalid ar member") from exc
+        if not re.fullmatch(r"[A-Za-z0-9_.+-]+", name) or not 0 <= size <= MAX_DEB:
+            raise Error("unsupported ar member")
+        offset = stream.tell()
+        yield name, size, offset
+        stream.seek(offset + size + (size % 2))
+    if stream.tell() != os.fstat(stream.fileno()).st_size:
+        raise Error("truncated ar member")
+
+
+def ar_header(name: str, size: int) -> bytes:
+    if len(name) > 16 or size > MAX_DEB:
+        raise Error("ar member exceeds format bounds")
+    return f"{name:<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{size:<10}`\n".encode("ascii")
+
+
+def copy_deb_members(source, destination, archive_digest) -> list[tuple[str, int, str, str]]:
+    """Copy the exact unsigned ar bytes while calculating dpkg-sig records.
+
+    ar_members validates framing and offsets; only its tiny headers are
+    revisited. Each member body is read exactly once, including large data.tar.
+    The original header bytes and odd padding participate in SHA-256 but not
+    the per-member MD5/SHA-1 records.
+    """
+    records = []
+    seen = set()
+    write_hashed(destination, b"!<arch>\n", archive_digest)
+    for name, size, offset in ar_members(source):
+        if name in seen:
+            raise Error("duplicate Debian archive member")
+        seen.add(name)
+        source.seek(offset - 60)
+        header = source.read(60)
+        if len(header) != 60:
+            raise Error("truncated Debian archive header")
+        write_hashed(destination, header, archive_digest)
+        md5 = hashlib.md5()
+        sha1 = hashlib.sha1()
+        remaining = size
+        while remaining:
+            chunk = source.read(min(1024 * 1024, remaining))
+            if not chunk:
+                raise Error("truncated Debian archive member")
+            md5.update(chunk)
+            sha1.update(chunk)
+            write_hashed(destination, chunk, archive_digest)
+            remaining -= len(chunk)
+        if size % 2:
+            padding = source.read(1)
+            if len(padding) != 1:
+                raise Error("truncated Debian archive padding")
+            write_hashed(destination, padding, archive_digest)
+        records.append((name, size, sha1.hexdigest(), md5.hexdigest()))
+    return records
+
+
+def deb_signature_name(records: list[tuple[str, int, str, str]]) -> str:
+    existing = {name for name, _, _, _ in records}
+    for suffix in ("", *[str(number) for number in range(1000)]):
+        name = "_gpgorigin" + suffix
+        if name not in existing:
+            return name
+    raise Error("package already contains too many origin signatures")
+
+
+def dpkg_sig_metadata(records: list[tuple[str, int, str, str]], fingerprint: str) -> bytes:
+    lines = [
+        "Version: 4",
+        f"Signer: {fingerprint}",
+        "Date: " + email.utils.format_datetime(datetime.datetime.now(datetime.timezone.utc)),
+        "Role: origin",
+        "Files: ",
+    ]
+    lines.extend(f"\t{md5} {sha1} {size} {name}" for name, size, sha1, md5 in records)
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def package_signature_record(fingerprint: str) -> dict[str, str]:
+    return {"format": "dpkg-sig-v4", "role": "origin", "fingerprint": fingerprint}
+
+
+def write_hashed(stream, data: bytes, digest) -> None:
+    """Hash only bytes actually accepted by each write, including short writes."""
+    remaining = memoryview(data)
+    while remaining:
+        written = stream.write(remaining)
+        if not isinstance(written, int) or not 0 < written <= len(remaining):
+            raise Error("signed archive write made no progress")
+        digest.update(remaining[:written])
+        remaining = remaining[written:]
+
+
+def sign_deb_archive(source: Path, destination: Path, signing_home: Path,
+                     fingerprint: str, *, expected_identity: tuple[int, ...] | None = None
+                     ) -> tuple[str, str, tuple[int, ...]]:
+    """Sign protected bytes; return input/output SHA-256 and output identity."""
+    metadata = destination.with_name("." + destination.name + ".metadata")
+    signature = destination.with_name("." + destination.name + ".asc")
+    temporary = destination.with_name("." + destination.name + ".part")
+    try:
+        # The importer owns these root-only snapshots under its repository lock.
+        # Hold the input open across member hashing, signing and copying, and
+        # reject any replacement or mutation before digest reuse is possible.
+        with os.fdopen(checked_file(source), "rb") as old:
+            before = file_identity(os.fstat(old.fileno()))
+            if expected_identity is not None and before != expected_identity:
+                raise Error("private package changed before signing")
+            published_digest = hashlib.sha256()
+            with temporary.open("xb") as new:
+                records = copy_deb_members(old, new, published_digest)
+                if (new.tell() != before[2]
+                        or file_identity(os.fstat(old.fileno())) != before
+                        or file_identity(source.lstat()) != before):
+                    raise Error("private package changed during signing")
+                source_sha256 = published_digest.hexdigest()
+                signature_name = deb_signature_name(records)
+                metadata.write_bytes(dpkg_sig_metadata(records, fingerprint))
+                os.chmod(metadata, 0o600)
+                run([
+                    "__INSTALLER_PATH_DIR_USR__/bin/gpg", "--batch", "--no-options", "--no-tty",
+                    "--homedir", str(signing_home), "--local-user", fingerprint,
+                    "--digest-algo", "SHA256", "--output", str(signature),
+                    "--clearsign", str(metadata),
+                ])
+                signature_blob = read_bytes(signature, MAX_CONTROL)
+                if not signature_blob.startswith(b"-----BEGIN PGP SIGNED MESSAGE-----"):
+                    raise Error("local package signature is not an OpenPGP clear signature")
+                header = ar_header(signature_name, len(signature_blob))
+                padding = b"\n" if len(signature_blob) % 2 else b""
+                expected_size = before[2] + len(header) + len(signature_blob) + len(padding)
+                if expected_size > MAX_DEB:
+                    raise Error("signed package exceeds size limit")
+                if (file_identity(os.fstat(old.fileno())) != before
+                        or file_identity(source.lstat()) != before):
+                    raise Error("private package changed during signing")
+                # Include the exact appended ar header, clear signature and
+                # odd-length padding in the published digest, in write order.
+                for blob in (header, signature_blob, padding):
+                    write_hashed(new, blob, published_digest)
+                os.fchmod(new.fileno(), 0o644)
+                new.flush()
+                if os.fstat(new.fileno()).st_size != expected_size:
+                    raise Error("signed archive size differs from written bytes")
+                os.fsync(new.fileno())
+                os.replace(temporary, destination)
+                published = os.fstat(new.fileno())
+                identity = file_identity(published)
+                if (identity != file_identity(destination.lstat()) or published.st_nlink != 1
+                        or published.st_uid != 0 or published.st_mode & 0o022):
+                    raise Error("signed archive identity changed during publication")
+        return source_sha256, published_digest.hexdigest(), identity
+    finally:
+        metadata.unlink(missing_ok=True)
+        signature.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
+
+
+
+
+MAINTAINER_SCRIPTS = {"preinst", "postinst", "prerm", "postrm", "config"}
+EDIT_KEYS = {"remove_depends", "remove_depends_patterns", "remove_paths",
+             "remove_vendor_apt", "drop_maintainer_scripts", "managed_assets"}
+PUBLIC_POLICY_KEYS = EDIT_KEYS - {"managed_assets"} | {"automatic", "url"}
+
+
+def archive_name(value: str) -> str:
+    while value.startswith("./"):
+        value = value[2:]
+    if value in ("", "."):
+        return "."
+    path = Path(value)
+    if path.is_absolute() or ".." in path.parts or "\0" in value or "\n" in value:
+        raise Error("unsafe package archive path")
+    return str(path)
+
+
+def policy_digest(policy: dict) -> str:
+    edits = {key: policy[key] for key in sorted(EDIT_KEYS) if key in policy and policy[key]}
+    return hashlib.sha256(json.dumps(edits, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def validate_policy(policy: dict) -> dict:
+    if not isinstance(policy, dict):
+        raise Error("package policy must be an object")
+    allowed = PUBLIC_POLICY_KEYS | {"managed_assets", "configured", "local_revision", "source", "tracking", "adapter", "binary_revision"}
+    if set(policy) - allowed:
+        raise Error("unknown package policy fields: " + ", ".join(sorted(set(policy) - allowed)))
+    for key in ("automatic", "configured", "remove_vendor_apt"):
+        if key in policy and type(policy[key]) is not bool:
+            raise Error(f"{key} must be a boolean")
+    for key in ("local_revision", "binary_revision"):
+        if key in policy and (type(policy[key]) is not int or not 0 <= policy[key] <= 1000000000):
+            raise Error(f"invalid {key}")
+    for key in ("remove_depends", "remove_depends_patterns", "remove_paths", "drop_maintainer_scripts"):
+        values = policy.get(key, [])
+        if not isinstance(values, list) or len(values) > 512 or any(not isinstance(v, str) or len(v) > 512 for v in values):
+            raise Error(f"invalid {key}")
+        for value in values:
+            if key == "remove_depends" and not NAME.fullmatch(value):
+                raise Error("use exact unqualified dependency names")
+            if key == "remove_depends_patterns" and not re.fullmatch(r"[a-z0-9*?+.-]+", value):
+                raise Error("invalid dependency pattern")
+            if key == "remove_paths" and (not value.startswith("/") or archive_name(value[1:]) == "."):
+                raise Error("use an exact absolute package path")
+            if key == "drop_maintainer_scripts" and value not in MAINTAINER_SCRIPTS | {"triggers"}:
+                raise Error("invalid maintainer script name")
+    if policy.get("managed_assets") not in (None, "chatgpt-v1"):
+        raise Error("unsupported managed asset policy")
+    if "url" in policy:
+        if not isinstance(policy["url"], str):
+            raise Error("url must be a string")
+        https_url(policy["url"])
+    return copy.deepcopy(policy)
+
+
+def vendor_apt_path(name: str) -> bool:
+    return (name == "etc/apt/sources.list" or
+            name.startswith(("etc/apt/sources.list.d/", "etc/apt/keyrings/", "etc/apt/trusted.gpg.d/", "usr/share/keyrings/")) or
+            name == "etc/apt/trusted.gpg")
+
+
+def vendor_apt_script(blob: bytes) -> bool:
+    # Never delete individual shell lines/blocks: that can silently change
+    # control flow. Fail closed and require an explicit, persisted script review.
+    return bool(re.search(rb"(?:sources\.list|/keyrings/|trusted\.gpg|apt-key|add-apt-repository|apt-add-repository)", blob))
+
+
+class StreamReader:
+    """A bounded tar stream with no wall-clock package-transfer deadline."""
+    def __init__(self, stream):
+        self.stream = stream
+
+    def __enter__(self):
+        self.selector = selectors.DefaultSelector()
+        try:
+            self.selector.register(self.stream, selectors.EVENT_READ)
+        except BaseException:
+            self.selector.close()
+            raise
+        return self
+
+    def __exit__(self, *error):
+        self.selector.close()
+
+    def read(self, size: int) -> bytes:
+        if size == 0:
+            return b''
+        if size < 0:
+            raise Error('unbounded package stream read')
+        if not self.selector.select():
+            raise Error('package payload stream became unavailable')
+        return os.read(self.stream.fileno(), min(size, 65536))
+
+
+def rewrite_data(source: Path, destination: Path, policy: dict,
+                 assets: dict[str, bytes], removed: set[str]) -> None:
+    """Stream archive members, never extract paths or execute package scripts."""
+    command = ["__INSTALLER_PATH_DIR_USR__/bin/dpkg-deb", "--fsys-tarfile", str(source)]
+    with tempfile.TemporaryFile() as errors, destination.open("xb") as output:
+        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=errors, env=ENV, preexec_fn=functools.partial(_child_limits, MAX_CONTROL))
+        try:
+            with StreamReader(proc.stdout) as reader, \
+                    gzip.GzipFile(fileobj=output, mode="wb", filename="", mtime=0,
+                                  compresslevel=1) as compressed:
+                with tarfile.open(fileobj=compressed, mode="w|", format=tarfile.GNU_FORMAT) as new:
+                    with tarfile.open(fileobj=reader, mode="r|") as old:
+                        seen, non_directories, total, count = set(), set(), 0, 0
+                        for item in old:
+                            old.members.clear()
+                            name = archive_name(item.name)
+                            count += 1
+                            total += item.size
+                            if count > 200000 or total > MAX_EXTRACTED or name in seen:
+                                raise Error("duplicate or oversized data archive")
+                            seen.add(name)
+                            if not item.isdir():
+                                non_directories.add(name)
+                            if any(str(parent) in non_directories for parent in Path(name).parents):
+                                raise Error("package member has a non-directory parent")
+                            if not (item.isfile() or item.isdir() or item.issym() or item.islnk()):
+                                raise Error("special file in package payload")
+                            drop = ("/" + name in policy.get("remove_paths", []) or
+                                    policy.get("remove_vendor_apt") and vendor_apt_path(name))
+                            if drop and not item.isdir():
+                                removed.add(name)
+                                continue
+                            if name in assets:
+                                if not item.isfile():
+                                    raise Error("managed asset would replace a non-regular file")
+                                continue
+                            if item.islnk() and (archive_name(item.linkname) in removed or
+                                                archive_name(item.linkname) in assets or
+                                                policy.get("remove_vendor_apt") and vendor_apt_path(archive_name(item.linkname)) or
+                                                "/" + archive_name(item.linkname) in policy.get("remove_paths", [])):
+                                raise Error("hardlink targets a removed/replaced package file")
+                            new.addfile(item, old.extractfile(item) if item.isfile() else None)
+                        for name, blob in sorted(assets.items()):
+                            # No archive-created symlink may parent a replacement.
+                            if any(str(parent) in non_directories for parent in Path(name).parents):
+                                raise Error("managed asset has a non-directory parent")
+                            info = tarfile.TarInfo("./" + name)
+                            info.mode, info.size = 0o644, len(blob)
+                            new.addfile(info, io.BytesIO(blob))
+            proc.stdout.close()
+            if proc.wait():
+                raise Error("failed to decompress package payload")
+            output.flush()
+            os.fsync(output.fileno())
+        finally:
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired as error:
+                        raise OutcomeUnknown('package decompressor cleanup outcome unknown') from error
+            finally:
+                proc.stdout.close()
+
+
+# Cache unsigned transformations, not host-specific signatures. Use a
+# separate authentication domain even when sharing the native-cache secret.
+REPACK_LIMIT = min(MAX_DEB, 1073741824)
+REPACK_BUDGET = 2147483648
+REPACK_HEX = re.compile(r"[0-9a-f]{64}\Z")
+
+
+@functools.lru_cache(maxsize=1)
+def repack_recipe() -> str:
+    package_versions = run(["__INSTALLER_PATH_DIR_USR__/bin/dpkg-query", "-W",
+                            "-f=$" + "{binary:Package}\\t$" + "{Version}\\n",
+                            "dpkg", "zlib1g", "liblzma5", "libzstd1", "libbz2-1.0"]).decode()
+    recipe = [digest_file(Path(__file__)), sys.version, zlib.ZLIB_RUNTIME_VERSION,
+              run(["__INSTALLER_PATH_DIR_USR__/bin/dpkg-deb", "--version"]).decode(),
+              sorted(package_versions.splitlines())]
+    return hashlib.sha256(json.dumps(recipe, separators=(",", ":")).encode()).hexdigest()
+
+
+def repack_identity(fields, digest, policy, removals, assets):
+    identity = {"format": "repack-v1", "recipe": repack_recipe(), "input": digest,
+                "fields": fields, "policy": policy_digest(policy),
+                "revision": policy["local_revision"], "removals": removals,
+                "assets": {name: hashlib.sha256(blob).hexdigest() for name, blob in sorted(assets.items())}}
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def repack_dir(path: Path, create=False):
+    for ancestor in reversed(path.parents):
+        info = ancestor.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)):
+            raise Error("unsafe repack cache ancestry")
+    if create:
+        path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise Error("unsafe repack cache directory")
+    return path
+
+
+def repack_file(path: Path, limit: int):
+    fd = checked_file(path, limit=limit)
+    st = os.fstat(fd)
+    if stat.S_IMODE(st.st_mode) != 0o600 or st.st_gid != 0 or st.st_size == 0:
+        os.close(fd)
+        raise Error("unsafe repack cache record")
+    return os.fdopen(fd, "rb")
+
+
+def repack_header(key: str, digest: str, size: int, secret: bytes | None):
+    header = f"repack-v1|{key}|{digest}|{size}".encode("ascii")
+    mac = hmac.new(secret, header, hashlib.sha256).hexdigest() if secret is not None else "-"
+    return header + b"|" + mac.encode("ascii") + b"\n"
+
+
+def restore_repack(record: Path, destination: Path, key: str, secret=None):
+    """Authenticate and stream into private scratch before any package parser."""
+    with repack_file(record, REPACK_LIMIT + 256) as source:
+        before = file_identity(os.fstat(source.fileno()))
+        header = source.readline(257)
+        parts = header.rstrip(b"\n").decode("ascii").split("|")
+        if (len(parts) != 5 or parts[0] != "repack-v1" or parts[1] != key
+                or not REPACK_HEX.fullmatch(parts[2]) or not parts[3].isdigit()):
+            raise Error("invalid repack cache header")
+        size = int(parts[3])
+        if not 64 <= size <= REPACK_LIMIT or before[2] != len(header) + size:
+            raise Error("invalid repack cache size")
+        if not hmac.compare_digest(header, repack_header(key, parts[2], size, secret)):
+            raise Error("invalid repack cache authentication")
+        digest = hashlib.sha256()
+        try:
+            with destination.open("xb") as target:
+                os.fchmod(target.fileno(), 0o600)
+                remaining = size
+                while remaining:
+                    chunk = source.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise Error("truncated repack cache payload")
+                    digest.update(chunk)
+                    target.write(chunk)
+                    remaining -= len(chunk)
+                if (source.read(1) or digest.hexdigest() != parts[2]
+                        or file_identity(os.fstat(source.fileno())) != before):
+                    raise Error("changed or corrupt repack cache record")
+                # The destination is private non-watchable scratch, not a
+                # published package. The signer/stager synchronizes the
+                # eventual durable package before it becomes visible.
+                target.flush()
+        except BaseException:
+            destination.unlink(missing_ok=True)
+            raise
+
+
+def retain_repack(directory: Path, source: Path, name: str, key: str, secret=None):
+    directory = repack_dir(directory, create=True)
+    if not REPACK_HEX.fullmatch(name):
+        raise Error("invalid repack cache name")
+    size = file_size(source)
+    if not 64 <= size <= REPACK_LIMIT:
+        return
+    entries = []
+    total = 0
+    for entry in directory.iterdir():
+        if not REPACK_HEX.fullmatch(entry.name) or entry.name == name:
+            continue
+        st = entry.lstat()
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != 0
+                or st.st_gid != 0 or stat.S_IMODE(st.st_mode) != 0o600):
+            continue
+        entries.append((st.st_mtime_ns, entry, st.st_size))
+        total += st.st_size
+    count = len(entries)
+    if secret is None:
+        for _, entry, length in sorted(entries):
+            if total + size + 256 <= REPACK_BUDGET and count < 128:
+                break
+            entry.unlink()
+            total -= length
+            count -= 1
+    if total + size + 256 > REPACK_BUDGET or count >= 128:
+        return
+    with os.fdopen(checked_file(source), "rb") as stream:
+        before = file_identity(os.fstat(stream.fileno()))
+        if before[2] != size:
+            raise Error("repack source changed")
+        fd, scratch = tempfile.mkstemp(prefix=".repack-", dir=directory)
+        try:
+            with os.fdopen(fd, "wb") as target:
+                placeholder = repack_header(key, "0" * 64, size, secret)
+                target.write(placeholder)
+                digest = hashlib.sha256()
+                written = 0
+                while chunk := stream.read(1024 * 1024):
+                    written += len(chunk)
+                    if written > size:
+                        raise Error("repack source grew")
+                    digest.update(chunk)
+                    target.write(chunk)
+                if written != size or file_identity(os.fstat(stream.fileno())) != before:
+                    raise Error("repack source changed")
+                target.seek(0)
+                target.write(repack_header(key, digest.hexdigest(), size, secret))
+                target.flush()
+                os.fsync(target.fileno())
+            os.replace(scratch, directory / name)
+            fsync_dir(directory)
+        finally:
+            Path(scratch).unlink(missing_ok=True)
+
+
+def repack_candidates(local, key, transport, slot, secret):
+    # The installer already copied the external record into private scratch.
+    # Check it first so a valid hit never causes a redundant external export.
+    if secret is not None:
+        yield transport / "incoming", slot, secret
+    yield local, key, None
+
+
+def retain_repack_result(local, source, key, transport, slot, secret, hit):
+    external_hit = secret is not None and hit == transport / "incoming"
+    if external_hit and (transport / "export").is_file():
+        try:
+            outgoing = repack_dir(transport / "outgoing")
+            # This receipt only refreshes retention; it is not content or
+            # package-selection authority and cannot be consumed as a record.
+            atomic_bytes(outgoing / (slot + ".hit"), (slot + "\n").encode("ascii"), 0o600)
+        except (Error, OSError, ValueError):
+            warn("optional external repack hit receipt unavailable")
+    if hit != local:
+        try:
+            existing = local / key
+            # Avoid rereading or rewriting an existing local fallback on
+            # an external hit. Local bytes are verified at their own use.
+            if not external_hit or not (existing.exists() or existing.is_symlink()):
+                retain_repack(local, source, key, key)
+        except (Error, OSError, ValueError):
+            warn("optional local repack retention unavailable")
+    if secret is not None and (transport / "export").is_file() and not external_hit:
+        try:
+            retain_repack(transport / "outgoing", source, slot, key, secret)
+        except (Error, OSError, ValueError):
+            warn("optional external repack retention unavailable")
+
+
+def rewrite_depends(source: Path, destination: Path, fields: dict[str, str],
+                    names: list[str], revision: int = 1, *, policy: dict | None = None,
+                    assets: dict[str, bytes] | None = None, base_version: str | None = None) -> None:
+    fields = dict(fields)
+    policy = policy or {}
+    assets = assets or {}
+    removed: set[str] = set()
+    data_rewrite = bool(policy.get("remove_vendor_apt") or policy.get("remove_paths") or assets)
+    if base_version is not None:
+        fields["Version"] = base_version
+    if names:
+        value = remove_dependencies(fields.get("Depends", ""), names)
+        if value:
+            fields["Depends"] = value
+        else:
+            fields.pop("Depends", None)
+    fields["Version"] += f"+localrepo{revision}"
+    fields["X-Local-Policy-SHA256"] = policy_digest(policy)
+    raw = run(["__INSTALLER_PATH_DIR_USR__/bin/dpkg-deb", "--ctrl-tarfile", str(source)])
+    payload = io.BytesIO()
+    found = False
+    rewritten_data = destination.with_suffix(".data.tar.gz")
+    if data_rewrite:
+        rewrite_data(source, rewritten_data, policy, assets, removed)
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as old:
+        with tarfile.open(fileobj=payload, mode="w:", format=tarfile.GNU_FORMAT) as new:
+            seen_control = set()
+            for info in old:
+                member = archive_name(info.name)
+                if member in seen_control:
+                    raise Error("duplicate control archive member")
+                seen_control.add(member)
+                if member in policy.get("drop_maintainer_scripts", []):
+                    continue
+                if member == "control":
+                    if found or not info.isfile():
+                        raise Error("invalid control archive")
+                    found = True
+                    data = control_bytes(fields)
+                    info = copy.copy(info)
+                    info.size = len(data)
+                    new.addfile(info, io.BytesIO(data))
+                elif member in {"conffiles", "md5sums"} and data_rewrite:
+                    if not info.isfile():
+                        raise Error("invalid package metadata member")
+                    lines = old.extractfile(info).read().decode("utf-8").splitlines()
+                    kept = []
+                    for line in lines:
+                        name = line.split(None, 1)[1] if member == "md5sums" and len(line.split(None, 1)) == 2 else line.split()[0] if line.split() else ""
+                        if archive_name(name.lstrip("/")) not in removed | set(assets):
+                            kept.append(line)
+                    if member == "md5sums":
+                        kept += [hashlib.md5(blob).hexdigest() + "  " + name for name, blob in sorted(assets.items())]
+                    blob = ("\n".join(kept) + "\n").encode()
+                    info = copy.copy(info)
+                    info.size = len(blob)
+                    new.addfile(info, io.BytesIO(blob))
+                else:
+                    if not (info.isfile() or info.isdir()):
+                        raise Error("unsupported control archive member")
+                    blob = old.extractfile(info).read() if info.isfile() else None
+                    if policy.get("remove_vendor_apt") and member in MAINTAINER_SCRIPTS and vendor_apt_script(blob or b""):
+                        raise Error(f"{member} may recreate an APT source/key; explicitly review and drop that maintainer script")
+                    new.addfile(info, io.BytesIO(blob) if blob is not None else None)
+            if policy.get("managed_assets") == "chatgpt-v1":
+                # This is a package-local configure script, not an APT/dpkg hook.
+                # No upstream maintainer script survives the mandatory policy.
+                blob = b'#!/bin/sh\nset -eu\ncase "${1-}" in\n configure) __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local-vendor configure-chatgpt ;;\nesac\n'
+                info = tarfile.TarInfo("./postinst")
+                info.mode, info.size = 0o755, len(blob)
+                new.addfile(info, io.BytesIO(blob))
+    if not found:
+        raise Error("control file is missing")
+    # This archive is consumed locally, not distributed over a slow link.
+    # Favor installation latency over marginal extra compression.
+    packed = gzip.compress(payload.getvalue(), compresslevel=1, mtime=0)
+    # Dependency-only edits retain data.tar.* byte-for-byte. File policies
+    # stream a replacement archive; no binary build or package script is run.
+    with os.fdopen(checked_file(source), "rb") as old, destination.open("xb") as new:
+        new.write(b"!<arch>\n")
+        seen = set()
+        for name, size, offset in ar_members(old):
+            if name in seen:
+                raise Error("duplicate ar member")
+            seen.add(name)
+            if name.startswith("_gpg"):
+                continue  # A vendor signature cannot attest to edited control data.
+            if name.startswith("control.tar"):
+                new.write(ar_header("control.tar.gz", len(packed)))
+                new.write(packed)
+                if len(packed) % 2:
+                    new.write(b"\n")
+                continue
+            if name != "debian-binary" and not re.fullmatch(r"data\.tar(?:\.(?:gz|xz|zst|bz2|lzma))?", name):
+                raise Error("unsupported Debian archive member")
+            if name.startswith("data.tar") and data_rewrite:
+                size = rewritten_data.stat().st_size
+                new.write(ar_header("data.tar.gz", size))
+                with rewritten_data.open("rb") as rewritten:
+                    shutil.copyfileobj(rewritten, new, 1024 * 1024)
+                if size % 2:
+                    new.write(b"\n")
+                continue
+            new.write(ar_header(name, size))
+            old.seek(offset)
+            remaining = size
+            while remaining:
+                data = old.read(min(1024 * 1024, remaining))
+                if not data:
+                    raise Error("truncated Debian archive")
+                new.write(data)
+                remaining -= len(data)
+            if size % 2:
+                new.write(b"\n")
+        if "debian-binary" not in seen or sum(n.startswith("data.tar") for n in seen) != 1 or sum(n.startswith("control.tar") for n in seen) != 1:
+            raise Error("invalid Debian archive structure")
+        new.flush()
+        os.fsync(new.fileno())
+    os.chmod(destination, 0o600)
+    rewritten_data.unlink(missing_ok=True)
+
+
+def https_url(value: str) -> str:
+    if len(value) > 8192 or re.search(r"[\x00-\x20\x7f]", value):
+        raise Error("invalid URL")
+    parts = urllib.parse.urlsplit(value)
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.fragment:
+        raise Error("use an HTTPS URL without embedded credentials or fragment")
+    try:
+        if parts.port not in (None, 443):
+            raise Error("only HTTPS port 443 is supported")
+    except ValueError as exc:
+        raise Error("invalid HTTPS port") from exc
+    return value
+
+
+# Update discovery is deliberately separate from artifact retrieval. A metadata
+# request may GET bounded JSON/RSS/signatures; it never GETs a package to find
+# out whether the package changed.
+ARCH_ALIASES = {
+    "amd64": ("amd64", "x86_64", "x86-64", "x64"),
+    "arm64": ("arm64", "aarch64"),
+    "i386": ("i386", "i486", "i586", "i686", "x86"),
+    "armhf": ("armhf", "armv7l", "armv7"),
+    "armel": ("armel", "armv6l"),
+    "ppc64el": ("ppc64el", "ppc64le"),
+    "riscv64": ("riscv64",), "s390x": ("s390x",), "all": ("all",),
+}
+
+
+def http_headers(raw: bytes, status: int) -> dict[str, str]:
+    """Use the final response, not a redirect/CONNECT/informational header."""
+    if len(raw) > MAX_HEADERS or b"\0" in raw:
+        raise Error("HTTP response headers exceed bounds or contain NUL")
+    blocks = re.split(rb"\r?\n\r?\n", raw)
+    final = None
+    for block in blocks:
+        lines = block.splitlines()
+        if lines and re.fullmatch(rb"HTTP/[0-9.]+ [0-9]{3}(?: .*)?", lines[0]):
+            final = lines
+    if not final or int(final[0].split()[1]) != status:
+        raise Error("HTTP response headers do not match the final status")
+    result = {}
+    selected = {"etag", "last-modified", "content-length", "content-type", "content-disposition", "content-encoding", "location"}
+    for line in final[1:]:
+        if b":" not in line or line.startswith((b" ", b"\t")):
+            raise Error("malformed HTTP response header")
+        name, value = line.split(b":", 1)
+        key = name.decode("ascii").lower()
+        if key not in selected:
+            continue
+        value = value.strip().decode("latin-1")
+        if key in result or len(value) > 4096 or re.search(r"[\x00-\x1f\x7f]", value):
+            raise Error("duplicate or unsafe HTTP representation header")
+        result[key] = value
+    return result
+
+
+def request(url: str, destination: Path, *, method: str = "GET",
+            headers: dict[str, str] | None = None) -> dict:
+    https_url(url)
+    if method not in ("GET", "HEAD"):
+        raise Error("unsupported HTTP request method")
+    if destination.exists() or destination.is_symlink():
+        raise Error("HTTP destination already exists")
+    header_path = destination.with_name(destination.name + ".headers")
+    if header_path.exists() or header_path.is_symlink():
+        raise Error("HTTP header destination already exists")
+    request_headers = dict(headers or {})
+    for name, value in request_headers.items():
+        if name not in {"If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "Accept"}:
+            raise Error("unsupported HTTP request header")
+        if not isinstance(value, str) or len(value) > 4096 or re.search(r"[\x00-\x1f\x7f]", value):
+            raise Error("unsafe HTTP request header")
+    deadline = min(OPERATION_DEADLINE, time.monotonic() + REQUEST_SECONDS)
+    seen = set()
+    try:
+        for hop in range(9):
+            https_url(url)  # Every destination is validated BEFORE curl sees it.
+            if url in seen:
+                raise Error("HTTP redirect cycle")
+            seen.add(url)
+            for attempt in range(3):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise Error("HTTP operation deadline exhausted")
+                command = ["__INSTALLER_PATH_DIR_USR__/bin/curl", "-q", "--fail", "--silent", "--show-error",
+                           "--globoff", "--disallow-username-in-url", "--proto", "=https", "--proto-redir", "=https",
+                           "--max-redirs", "0", "--connect-timeout", "15", "--retry", "0",
+                           "--max-time", str(max(1, int(remaining))), "--speed-limit", "1024", "--speed-time", "45",
+                           "--user-agent", "apt-repo-init/3", "--header", "Accept-Encoding: identity",
+                           "--dump-header", str(header_path), "--write-out", "%{http_code}\n%{url_effective}\n"]
+                for name, value in request_headers.items():
+                    command += ["--header", name + ": " + value]
+                if method == "HEAD":
+                    command += ["--head", "--output", "__INSTALLER_PATH_DIR_DEV__/null"]
+                else:
+                    command += ["--output", str(destination)]
+                command += ["--url", url]
+                try:
+                    result = run(command, timeout=remaining, limit=16384,
+                                 file_limit=None if method == "GET" else MAX_HEADERS)
+                    break
+                except CommandFailure as error:
+                    if attempt == 2 or error.returncode not in {5, 6, 7, 18, 28, 52, 55, 56}:
+                        raise
+                    if time.monotonic() + 1 >= deadline:
+                        raise Error("HTTP retry budget exhausted") from error
+                    time.sleep(1)
+            lines = result.decode("utf-8").splitlines()
+            if len(lines) != 2 or not re.fullmatch(r"[0-9]{3}", lines[0]):
+                raise Error("invalid curl response metadata")
+            status = int(lines[0])
+            effective = https_url(lines[1])
+            response_headers = http_headers(read_bytes(header_path, MAX_HEADERS), status)
+            if status in {301, 302, 303, 307, 308}:
+                if hop == 8 or "location" not in response_headers:
+                    raise Error("HTTP redirect limit or missing destination")
+                next_url = https_url(urllib.parse.urljoin(url, response_headers["location"]))
+                if urllib.parse.urlsplit(next_url).hostname != urllib.parse.urlsplit(url).hostname:
+                    request_headers = {key: value for key, value in request_headers.items() if key == "Accept"}
+                destination.unlink(missing_ok=True)
+                header_path.unlink(missing_ok=True)
+                url = next_url
+                continue
+            if status not in (200, 304):
+                raise Error(f"unexpected HTTP status {status}; partial bodies are not accepted")
+            if method == "GET" and status == 200:
+                with os.fdopen(checked_file(destination, limit=None), "rb") as stream:
+                    if os.fstat(stream.fileno()).st_size == 0:
+                        raise Error("empty HTTP response")
+                    os.fsync(stream.fileno())
+            return {"status": status, "url": effective, "headers": response_headers}
+        raise Error("HTTP redirect limit")
+    finally:
+        header_path.unlink(missing_ok=True)
+
+
+def download(url: str, destination: Path) -> dict:
+    return request(url, destination)
+
+
+def validators(response: dict) -> dict:
+    headers = response["headers"]
+    result = {}
+    etag = headers.get("etag", "")
+    if etag:
+        if len(etag) > 1024 or not re.fullmatch(r'(?:W/)?"[\x21\x23-\x7e]*"', etag):
+            raise Error("invalid ETag")
+        result["etag"] = etag
+    modified = headers.get("last-modified", "")
+    if modified:
+        try:
+            when = email.utils.parsedate_to_datetime(modified)
+            if when.tzinfo is None:
+                raise ValueError("no timezone")
+            result["last_modified"] = email.utils.format_datetime(when.astimezone(datetime.timezone.utc), usegmt=True)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise Error("invalid Last-Modified header") from exc
+    return result
+
+
+def conditional_headers(saved: dict) -> dict[str, str]:
+    if saved.get("etag"):
+        return {"If-None-Match": saved["etag"]}
+    if saved.get("last_modified"):
+        return {"If-Modified-Since": saved["last_modified"]}
+    return {}
+
+
+def asset_family(name: str) -> str:
+    # Replace only version-shaped components, not edition or architecture.
+    # A URL for an old release therefore pins the product, not the old release.
+    return re.sub(r"(?<![a-z0-9])v?[0-9]+(?:\.[0-9]+)+(?:~[a-z]+[0-9]*)?(?:-[0-9]+)?",
+                  "{version}", name.lower())
+
+
+def source_for(url: str) -> dict:
+    parts = urllib.parse.urlsplit(https_url(url))
+    path = parts.path.rstrip("/")
+    source = {"kind": "direct", "url": url}
+    hint = ""
+    if parts.hostname == "github.com":
+        match = re.fullmatch(r"/([^/]+)/([^/]+)(?:/releases(?:/.*)?)?", path)
+        if match:
+            source = {"kind": "github", "url": f"https://api.github.com/repos/{match[1]}/{match[2]}/releases?per_page=100"}
+            hint = path.rsplit("/", 1)[-1]
+    elif parts.hostname == "api.github.com":
+        match = re.fullmatch(r"/repos/([^/]+)/([^/]+)/releases(?:/.*)?", path)
+        if match:
+            source = {"kind": "github", "url": f"https://api.github.com/repos/{match[1]}/{match[2]}/releases?per_page=100"}
+    if "/-/releases" in path:
+        project, _ = path.split("/-/releases", 1)
+        if not project.strip("/"):
+            raise Error("GitLab release URL lacks a project")
+        project = urllib.parse.quote(urllib.parse.unquote(project.strip("/")), safe="")
+        source = {"kind": "gitlab", "url": f"https://{parts.netloc}/api/v4/projects/{project}/releases?per_page=100&order_by=released_at&sort=desc"}
+        hint = path.rsplit("/", 1)[-1]
+    elif match := re.fullmatch(r"/api/v4/projects/([^/]+)/releases(?:/.*)?", path):
+        source = {"kind": "gitlab", "url": f"https://{parts.netloc}/api/v4/projects/{match[1]}/releases?per_page=100&order_by=released_at&sort=desc"}
+        hint = path.rsplit("/", 1)[-1]
+    if parts.hostname in ("sourceforge.net", "www.sourceforge.net"):
+        match = re.fullmatch(r"/projects/([^/]+)(?:/(?:files|rss)(?:/.*)?)?", path)
+        if match:
+            source = {"kind": "sourceforge", "url": f"https://sourceforge.net/projects/{match[1]}/rss?path=/&limit=100", "project": match[1]}
+            hint = path.removesuffix("/download").rsplit("/", 1)[-1]
+    elif parts.hostname == "downloads.sourceforge.net" or (parts.hostname or "").endswith(".dl.sourceforge.net"):
+        match = re.fullmatch(r"/project/([^/]+)/(.+)", path)
+        if match:
+            source = {"kind": "sourceforge", "url": f"https://sourceforge.net/projects/{match[1]}/rss?path=/&limit=100", "project": match[1]}
+            hint = path.rsplit("/", 1)[-1]
+    hint = urllib.parse.unquote(hint)
+    if hint.lower().endswith(".deb"):
+        source["family"] = asset_family(hint)
+    return source
+
+
+def source_id(source: dict) -> str:
+    return hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()
+
+
+def timestamp(value: str) -> float:
+    if not isinstance(value, str) or not value:
+        return 0
+    try:
+        moment = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            moment = email.utils.parsedate_to_datetime(value)
+        except (ValueError, TypeError, OverflowError):
+            return 0
+    return moment.timestamp() if moment.tzinfo else 0
+
+
+def advertised_version(tag: str = "", name: str = "") -> str:
+    # Filename first: it can include the Debian packaging revision absent from
+    # the release tag. Unknown tags remain unknown, never invented versions.
+    decoded = urllib.parse.unquote(name)
+    match = re.search(r"(?:^|[_-])v?([0-9]+(?:\.[0-9]+)+(?:~[a-z]+[0-9]*)?(?:-[0-9]+)?)(?=[_-]|\.deb$)", decoded, re.I)
+    if match:
+        return match[1]
+    if isinstance(tag, str):
+        match = re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9_.-]*[-/])?v?([0-9]+(?:\.[0-9]+)+(?:[-+~][A-Za-z0-9.+~]+)?)", tag)
+        if match and VERSION.fullmatch(match[1]):
+            return match[1]
+    return ""
+
+
+def prerelease(tag: str) -> bool:
+    return bool(re.search(r"(?:^|[-_./~])(?:alpha|beta|rc|pre|preview|nightly|dev)(?:[0-9]|$|[-_./])", tag, re.I))
+
+
+def compatible_asset(name: str, architecture: str) -> bool:
+    text = name.lower()
+    detected = set()
+    # Longest aliases first; x86 must not also identify x86_64 as i386.
+    for arch, aliases in ARCH_ALIASES.items():
+        for alias in aliases:
+            if re.search(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])", text):
+                if alias == "x86" and re.search(r"x86[_-]64", text):
+                    continue
+                detected.add(arch)
+    return not detected or detected <= {architecture, "all"}
+
+
+def select_asset(assets: list[dict], source: dict, package: str, architecture: str) -> dict | None:
+    candidates = [asset for asset in assets if compatible_asset(asset["name"], architecture)]
+    if source.get("family"):
+        families = {source["family"]}
+        candidates = [asset for asset in candidates if asset_family(asset["name"]) in families]
+    else:
+        compact = re.sub(r"[-_.]", "", package.lower())
+        matched = [asset for asset in candidates if re.sub(r"[-_.]", "", asset["name"].lower()).startswith(compact)]
+        if matched:
+            candidates = matched
+    if len(candidates) > 1:
+        raise Error("ambiguous .deb assets; re-add with the release asset URL for the intended product/edition")
+    return candidates[0] if candidates else None
+
+
+class Discovery:
+    def __init__(self, root: Path):
+        self.cache = root / "state/upstream-metadata"
+        self.memory: dict[str, bytes] = {}
+
+    def metadata(self, url: str, directory: Path, *, interval: int = 0) -> bytes:
+        """Conditional metadata GET; failed artifact downloads do not poison it."""
+        if url in self.memory:
+            return self.memory[url]
+        safe_dir(self.cache, 0o700)
+        path = self.cache / (hashlib.sha256(url.encode()).hexdigest() + ".json")
+        cached = {}
+        if path.exists():
+            cached = json.loads(read_bytes(path, 2 * MAX_METADATA))
+            if not isinstance(cached, dict) or cached.get("url") != url or not isinstance(cached.get("body"), str):
+                raise Error("invalid metadata cache")
+        # SourceForge asks clients not to poll a feed more than once per 30 min.
+        age = time.time() - cached.get("checked_at", 0)
+        if cached and interval and 0 <= age < interval:
+            body = cached["body"].encode("utf-8")
+        else:
+            destination = directory / ("metadata-" + uuid.uuid4().hex)
+            response = request(url, destination,
+                               headers=conditional_headers(cached.get("validators", {})))
+            if response["status"] == 304:
+                if not cached:
+                    raise Error("metadata server returned 304 without a cached representation")
+                body = cached["body"].encode("utf-8")
+            else:
+                body = read_bytes(destination, MAX_METADATA)
+                cached = {"url": url, "body": body.decode("utf-8"), "validators": validators(response)}
+            cached["checked_at"] = time.time()
+            atomic_bytes(path, (json.dumps(cached, ensure_ascii=False) + "\n").encode(), 0o600)
+        if len(body) > MAX_METADATA:
+            raise Error("metadata cache exceeds bounds")
+        self.memory[url] = body
+        return body
+
+    def release(self, source: dict, package: str, architecture: str, directory: Path) -> dict:
+        kind = source["kind"]
+        raw = self.metadata(source["url"], directory, interval=1800 if kind == "sourceforge" else 0)
+        candidates = []
+        if kind == "sourceforge":
+            if re.search(br"<!\s*(?:DOCTYPE|ENTITY)", raw, re.I):
+                raise Error("DTD/entity declarations are not allowed in release feeds")
+            try:
+                root = ET.fromstring(raw)
+            except ET.ParseError as exc:
+                raise Error("invalid SourceForge release feed") from exc
+            if root.tag != "rss":
+                raise Error("SourceForge did not return an RSS file feed")
+            items = root.findall("./channel/item")
+            if len(items) > 1000:
+                raise Error("release feed exceeds item limit")
+            assets = []
+            for item in items:
+                url = (item.findtext("link") or "").strip()
+                if url.startswith("http://sourceforge.net/"):
+                    url = "https://" + url[len("http://"):]
+                parts = urllib.parse.urlsplit(url)
+                prefix = f"/projects/{source['project']}/files/"
+                if not parts.path.startswith(prefix):
+                    continue
+                name = urllib.parse.unquote(parts.path.removesuffix("/download").rsplit("/", 1)[-1])
+                if not name.lower().endswith(".deb") or prerelease(urllib.parse.unquote(parts.path)):
+                    continue
+                published = timestamp(item.findtext("pubDate") or "")
+                if not published or published > time.time() + 300:
+                    continue
+                assets.append({"name": name, "url": https_url(url), "version": advertised_version(name=name),
+                               "published": published, "release": url, "updated": published})
+            # Choose a product family before choosing its newest file; the feed
+            # commonly contains older releases of the very same .deb.
+            families = {}
+            for asset in assets:
+                families.setdefault(asset_family(asset["name"]), []).append(asset)
+            representatives = [values[0] for values in families.values()]
+            selected = select_asset(representatives, source, package, architecture)
+            if selected:
+                candidates = families[asset_family(selected["name"])]
+        else:
+            document = json.loads(raw)
+            if not isinstance(document, list) or len(document) > 100:
+                raise Error("release API did not return a bounded release list")
+            for release in document:
+                if not isinstance(release, dict):
+                    raise Error("malformed release entry")
+                tag = release.get("tag_name", "")
+                if not isinstance(tag, str):
+                    raise Error("invalid release tag")
+                if release.get("draft") or release.get("prerelease") or release.get("upcoming_release") or prerelease(tag):
+                    continue
+                published = timestamp(release.get("published_at" if kind == "github" else "released_at", ""))
+                if not published or published > time.time() + 300:
+                    continue
+                assets = release.get("assets", [] if kind == "github" else {})
+                if kind == "gitlab":
+                    if not isinstance(assets, dict):
+                        raise Error("malformed GitLab assets")
+                    assets = assets.get("links", [])
+                if not isinstance(assets, list) or any(not isinstance(a, dict) for a in assets):
+                    raise Error("malformed release assets")
+                links = []
+                for asset in assets:
+                    url = asset.get("browser_download_url", "") if kind == "github" else asset.get("direct_asset_url") or asset.get("url", "")
+                    name = asset.get("name", "")
+                    if not isinstance(url, str) or not isinstance(name, str):
+                        raise Error("invalid release asset name/URL")
+                    url_name = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1])
+                    if not name.lower().endswith(".deb"):
+                        if not url_name.lower().endswith(".deb"):
+                            continue
+                        name = url_name
+                    if prerelease(name):
+                        continue
+                    if kind == "github" and asset.get("state", "uploaded") != "uploaded":
+                        continue
+                    entry = {"name": name, "url": https_url(url), "version": advertised_version(tag, name),
+                             "published": published, "release": release.get("id", tag), "asset": asset.get("id", name),
+                             "updated": asset.get("updated_at", "")}
+                    if kind == "github":
+                        size = asset.get("size")
+                        if size is not None:
+                            if type(size) is not int or size <= 0:
+                                raise Error("release asset size must be a positive integer")
+                            entry["size"] = size
+                        digest = asset.get("digest")
+                        if digest:
+                            if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest):
+                                raise Error("unsupported release asset digest")
+                            entry["sha256"] = digest.split(":", 1)[1].lower()
+                    links.append(entry)
+                candidate = select_asset(links, source, package, architecture)
+                if candidate:
+                    if source["url"] == "https://api.github.com/repos/jolars/tomat/releases?per_page=100":
+                        if (package != "tomat" or architecture != "amd64"
+                                or not re.fullmatch(r"v[0-9]+(?:\.[0-9]+)+", tag)
+                                or (candidate["name"] != "tomat_amd64.deb"
+                                    and not re.fullmatch(r"tomat_" + re.escape(tag[1:])
+                                                         + r"-[1-9][0-9]{0,8}_amd64\.deb", candidate["name"]))
+                                or candidate["url"] != f"https://github.com/jolars/tomat/releases/download/{tag}/{candidate['name']}"
+                                 or not re.fullmatch(r"[0-9a-f]{64}", candidate.get("sha256", ""))):
+                            raise Error("Tomat release lacks the approved identity or SHA-256")
+                    candidates.append(candidate)
+        if not candidates:
+            raise Error("no unique stable matching .deb in the latest release metadata; nothing downloaded")
+        # Debian order where available; a republished old release must not win
+        # merely because its timestamp moved forward.
+        def compare(a, b):
+            if a["version"] and b["version"] and a["version"] != b["version"]:
+                return 1 if newer(a["version"], b["version"]) else -1
+            return (a["published"] > b["published"]) - (a["published"] < b["published"])
+        candidate = max(candidates, key=functools.cmp_to_key(compare))
+        candidate["source"] = source_id(source)
+        # Exclude signed CDN query strings and mutable release descriptions.
+        fingerprint = {k: v for k, v in candidate.items() if k not in ("url", "source")}
+        candidate["token"] = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
+        candidate["kind"] = kind
+        return candidate
+
+    def direct(self, source: dict, directory: Path, saved: dict | None = None) -> dict:
+        old = saved if saved and saved.get("source") == source_id(source) else {}
+        response = request(source["url"], directory / ("head-" + uuid.uuid4().hex), method="HEAD",
+                           headers=conditional_headers(old.get("validators", {})))
+        if response["status"] == 304:
+            if not old:
+                raise Error("endpoint returned 304 without a recorded metadata baseline")
+            return copy.deepcopy(old)
+        header = response["headers"]
+        if header.get("content-type", "").split(";", 1)[0].lower() in ("text/html", "application/json", "application/xml", "text/xml"):
+            raise Error("direct endpoint returned web/API metadata rather than a package resource")
+        state = validators(response)
+        if not state:
+            raise Error("endpoint provides neither ETag nor Last-Modified; no blind package download is allowed")
+        name = urllib.parse.unquote(urllib.parse.urlsplit(response["url"]).path.rsplit("/", 1)[-1])
+        disposition = header.get("content-disposition")
+        if disposition:
+            message = email.message.Message()
+            message["Content-Disposition"] = disposition
+            name = message.get_filename() or name
+        candidate = {"kind": "direct", "source": source_id(source), "url": source["url"],
+                     "validators": state, "version": advertised_version(name=name), "name": name,
+                     "published": timestamp(state.get("last_modified", ""))}
+        size = header.get("content-length", "")
+        if size:
+            if not size.isdigit() or int(size) <= 0:
+                raise Error("direct endpoint size must be a positive integer")
+            candidate["size"] = int(size)
+        candidate["token"] = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+        return candidate
+
+    def candidate(self, source: dict, record: dict, directory: Path) -> dict:
+        saved = record.get("policy", {}).get("tracking")
+        if source["kind"] == "direct":
+            return self.direct(source, directory, saved)
+        return self.release(source, record["package"], record["architecture"], directory)
+
+
+def update_decision(candidate: dict, record: dict) -> str:
+    """Return download/current/baseline. A baseline is explicitly not proof."""
+    saved = record.get("policy", {}).get("tracking", {})
+    if saved.get("source") != candidate["source"]:
+        saved = {}
+    if saved and saved.get("token") == candidate["token"]:
+        return "current"
+    if candidate.get("sha256") and candidate["sha256"] == record.get("upstream_sha256", record["sha256"]):
+        return "current"
+    if candidate["kind"] == "direct" and saved:
+        old = saved.get("validators", {})
+        new = candidate["validators"]
+        if old.get("etag") and new.get("etag"):
+            return "current" if old["etag"] == new["etag"] else "download"
+        if old.get("last_modified") and new.get("last_modified"):
+            if timestamp(new["last_modified"]) < timestamp(old["last_modified"]):
+                raise Error("endpoint Last-Modified moved backwards; keeping the published package")
+            return "current" if old["last_modified"] == new["last_modified"] else "download"
+        raise Error("endpoint validators changed type; cannot establish an update without a new baseline")
+    version = candidate.get("version", "")
+    previous = record.get("upstream_version", record["version"])
+    if version:
+        # Release tags normally omit the package maintainer's Debian epoch.
+        comparable = previous.split(":", 1)[-1] if ":" not in version else previous
+        if newer(version, comparable):
+            return "download"
+        return "current"
+    if saved:
+        if candidate.get("published", 0) < saved.get("published", 0):
+            raise Error("release metadata moved backwards; keeping the published package")
+        return "download"
+    return "baseline"
+
+
+def retrieve_candidate(candidate: dict, saved: dict, destination: Path, *, force: bool = False) -> dict:
+    if saved.get("source") != candidate["source"]:
+        saved = {}
+    headers = {}
+    if candidate["kind"] == "direct":
+        state = candidate["validators"]
+        if state.get("etag") and not state["etag"].startswith("W/"):
+            headers["If-Match"] = state["etag"]
+        elif state.get("last_modified"):
+            headers["If-Unmodified-Since"] = state["last_modified"]
+        if not force and saved.get("validators", {}).get("etag"):
+            headers["If-None-Match"] = saved["validators"]["etag"]
+    response = request(candidate["url"], destination, headers=headers)
+    if response["status"] != 200:
+        raise Error("upstream changed between discovery and retrieval; retry refresh")
+    if candidate.get("size") is not None and destination.stat().st_size != candidate["size"]:
+        raise Error("artifact size differs from discovery metadata")
+    if candidate.get("sha256") and digest_file(destination) != candidate["sha256"]:
+        raise Error("artifact SHA-256 differs from release metadata")
+    if candidate["kind"] == "direct":
+        actual = validators(response)
+        if not actual:
+            raise Error("download omitted the representation validators seen during discovery")
+        for key, value in candidate["validators"].items():
+            if key in actual and actual[key] != value:
+                raise Error("endpoint changed between HEAD and GET; retry refresh")
+        if not set(actual) & set(candidate["validators"]):
+            raise Error("download validators cannot be associated with the metadata probe")
+        # Commit the GET validators, not speculative HEAD state.
+        candidate = dict(candidate, validators=actual)
+        candidate["token"] = hashlib.sha256(json.dumps(actual, sort_keys=True).encode()).hexdigest()
+    return candidate
+
+
+# Dependencies used by the already-prebuilt Electron runtimes in the bundle.
+# No dependency scanning/build/link step is performed on the host.
+BINARY_DEPENDS = ", ".join(("libc6", "libasound2t64", "libatk-bridge2.0-0t64", "libatk1.0-0t64",
+    "libcairo2", "libcups2t64", "libdbus-1-3", "libdrm2", "libexpat1", "libgbm1", "libglib2.0-0t64",
+    "libgtk-3-0t64", "libnspr4", "libnss3", "libpango-1.0-0", "libudev1", "libx11-6", "libxcb1",
+    "libxcomposite1", "libxdamage1", "libxext6", "libxfixes3", "libxkbcommon0", "libxrandr2"))
+
+
+def extract_vendor(archive: Path, destination: Path, kind: str) -> None:
+    # Reuse the locked, unprivileged packaged-parser sandbox. Its worker has
+    # live byte/inode budgets, namespace isolation and no network/host config.
+    # Acquisition already authenticates the download. The extractor pins its
+    # private input descriptor; it does not rescan content after acquisition.
+    if kind not in ('postman', 'appimage'):
+        raise Error('unsupported repository extraction format')
+    try:
+        run(['__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/tuta-extract', '--repository-' + kind,
+             str(archive), str(destination)], timeout=660, file_limit=MAX_ARCHIVE)
+    except Error as error:
+        if (isinstance(error, CommandFailure) and error.returncode == 3
+                or isinstance(error.__cause__, subprocess.TimeoutExpired)):
+            raise OutcomeUnknown('isolated extractor cleanup outcome unknown') from error
+        raise
+
+
+def extract_postman(archive: Path, destination: Path) -> None:
+    extract_vendor(archive, destination, 'postman')
+
+
+def extract_appimage(archive: Path, destination: Path) -> None:
+    extract_vendor(archive, destination, 'appimage')
+
+
+def staged_entries(tree: Path):
+    # A completed private worker tree cannot change concurrently. Enumerate
+    # incrementally and enforce bounds before accumulating package path lists.
+    count = total = 0
+    stack = []
+    try:
+        yield tree
+        stack.append(os.scandir(tree))
+        while stack:
+            try:
+                entry = next(stack[-1])
+            except StopIteration:
+                stack.pop().close()
+                continue
+            path = Path(entry.path)
+            meta = entry.stat(follow_symlinks=False)
+            count += 1
+            total += meta.st_size if stat.S_ISREG(meta.st_mode) else 0
+            if count >= 30000 or total > MAX_ARCHIVE:
+                raise Error('staged payload exceeds count/byte bounds')
+            yield path
+            if stat.S_ISDIR(meta.st_mode):
+                stack.append(os.scandir(path))
+    finally:
+        for iterator in stack:
+            iterator.close()
+
+
+def normalize_staged_tree(tree: Path) -> None:
+    # Only called for verified archives inside the private inbox workspace,
+    # never for live /opt installations. Preserve bytes; discard archive UIDs
+    # and privileged/writeable modes before creating an ordinary binary deb.
+    for path in staged_entries(tree):
+        st = path.lstat()
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+            raise Error("special file in staged payload")
+        os.chown(path, 0, 0, follow_symlinks=False)
+        if not stat.S_ISLNK(st.st_mode):
+            os.chmod(path, 0o755 if stat.S_ISDIR(st.st_mode) or st.st_mode & 0o111 else 0o644)
+
+
+# Preserve installed/local package records during upgrades, but stop the
+# former project-owned automatic download policies. Explicit administrator
+# configured generic packages remain under the ordinary local APT contract.
+RETIRED_MANAGED_PACKAGES = frozenset({"discord", "zoom"})
+
+VENDOR_ICONS = {
+    "postman": (),
+    "ledger": ("__INSTALLER_PATH_DIR_USR_SHARE__/icons/hicolor/512x512/apps/ledger-live-desktop.png",),
+    "tuta": ("__INSTALLER_PATH_DIR_USR_SHARE__/icons/hicolor/512x512/apps/tuta-mail.png",),
+}
+
+
+# The Ledger desktop file advertises the 512x512 icon slot. Vendor PNGs
+# can exceed that size, causing every Fuzzel menu render to downscale them.
+# Normalize in the package publisher: the adopted .deb and subsequent
+# updates own the same correctly sized file, not a mutable account cache.
+def ledger_png_dimensions(blob: bytes) -> tuple[int, int]:
+    if (len(blob) < 33 or blob[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"):
+        raise Error("Ledger icon is not a PNG")
+    width = int.from_bytes(blob[16:20], "big")
+    height = int.from_bytes(blob[20:24], "big")
+    if not (1 <= width <= 4096 and 1 <= height <= 4096):
+        raise Error("Ledger PNG dimensions exceed the decoder budget")
+    return width, height
+
+
+def read_vendor_icon(app: str, path: Path) -> bytes:
+    if app != "ledger":
+        return read_bytes(path)
+    blob = read_bytes(path, limit=16 * 1024 * 1024)
+    width, height = ledger_png_dimensions(blob)
+    if max(width, height) <= 512:
+        return blob
+    # main() clears the inherited environment before repository operations.
+    # Import the system decoder only when needed; no commands or temp files.
+    try:
+        import gi
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+        loader = GdkPixbuf.PixbufLoader.new_with_type("png")
+        extent = max(width, height)
+        wanted = (max(1, width * 512 // extent), max(1, height * 512 // extent))
+        def size_prepared(decoder, actual_width, actual_height):
+            if (actual_width, actual_height) == (width, height):
+                decoder.set_size(*wanted)
+        handler = loader.connect("size-prepared", size_prepared)
+        try:
+            try:
+                loader.write(blob)
+            except Exception:
+                # Close even on partial decoder failure, preserving the
+                # original diagnostic and releasing decoder state.
+                with contextlib.suppress(Exception):
+                    loader.close()
+                raise
+            loader.close()
+        finally:
+            loader.disconnect(handler)
+        image = loader.get_pixbuf()
+        if image is None or (image.get_width(), image.get_height()) != wanted:
+            raise Error("Ledger icon decoder returned unexpected dimensions")
+        ok, output = image.save_to_bufferv("png", [], [])
+        if not ok or not output:
+            raise Error("Ledger icon PNG encoding failed")
+        result = bytes(output)
+        if len(result) > 16 * 1024 * 1024 or ledger_png_dimensions(result) != wanted:
+            raise Error("Ledger icon PNG output failed validation")
+        return result
+    except Error:
+        raise
+    except Exception as exc:
+        # Keep decoder diagnostics out of privileged persistent logs.
+        raise Error("Ledger icon normalization failed") from exc
+
+
+def vendor_cache_slot(app: str, source_id: str) -> str:
+    if app not in VENDOR_ICONS or not re.fullmatch(r"[0-9a-f]{64}|[0-9a-f]{128}", source_id):
+        raise Error("invalid vendor cache source")
+    return hashlib.sha256(f"vendor-assembly-v1:{app}:{source_id}".encode("ascii")).hexdigest()
+
+
+def vendor_cache_identity(tree, install_root, control, state_files, app, *, icon_payloads=None):
+    # The receipt is only a discovery index. Authenticate the full payload,
+    # including hardlink topology, normalized archive inputs and receipt/icon
+    # bytes. Never trust a version string or file mtime as a content identity.
+    if not stat.S_ISDIR(tree.lstat().st_mode):
+        raise Error("unsafe vendor cache tree")
+    items = sorted(staged_entries(tree))
+    snapshots = {}
+    entries = []
+    links = {}
+    total = 0
+    for path in items:
+        st = path.lstat()
+        if st.st_uid != 0 or (not stat.S_ISLNK(st.st_mode) and st.st_mode & 0o022):
+            raise Error("unsafe vendor cache payload")
+        snapshots[path] = file_identity(st)
+        name = path.relative_to(tree).as_posix()
+        entry = [name, st.st_mode, st.st_uid, st.st_gid]
+        if stat.S_ISREG(st.st_mode):
+            total += st.st_size
+            if total > MAX_ARCHIVE:
+                raise Error("vendor cache payload exceeds size bound")
+            inode = (st.st_dev, st.st_ino)
+            first = links.get(inode) if st.st_nlink > 1 else None
+            if first is None:
+                with os.fdopen(checked_file(path, limit=MAX_ARCHIVE, single_link=False), "rb") as stream:
+                    before = file_identity(os.fstat(stream.fileno()))
+                    if before != snapshots[path]:
+                        raise Error("vendor payload changed before hashing")
+                    digest = hashlib.sha256()
+                    size = 0
+                    while chunk := stream.read(1024 * 1024):
+                        size += len(chunk)
+                        if size > st.st_size:
+                            raise Error("vendor payload grew")
+                        digest.update(chunk)
+                    if size != st.st_size or file_identity(os.fstat(stream.fileno())) != before:
+                        raise Error("vendor payload changed during hashing")
+                if st.st_nlink > 1:
+                    links[inode] = name
+                entry.extend(("file", st.st_size, digest.hexdigest()))
+            else:
+                entry.extend(("hardlink", first, st.st_size))
+        elif stat.S_ISLNK(st.st_mode):
+            if not path.resolve().is_relative_to(tree.resolve()):
+                raise Error("vendor cache symlink escapes payload")
+            entry.extend(("symlink", os.readlink(path)))
+        elif not stat.S_ISDIR(st.st_mode):
+            raise Error("special file in vendor cache payload")
+        entries.append(entry)
+    icons = {}
+    for filename in VENDOR_ICONS[app]:
+        path = Path(filename)
+        if path.exists():
+            snapshots[path] = file_identity(path.lstat())
+            blob = read_vendor_icon(app, path)
+            icons[filename] = hashlib.sha256(blob).hexdigest()
+            if icon_payloads is not None:
+                icon_payloads[filename] = blob
+        else:
+            snapshots[path] = None
+    for name, value in state_files.items():
+        if not re.fullmatch(r"(?:postman\.installed|tuta\.installed\.sha256|ledger\.installed\.(?:sha512|version))", name):
+            raise Error("unsupported vendor receipt path")
+        if len(value.encode("utf-8")) > MAX_CONTROL:
+            raise Error("vendor receipt exceeds size limit")
+    expected = dict(control, **{"Installed-Size": str((total + 1023) // 1024)})
+    identity = {"format": "vendor-assembly-v1", "recipe": repack_recipe(), "app": app,
+                "install_root": install_root, "control": expected, "files": entries,
+                "icons": icons, "receipts": state_files}
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    verify_vendor_cache_snapshot(snapshots)
+    return key, expected, snapshots
+
+
+def verify_vendor_cache_snapshot(snapshots):
+    for path, before in snapshots.items():
+        try:
+            after = file_identity(path.lstat())
+        except FileNotFoundError:
+            after = None
+        if before != after:
+            raise Error("vendor payload changed during cache operation")
+
+
+def assemble_binary_package(output: Path, tree: Path, install_root: str, control: dict[str, str],
+                            state_files: dict[str, str], app: str, *, icon_payloads=None) -> None:
+    st = tree.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0:
+        raise Error("unsafe prebuilt payload root")
+    items = sorted(staged_entries(tree))
+    total = 0
+    for path in items:
+        st = path.lstat()
+        if st.st_uid != 0 or (not stat.S_ISLNK(st.st_mode) and st.st_mode & 0o022):
+            raise Error(f"unsafe prebuilt payload ownership/mode: {path}")
+        if stat.S_ISREG(st.st_mode):
+            total += st.st_size
+        elif stat.S_ISLNK(st.st_mode):
+            if not path.resolve().is_relative_to(tree.resolve()):
+                raise Error("prebuilt payload symlink escapes its application root")
+        elif not stat.S_ISDIR(st.st_mode):
+            raise Error("special file in prebuilt payload")
+    if total > MAX_ARCHIVE:
+        raise Error("prebuilt payload exceeds expanded-size bounds")
+    control = dict(control, **{"Installed-Size": str((total + 1023) // 1024)})
+    control_stream = io.BytesIO()
+    with tarfile.open(fileobj=control_stream, mode="w:", format=tarfile.GNU_FORMAT) as archive:
+        blob = control_bytes(control)
+        info = tarfile.TarInfo("./control")
+        info.mode, info.size, info.mtime = 0o644, len(blob), 0
+        archive.addfile(info, io.BytesIO(blob))
+    packed_control = gzip.compress(control_stream.getvalue(), mtime=0)
+    data_path = output.with_suffix(".data.tar.xz")
+    try:
+        with tarfile.open(data_path, mode="w:xz", preset=1, format=tarfile.GNU_FORMAT) as archive:
+            for path in items:
+                name = "./" + install_root.lstrip("/")
+                if path != tree:
+                    name += "/" + str(path.relative_to(tree))
+                info = archive.gettarinfo(str(path), arcname=name)
+                info.uid = info.gid = info.mtime = 0
+                info.uname = info.gname = "root"
+                if info.isdir():
+                    info.mode = 0o755
+                elif info.issym():
+                    info.mode = 0o777
+                else:
+                    info.mode = 0o755 if info.mode & 0o111 else 0o644
+                if info.isfile():
+                    with os.fdopen(checked_file(path, limit=MAX_ARCHIVE, single_link=False), "rb") as stream:
+                        archive.addfile(info, stream)
+                else:
+                    archive.addfile(info)
+            for name, value in sorted(state_files.items()):
+                if not re.fullmatch(r"(?:postman\.installed|tuta\.installed\.sha256|ledger\.installed\.(?:sha512|version))", name):
+                    raise Error("unsupported vendor receipt path")
+                blob = value.encode("utf-8")
+                if len(blob) > MAX_CONTROL:
+                    raise Error("vendor receipt exceeds size limit")
+                info = tarfile.TarInfo(".__INSTALLER_PATH_DIR_VAR_LIB_SOFTWARE__/state/" + name)
+                info.mode, info.size, info.mtime = 0o644, len(blob), 0
+                archive.addfile(info, io.BytesIO(blob))
+            # Only icons belong to these binary packages. Local administrator
+            # launchers live in __INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/applications and are never
+            # captured into a .deb (nor overwritten by a vendor update).
+            for filename in VENDOR_ICONS[app]:
+                path = Path(filename)
+                if icon_payloads is not None:
+                    if filename not in icon_payloads:
+                        continue
+                    blob = icon_payloads[filename]
+                else:
+                    if not path.exists():
+                        continue
+                    blob = read_vendor_icon(app, path)
+                info = tarfile.TarInfo("./" + filename.lstrip("/"))
+                info.mode, info.size, info.mtime = 0o644, len(blob), 0
+                archive.addfile(info, io.BytesIO(blob))
+        with output.open("xb") as archive:
+            archive.write(b"!<arch>\n")
+            for name, blob in (("debian-binary", b"2.0\n"), ("control.tar.gz", packed_control)):
+                archive.write(ar_header(name, len(blob)))
+                archive.write(blob)
+                if len(blob) % 2:
+                    archive.write(b"\n")
+            size = data_path.stat().st_size
+            archive.write(ar_header("data.tar.xz", size))
+            with data_path.open("rb") as stream:
+                shutil.copyfileobj(stream, archive, 1024 * 1024)
+            if size % 2:
+                archive.write(b"\n")
+            archive.flush()
+            os.fsync(archive.fileno())
+        os.chmod(output, 0o600)
+    finally:
+        data_path.unlink(missing_ok=True)
+
+
+class Repository:
+    def __init__(self, root: Path = Path("__INSTALLER_PATH_DIR_VAR_LIB_SOFTWARE__"), etc: Path = Path("__INSTALLER_PATH_DIR_ETC__")):
+        self.root = root
+        self.etc = etc
+        self.repo = root / "repo"
+        self.inbox = root / "inbox"
+        self.signing = root / "repository-signing"
+        self.keyring = etc / "apt/keyrings/apt-repo-local.gpg"
+        self.source = etc / "apt/sources.list.d/apt-repo-local.sources"
+        self.source_template = etc.parent / "usr/local/share/software/apt-repo-local.sources.in"
+        self.policy_file = etc.parent / "usr/local/share/software/package-policies.json"
+        self.architectures = {run(["__INSTALLER_PATH_DIR_USR__/bin/dpkg", "--print-architecture"]).decode().strip()}
+        self.catalog = {"format": 1, "packages": {}, "disabled_seeds": []}
+        self.pending: list[Path] = []
+        # Only snapshots copied by this locked process can reuse a digest.
+        # Nothing in this map is serialized or accepted from an inbox sidecar.
+        self.staged_digests: dict[Path, tuple[tuple[int, ...], str]] = {}
+        self.staged_inspections: dict[Path, tuple[tuple[int, ...], dict[str, str]]] = {}
+        self.changed = False
+        self.discovery = Discovery(root)
+        # Native Python attributes, not installer template markers. Only a
+        # successfully acquired repository writer lock enables key reuse.
+        self._transaction_active = False
+        self._transaction_signing_fingerprint: str | None = None
+        self._policy_snapshot: tuple[tuple[int, ...], dict] | None = None
+
+    @contextlib.contextmanager
+    def locked(self):
+        safe_dir(self.root)
+        safe_dir(self.root / "state")
+        path = self.root / "state/apt-repo-local.lock"
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != 0 or st.st_mode & 0o077:
+            os.close(fd)
+            raise Error("unsafe repository lock")
+        acquired = False
+        try:
+            # Same ownership lock as writers/pruners, bounded for direct CLI use.
+            deadline = min(OPERATION_DEADLINE, time.monotonic() + LOCK_SECONDS)
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise Error("repository lock wait exhausted; no mutation started")
+                    time.sleep(0.1)
+            acquired = True
+            self._transaction_active = True
+            self._transaction_signing_fingerprint = None
+            self._policy_snapshot = None
+            for path, mode in ((self.repo, 0o755), (self.repo / "pool", 0o755),
+                               (self.repo / ".snapshots", 0o755), (self.inbox, 0o700),
+                               (self.root / "rejected", 0o700), (self.signing, 0o700)):
+                safe_dir(path, mode)
+            current = self.repo / "current"
+            if current.is_symlink():
+                target = os.readlink(current)
+                if not re.fullmatch(r"\.snapshots/[0-9a-f]{32}", target):
+                    raise Error("unsafe repository generation pointer")
+                data = json.loads(read_bytes(self.repo / target / "catalog.json"))
+                if data.get("format") != 1 or not isinstance(data.get("packages"), dict) or not isinstance(data.get("disabled_seeds"), list):
+                    raise Error("invalid repository catalogue")
+                self.catalog = data
+            elif current.exists():
+                raise Error("repository current pointer is not a symlink")
+            yield self
+        finally:
+            if acquired:
+                self._transaction_active = False
+                self._transaction_signing_fingerprint = None
+                self._policy_snapshot = None
+            os.close(fd)
+
+    def stage(self, source: Path, *, policy: dict | None = None, expected: tuple[str, str] | None = None,
+              active: bool = True, expected_sha256: str | None = None) -> Path:
+        if expected_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+            raise Error("invalid expected upstream SHA-256")
+        fd = checked_file(source, private=False)
+        destination = self.inbox / (uuid.uuid4().hex + ".part")
+        try:
+            with os.fdopen(fd, "rb") as old, destination.open("xb") as new:
+                before = os.fstat(old.fileno())
+                remaining = MAX_DEB
+                digest = hashlib.sha256()
+                while chunk := old.read(min(1024 * 1024, remaining + 1)):
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise Error("package exceeds size limit")
+                    new.write(chunk)
+                    digest.update(chunk)
+                after = os.fstat(old.fileno())
+                if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                    raise Error("source changed while copying")
+                os.fchmod(new.fileno(), 0o600)
+                new.flush()
+                os.fsync(new.fileno())
+            actual_sha256 = digest.hexdigest()
+            if expected_sha256 is not None and actual_sha256 != expected_sha256:
+                raise Error("package SHA-256 does not match the expected upstream bytes")
+            self.staged_digests[destination] = (self.snapshot_identity(destination), actual_sha256)
+            if active:
+                return self.activate(destination, policy=policy, expected=expected)
+            return destination
+        except BaseException:
+            self.staged_digests.pop(destination, None)
+            self.staged_inspections.pop(destination, None)
+            destination.unlink(missing_ok=True)
+            raise
+
+    @staticmethod
+    def snapshot_identity(path: Path) -> tuple[int, ...]:
+        with os.fdopen(checked_file(path), "rb") as stream:
+            return file_identity(os.fstat(stream.fileno()))
+
+    def snapshot_digest(self, path: Path) -> str:
+        saved = self.staged_digests.get(path)
+        if saved is None:
+            # An inbox object arriving from another process has a new trust
+            # boundary. A sidecar, filename or size is not content evidence.
+            return digest_file(path)
+        if saved[0] != self.snapshot_identity(path):
+            raise Error("private package snapshot changed before import")
+        return saved[1]
+
+    def inspect_snapshot(self, path: Path) -> dict[str, str]:
+        saved = self.staged_digests.get(path)
+        if saved is None:
+            # Independent inbox deliveries and transformed outputs have not
+            # crossed this process's protected copy boundary. Inspect afresh.
+            return inspect_deb(path, self.architectures)
+        identity = self.snapshot_identity(path)
+        if identity != saved[0]:
+            raise Error("private package snapshot changed before inspection")
+        cached = self.staged_inspections.get(path)
+        if cached is not None and cached[0] == identity:
+            return dict(cached[1])
+        fields = inspect_deb(path, self.architectures)
+        if self.snapshot_identity(path) != identity:
+            raise Error("private package snapshot changed during inspection")
+        self.staged_inspections[path] = (identity, dict(fields))
+        return fields
+
+    def activate(self, partial: Path, *, policy: dict | None = None,
+                 expected: tuple[str, str] | None = None) -> Path:
+        if partial.parent != self.inbox or partial.suffix != ".part":
+            raise Error("only a private inbox partial can be activated")
+        ready = partial.with_suffix(".deb")
+        if policy is not None or expected is not None:
+            metadata = {"policy": policy, "expected": expected}
+            atomic_bytes(Path(str(ready) + ".json"), (json.dumps(metadata) + "\n").encode(), 0o600)
+        saved = self.staged_digests.get(partial)
+        if saved is not None and saved[0] != self.snapshot_identity(partial):
+            raise Error("private package snapshot changed before activation")
+        inspected = self.staged_inspections.get(partial)
+        if inspected is not None and (saved is None or inspected[0] != saved[0]):
+            raise Error("private package inspection differs before activation")
+        try:
+            os.replace(partial, ready)
+            if saved is not None:
+                identity = self.snapshot_identity(ready)
+                # A rename may update ctime, but cannot change the copied
+                # inode, size or mtime. Never bless replacement bytes by
+                # attaching the old digest/inspection to a fresh identity.
+                if identity[:4] != saved[0][:4]:
+                    raise Error("private package snapshot changed during activation")
+                self.staged_digests[ready] = (identity, saved[1])
+                if inspected is not None:
+                    self.staged_inspections[ready] = (identity, inspected[1])
+            fsync_dir(self.inbox)
+        except BaseException:
+            # The caller still holds the old .part name if activation raises.
+            # Own cleanup of the exact ready name here, so a failed identity
+            # check/sync cannot leave an unapproved job for the inbox watcher.
+            for candidate in (partial, ready):
+                self.staged_digests.pop(candidate, None)
+                self.staged_inspections.pop(candidate, None)
+            if ready.exists() or ready.is_symlink():
+                quarantine = self.inbox / (".activation-failed-" + uuid.uuid4().hex + ".part")
+                try:
+                    os.replace(ready, quarantine)
+                    sidecar = Path(str(ready) + ".json")
+                    if sidecar.exists() or sidecar.is_symlink():
+                        os.replace(sidecar, Path(str(quarantine) + ".json"))
+                    fsync_dir(self.inbox)
+                except OSError as error:
+                    raise OutcomeUnknown(
+                        f"failed package activation could not be isolated; retain {ready} and {quarantine}; do not retry"
+                    ) from error
+                warn(f"failed package activation retained at {quarantine}")
+            raise
+        self.staged_digests.pop(partial, None)
+        self.staged_inspections.pop(partial, None)
+        return ready
+
+    def discard(self, path: Path) -> None:
+        if path.parent != self.inbox:
+            raise Error("refusing to remove a non-inbox input")
+        path.unlink(missing_ok=True)
+        self.staged_digests.pop(path, None)
+        self.staged_inspections.pop(path, None)
+        Path(str(path) + ".json").unlink(missing_ok=True)
+
+    def policy_defaults(self) -> dict:
+        try:
+            fd = checked_file(self.policy_file, limit=65536)
+        except FileNotFoundError:
+            self._policy_snapshot = None
+            return {}
+        with os.fdopen(fd, "rb") as stream:
+            identity = file_identity(os.fstat(stream.fileno()))
+            cached = getattr(self, "_policy_snapshot", None)
+            if cached is not None and cached[0] == identity:
+                return cached[1]
+            data = stream.read(65537)
+            if (len(data) > 65536 or file_identity(os.fstat(stream.fileno())) != identity
+                    or file_identity(self.policy_file.lstat()) != identity):
+                raise Error("mandatory package policy changed while reading")
+        defaults = json.loads(data)
+        if not isinstance(defaults, dict) or any(not NAME.fullmatch(key) for key in defaults):
+            raise Error("invalid mandatory package policy registry")
+        self._policy_snapshot = (identity, defaults)
+        return defaults
+
+    def effective_policy(self, package: str, policy: dict) -> dict:
+        policy = validate_policy(policy)
+        required = validate_policy(self.policy_defaults().get(package, {}))
+        for key, value in required.items():
+            if isinstance(value, list):
+                policy[key] = sorted(set(policy.get(key, [])) | set(value))
+            else:
+                policy[key] = value
+        return policy
+
+    def policy_assets(self, policy: dict) -> dict[str, bytes]:
+        if policy.get("managed_assets") != "chatgpt-v1":
+            return {}
+        directory = self.etc.parent / "usr/local/share/software/chatgpt"
+        return {path: read_bytes(directory / name, 1024 * 1024) for path, name in {
+            "etc/chatgpt/package-policy.conf": "default", "etc/apparmor.d/chatgpt": "apparmor.profile",
+            "usr/share/applications/chatgpt.desktop": "chatgpt.desktop",
+            "usr/share/pixmaps/chatgpt.png": "chatgpt.png",
+        }.items()}
+
+    def retain_upstream(self, source: Path, package: str, digest: str, *,
+                        expected_identity: tuple[int, ...] | None = None) -> str:
+        identity = self.snapshot_identity(source)
+        if expected_identity is not None and identity != expected_identity:
+            raise Error("private upstream snapshot changed before retention")
+        directory = self.root / "upstream" / package
+        safe_dir(self.root / "upstream", 0o700)
+        safe_dir(directory, 0o700)
+        destination = directory / (digest + ".deb")
+        if destination.exists() or destination.is_symlink():
+            if digest_file(destination) != digest:
+                raise Error("retained upstream digest mismatch")
+        else:
+            temporary = directory / ("." + uuid.uuid4().hex)
+            try:
+                shutil.copyfile(source, temporary, follow_symlinks=False)
+                with os.fdopen(checked_file(temporary, private=False), "rb") as stream:
+                    if (os.fstat(stream.fileno()).st_size != identity[2]
+                            or self.snapshot_identity(source) != identity):
+                        raise Error("private upstream snapshot changed while retaining original bytes")
+                    os.fchmod(stream.fileno(), 0o600)
+                    os.fsync(stream.fileno())
+                os.replace(temporary, destination)
+                fsync_dir(directory)
+            finally:
+                temporary.unlink(missing_ok=True)
+        if self.snapshot_identity(source) != identity:
+            raise Error("private upstream snapshot changed during retention")
+        if file_size(destination) != identity[2]:
+            raise Error("retained upstream size mismatch")
+        return str(destination.relative_to(self.root))
+
+    def select(self, name: str) -> tuple[str, dict]:
+        matches = [(key, record) for key, record in self.catalog["packages"].items()
+                   if name in (key, record["package"])]
+        if len(matches) != 1:
+            raise Error("select one published package, using package:architecture if needed")
+        return matches[0]
+
+    def reapply(self, name: str, changes: dict | None = None) -> dict:
+        key, previous = self.select(name)
+        policy = copy.deepcopy(previous.get("policy", {}))
+        if changes is not None:
+            if not isinstance(changes, dict):
+                raise Error("package policy changes must be an object")
+            if set(changes) - PUBLIC_POLICY_KEYS:
+                raise Error("only documented public policy fields may be changed")
+            policy.update(validate_policy(changes))
+            policy["configured"] = True
+            if "url" in changes:
+                policy["source"] = source_for(policy["url"])
+                policy.pop("tracking", None)
+        policy = self.effective_policy(previous["package"], policy)
+        policy["local_revision"] = previous.get("policy", {}).get("local_revision", 0) + 1
+        relative = previous.get("upstream_filename")
+        if not relative or not re.fullmatch(r"upstream/[a-z0-9][a-z0-9+.-]+/[0-9a-f]{64}\.deb", relative):
+            raise Error("original upstream archive is not retained; add the original .deb again to reapply this policy")
+        source = self.root / relative
+        expected_sha256 = previous.get("upstream_sha256")
+        if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+            raise Error("retained upstream digest is missing")
+        ready = self.stage(source, policy=policy, expected=(previous["package"], previous["architecture"]),
+                           expected_sha256=expected_sha256)
+        try:
+            result = self.ingest(ready)
+            self.publish()
+            return result
+        except BaseException:
+            self.discard(ready)
+            raise
+
+    def set_repack_transport(self, directory: Path, plan: Path):
+        # Only an explicit installer batch may import/export derived records.
+        if directory.parent != plan.parent or not re.fullmatch(r"\.repack-cache\.[A-Za-z0-9]+", directory.name):
+            raise Error("invalid installer repack transport path")
+        try:
+            repack_dir(directory)
+            with repack_file(directory / "cache.secret", 65) as stream:
+                raw = stream.read(66).decode("ascii").rstrip("\n")
+            if not REPACK_HEX.fullmatch(raw):
+                raise Error("invalid repack cache key")
+            self._repack_transport = directory
+            self._repack_secret = bytes.fromhex(raw)
+        except (Error, OSError, ValueError):
+            warn("optional external repack cache unavailable")
+
+    def rewrite_cached(self, source, destination, fields, removals, policy, assets, digest, *, external=False):
+        try:
+            key = repack_identity(fields, digest, policy, removals, assets)
+        except (Error, OSError, ValueError, subprocess.SubprocessError):
+            rewrite_depends(source, destination, fields, removals,
+                            policy["local_revision"], policy=policy, assets=assets)
+            return inspect_deb(destination, self.architectures)
+        local = self.root / "state/repack-cache-v1"
+        transport = getattr(self, "_repack_transport", None) if external else None
+        secret = getattr(self, "_repack_secret", None) if transport is not None else None
+        hit = None
+        for directory, name, authority in repack_candidates(local, key, transport, digest, secret):
+            try:
+                repack_dir(directory)
+                restore_repack(directory / name, destination, key, authority)
+                cached_fields = inspect_deb(destination, self.architectures)
+                if (cached_fields["Package"] != fields["Package"] or cached_fields["Architecture"] != fields["Architecture"]
+                        or cached_fields["Version"] != fields["Version"] + f"+localrepo{policy['local_revision']}"
+                        or cached_fields.get("X-Local-Policy-SHA256") != policy_digest(policy)):
+                    raise Error("cached repack identity mismatch")
+                if authority is None:
+                    try:
+                        os.utime(directory / name, None, follow_symlinks=False)
+                    except OSError:
+                        pass
+                hit = directory
+                warn("repack cache hit: " + fields["Package"])
+                break
+            except (Error, OSError, ValueError):
+                destination.unlink(missing_ok=True)
+        if hit is None:
+            rewrite_depends(source, destination, fields, removals,
+                            policy["local_revision"], policy=policy, assets=assets)
+            cached_fields = inspect_deb(destination, self.architectures)
+        retain_repack_result(local, destination, key, transport, digest, secret, hit)
+        return cached_fields
+
+    def ingest(self, path: Path, policy: dict | None = None, expected: tuple[str, str] | None = None,
+               *, requirement: dict | None = None) -> dict:
+        sidecar = Path(str(path) + ".json")
+        if sidecar.exists() or sidecar.is_symlink():
+            metadata = json.loads(read_bytes(sidecar, 65536))
+            if not isinstance(metadata, dict) or set(metadata) != {"policy", "expected"}:
+                raise Error("invalid inbox transaction metadata")
+            saved_policy, saved_expected = metadata["policy"], metadata["expected"]
+            if saved_policy is not None and not isinstance(saved_policy, dict):
+                raise Error("invalid inbox update policy")
+            if saved_expected is not None and (not isinstance(saved_expected, list) or len(saved_expected) != 2
+                    or not isinstance(saved_expected[0], str) or not isinstance(saved_expected[1], str)
+                    or not NAME.fullmatch(saved_expected[0]) or not ARCH.fullmatch(saved_expected[1])):
+                raise Error("invalid inbox expected package identity")
+            if policy is None:
+                policy = saved_policy
+            if expected is None and saved_expected is not None:
+                expected = tuple(saved_expected)
+        upstream_identity = payload_identity = self.snapshot_identity(path)
+        fields = self.inspect_snapshot(path)
+        identity = fields["Package"], fields["Architecture"]
+        if expected and identity != expected:
+            raise Error("download changed Package/Architecture; previous package remains published")
+        if requirement is not None:
+            if identity[0] not in requirement["packages"] or identity[1] != requirement["architecture"]:
+                raise Error(f"unexpected installer package identity: {requirement['label']}")
+        key = ":".join(identity)
+        previous = self.catalog["packages"].get(key)
+        actual_policy = copy.deepcopy(policy if policy is not None else previous.get("policy", {}) if previous else {})
+        actual_policy = self.effective_policy(identity[0], actual_policy)
+        upstream_version = fields["Version"]
+        upstream_sha256 = self.snapshot_digest(path)
+        if requirement is not None:
+            if requirement["sha256"] != "-" and requirement["sha256"] != upstream_sha256:
+                raise Error(f"unexpected installer package SHA-256: {requirement['label']}")
+            if requirement["upstream_version"] != "-" and requirement["upstream_version"] != upstream_version:
+                raise Error(f"unexpected installer package version: {requirement['label']}")
+        if self.snapshot_identity(path) != upstream_identity:
+            raise Error("private upstream snapshot changed during inspection")
+        signing_fingerprint = None
+        if (previous and previous.get("upstream_sha256") == upstream_sha256
+                and policy_digest(previous.get("policy", {})) == policy_digest(actual_policy)):
+            previous_filename = previous.get("filename", "")
+            previous_archive = self.repo / previous_filename if POOL_PATH.fullmatch(previous_filename) else Path("/")
+            try:
+                signing_fingerprint = self.signing_key()
+                if (previous.get("package_signature") == package_signature_record(signing_fingerprint)
+                        and file_size(previous_archive) == previous.get("size")
+                        and digest_file(previous_archive) == previous.get("sha256")):
+                    # This is state from an earlier process. Verify actual
+                    # published bytes, and re-sign if the signing key changed.
+                    self.pending.append(path)
+                    return previous
+            except (Error, OSError, ValueError):
+                pass
+        revised = None
+        signed_path = None
+        payload_path = path
+        try:
+            dependency_names = re.findall(r"(?:^|[,|])\s*([a-z0-9][a-z0-9+.-]+)", fields.get("Depends", "").replace("\n", " "))
+            removals = sorted({name for name in dependency_names if name in actual_policy.get("remove_depends", [])
+                               or any(fnmatch.fnmatchcase(name, pattern) for pattern in actual_policy.get("remove_depends_patterns", []))})
+            needs_edit = removals or any(actual_policy.get(key) for key in EDIT_KEYS) or actual_policy.get("local_revision")
+            if needs_edit:
+                actual_policy["local_revision"] = max(1, actual_policy.get("local_revision", 0))
+                if previous and policy_digest(actual_policy) != policy_digest(previous.get("policy", {})):
+                    actual_policy["local_revision"] = max(actual_policy["local_revision"], previous.get("policy", {}).get("local_revision", 0) + 1)
+                revised = self.inbox / (".edit-" + uuid.uuid4().hex + ".part")
+                if self.snapshot_identity(path) != upstream_identity:
+                    raise Error("private upstream snapshot changed before transformation")
+                assets = self.policy_assets(actual_policy)
+                transformed_fields = self.rewrite_cached(path, revised, fields, removals, actual_policy, assets, upstream_sha256,
+                                    external=bool(requirement and requirement["sha256"] != "-" and not assets))
+                if self.snapshot_identity(path) != upstream_identity:
+                    raise Error("private upstream snapshot changed during transformation")
+                payload_identity = self.snapshot_identity(revised)
+                fields = transformed_fields
+                payload_path = revised
+            # A killed importer can leave this complete derived archive behind.
+            # Only explicitly activated inputs may match the watcher's *.deb
+            # queue; signing scratch must remain non-watchable as well.
+            signed_path = self.inbox / (".signed-" + uuid.uuid4().hex + ".part")
+            if signing_fingerprint is None:
+                signing_fingerprint = self.signing_key()
+            transformed_sha256, sha, signed_identity = sign_deb_archive(
+                payload_path, signed_path, self.signing, signing_fingerprint,
+                expected_identity=payload_identity)
+            if payload_path == path and transformed_sha256 != upstream_sha256:
+                raise Error("private package digest changed before signing")
+            if self.snapshot_identity(signed_path) != signed_identity:
+                raise Error("signed package changed before retention")
+            if previous:
+                if newer(previous["version"], fields["Version"]):
+                    raise Error(f"refusing downgrade for {key}")
+            filename = f"{fields['Package']}_{fields['Version']}_{fields['Architecture']}.deb"
+            directory = self.repo / "pool" / fields["Package"] / sha
+            safe_dir(directory)
+            destination = directory / filename
+            if destination.exists() or destination.is_symlink():
+                if (file_size(destination) != signed_identity[2]
+                        or digest_file(destination) != sha):
+                    raise Error("immutable pool object has different content")
+            else:
+                temporary = directory / ("." + uuid.uuid4().hex)
+                try:
+                    # The signer has already written, hashed and synchronized
+                    # this protected archive. Transfer ownership by rename
+                    # whenever inbox and pool share a filesystem.
+                    with os.fdopen(checked_file(signed_path), "rb") as signed:
+                        if file_identity(os.fstat(signed.fileno())) != signed_identity:
+                            raise Error("signed package changed before pool transfer")
+                        try:
+                            os.rename(signed_path, temporary)
+                        except OSError as exc:
+                            if exc.errno != errno.EXDEV:
+                                raise
+                            shutil.copyfile(signed_path, temporary, follow_symlinks=False)
+                            with os.fdopen(checked_file(temporary, private=False), "rb") as stream:
+                                if (os.fstat(stream.fileno()).st_size != signed_identity[2]
+                                        or self.snapshot_identity(signed_path) != signed_identity
+                                        or file_identity(os.fstat(signed.fileno())) != signed_identity):
+                                    raise Error("signed package changed while retaining the pool object")
+                                os.fchmod(stream.fileno(), 0o644)
+                                os.fsync(stream.fileno())
+                        else:
+                            # Rename may change ctime, but not the device, inode,
+                            # size or mtime. Require the exact opened inode.
+                            moved = os.fstat(signed.fileno())
+                            if (file_identity(moved)[:4] != signed_identity[:4]
+                                    or file_identity(temporary.lstat()) != file_identity(moved)
+                                    or moved.st_nlink != 1 or moved.st_uid != 0
+                                    or moved.st_mode & 0o022):
+                                raise Error("signed package changed during pool transfer")
+                            if stat.S_IMODE(moved.st_mode) != 0o644:
+                                os.fchmod(signed.fileno(), 0o644)
+                                os.fsync(signed.fileno())
+                    os.replace(temporary, destination)
+                    fsync_dir(directory)
+                    fsync_dir(self.inbox)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            upstream_filename = self.retain_upstream(path, identity[0], upstream_sha256,
+                                                     expected_identity=upstream_identity)
+            record = {"package": identity[0], "architecture": identity[1], "version": fields["Version"],
+                      "upstream_version": upstream_version, "upstream_sha256": upstream_sha256,
+                      "upstream_filename": upstream_filename, "sha256": sha,
+                      "transformed_sha256": transformed_sha256,
+                      "published_sha256": sha, "size": destination.stat().st_size,
+                      "filename": str(destination.relative_to(self.repo)), "control": fields, "policy": actual_policy,
+                      "package_signature": package_signature_record(signing_fingerprint)}
+            if previous != record:
+                self.catalog["packages"][key] = record
+                self.changed = True
+            self.pending.append(path)
+            return record
+        finally:
+            if revised is not None:
+                revised.unlink(missing_ok=True)
+                revised.with_suffix(".data.tar.gz").unlink(missing_ok=True)
+            if signed_path is not None:
+                signed_path.unlink(missing_ok=True)
+
+    def import_installer_plan(self, path: Path, receipt_path: Path) -> list[str]:
+        requirements = installer_plan(path)
+        if receipt_path.parent != path.parent or receipt_path == path:
+            raise Error("installer receipt must be a separate file beside its private plan")
+        parent = path.parent.lstat()
+        if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0
+                or parent.st_mode & 0o077):
+            raise Error("installer package plan directory must be private and root-owned")
+        for ancestor in path.parent.parents:
+            info = ancestor.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                    or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)):
+                raise Error("unsafe installer package plan ancestry")
+        snapshots = []
+        records = []
+        identities = set()
+        previous_catalog = copy.deepcopy(self.catalog)
+        previous_changed, previous_pending = self.changed, self.pending[:]
+        publication_started = False
+        # Make the shell's recovery marker durable before the first repository
+        # mutation. Failure to clear a marker after a power loss is conservative:
+        # it requires review instead of automatically replaying an APT writer.
+        atomic_bytes(path.parent / ".deb-batch-active", (str(path) + "\n").encode(), 0o600)
+        try:
+            for requirement in requirements:
+                # Leave incomplete batches as .part files so the inbox watcher
+                # cannot publish them before the batch owner finishes.
+                snapshot = self.stage(Path(requirement["source"]), active=False)
+                snapshots.append(snapshot)
+                record = self.ingest(snapshot, requirement=requirement)
+                identity = record["package"], record["architecture"]
+                if identity in identities:
+                    raise Error("duplicate package identity in installer batch")
+                identities.add(identity)
+                item = {key: record[key] for key in ("package", "version", "architecture",
+                        "upstream_version", "upstream_sha256", "published_sha256")}
+                item.update({key: requirement[key] for key in ("label", "executable",
+                             "desktop_file", "runtime_library")})
+                item["archive"] = str(self.repo / record["filename"])
+                records.append(item)
+            # One catalogue/index/signature publication after all accepted inputs.
+            publication_started = True
+            self.publish()
+            atomic_bytes(receipt_path, (json.dumps({"format": 1, "packages": records},
+                         sort_keys=True) + "\n").encode(), 0o600)
+            return [record["archive"] for record in records]
+        except OutcomeUnknown:
+            raise
+        except BaseException:
+            for snapshot in snapshots:
+                self.discard(snapshot)
+            if not publication_started:
+                self.catalog = previous_catalog
+                self.changed, self.pending = previous_changed, previous_pending
+            raise
+
+    def signing_key(self) -> str:
+        # The writer lock covers the entire import batch and index publication.
+        # Reuse only this transaction's selected key, never a persistent receipt.
+        transaction_active = getattr(self, "_transaction_active", False)
+        if transaction_active:
+            fingerprint = self._transaction_signing_fingerprint
+            if fingerprint is not None:
+                return fingerprint
+        safe_dir(self.keyring.parent)
+        base = ["__INSTALLER_PATH_DIR_USR__/bin/gpg", "--batch", "--no-options", "--homedir", str(self.signing)]
+        listing = run(base + ["--with-colons", "--list-secret-keys"]).decode()
+        if not any(line.startswith("sec:") for line in listing.splitlines()):
+            run(base + ["--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key",
+                        "Managed External Software Repository <apt-repo-local-software@localhost>", "ed25519", "sign", "0"])
+            listing = run(base + ["--with-colons", "--list-secret-keys"]).decode()
+        fingerprints = []
+        primary = False
+        for line in listing.splitlines():
+            fields = line.split(":")
+            if fields[0] == "sec":
+                primary = True
+            elif fields[0] == "fpr" and primary:
+                fingerprints.append(fields[9])
+                primary = False
+        if len(fingerprints) != 1 or not re.fullmatch(r"[0-9A-F]{40,64}", fingerprints[0]):
+            raise Error("repository must have exactly one signing key")
+        exported = run(base + ["--export", fingerprints[0]])
+        if not self.keyring.exists() or read_bytes(self.keyring) != exported:
+            atomic_bytes(self.keyring, exported)
+        if transaction_active:
+            self._transaction_signing_fingerprint = fingerprints[0]
+        return fingerprints[0]
+
+    def ensure_policies(self) -> None:
+        """Reconcile edit policies even when upstream metadata reports no update.
+
+        Every ingested package retains its original upstream archive. Missing
+        retention metadata is an invalid catalogue, never a migration input.
+        """
+        for key, record in list(self.catalog["packages"].items()):
+            policy = self.effective_policy(record["package"], record.get("policy", {}))
+            stamp = record["control"].get("X-Local-Policy-SHA256")
+            needs_edit = any(policy.get(field) for field in EDIT_KEYS)
+            if (needs_edit or stamp) and stamp != policy_digest(policy):
+                relative = record.get("upstream_filename")
+                if not isinstance(relative, str):
+                    raise Error("missing retained upstream filename")
+                if not re.fullmatch(r"upstream/[a-z0-9][a-z0-9+.-]+/[0-9a-f]{64}\.deb", relative):
+                    raise Error("invalid retained upstream filename")
+                source = self.root / relative
+                expected_sha256 = record.get("upstream_sha256")
+                if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+                    raise Error("retained upstream digest is missing")
+                policy["local_revision"] = record.get("policy", {}).get("local_revision", 0) + 1
+                self.ingest(self.stage(source, policy=policy,
+                    expected=(record["package"], record["architecture"]), expected_sha256=expected_sha256))
+            elif record.get("policy", {}) != policy:
+                record["policy"] = policy
+                self.changed = True
+
+    def publish(self, force: bool = False) -> None:
+        self.ensure_policies()
+        if not (force or self.changed or not (self.repo / "current").is_symlink()):
+            self.write_source()
+            self.finish_inbox()
+            return
+        fingerprint = self.signing_key()
+        generation = self.repo / ".snapshots" / uuid.uuid4().hex
+        safe_dir(generation)
+        try:
+            stanzas = []
+            for key, record in sorted(self.catalog["packages"].items()):
+                filename = record["filename"]
+                if not re.fullmatch(r"pool/[a-z0-9][a-z0-9+.-]+/[0-9a-f]{64}/[A-Za-z0-9_.+:~\-]+\.deb", filename):
+                    raise Error(f"invalid catalogue filename for {key}")
+                archive = self.repo / filename
+                if file_size(archive) != record["size"]:
+                    raise Error(f"published package size mismatch for {key}")
+                package_signature = record.get("package_signature")
+                if package_signature is not None:
+                    if (not isinstance(package_signature, dict)
+                            or set(package_signature) != {"format", "role", "fingerprint"}
+                            or package_signature.get("format") != "dpkg-sig-v4"
+                            or package_signature.get("role") != "origin"
+                            or package_signature.get("fingerprint") != fingerprint):
+                        raise Error(f"invalid package signature record for {key}")
+                fields = {k: v for k, v in record["control"].items() if k.lower() not in INDEX_FIELDS}
+                fields.update({"Filename": "./" + filename, "Size": str(record["size"]), "SHA256": record["sha256"]})
+                stanzas.append(control_bytes(fields) + b"\n")
+            packages = b"".join(stanzas)
+            if len(packages) > MAX_CONTROL:
+                raise Error("repository index exceeds size bound")
+            indexes = {"Packages": packages,
+                       "Packages.gz": gzip.compress(packages, compresslevel=1, mtime=0)}
+            by_hash = self.repo / "by-hash/SHA256"
+            safe_dir(by_hash)
+            release = ["Origin: Managed External Software", "Label: Managed External Software",
+                       "Suite: local", "Codename: local", "Architectures: " + " ".join(sorted(self.architectures | {"all"})),
+                       "Date: " + email.utils.format_datetime(datetime.datetime.now(datetime.timezone.utc)),
+                       "Acquire-By-Hash: yes", "Description: Validated locally managed binary packages", "SHA256:"]
+            for name, payload in indexes.items():
+                atomic_bytes(generation / name, payload)
+                sha = hashlib.sha256(payload).hexdigest()
+                hashed = by_hash / sha
+                if hashed.exists():
+                    if read_bytes(hashed) != payload:
+                        raise Error("immutable by-hash index differs")
+                else:
+                    atomic_bytes(hashed, payload)
+                release.append(f" {sha} {len(payload)} {name}")
+            atomic_bytes(generation / "Release", ("\n".join(release) + "\n").encode())
+            atomic_bytes(generation / "catalog.json", (json.dumps(self.catalog, sort_keys=True, indent=2) + "\n").encode(), 0o600)
+            base = ["__INSTALLER_PATH_DIR_USR__/bin/gpg", "--batch", "--no-options", "--homedir", str(self.signing),
+                    "--local-user", fingerprint, "--digest-algo", "SHA256"]
+            run(base + ["--output", str(generation / "InRelease"), "--clearsign", str(generation / "Release")])
+            run(base + ["--output", str(generation / "Release.gpg"), "--detach-sign", str(generation / "Release")])
+            for name in ("InRelease", "Release.gpg"):
+                with (generation / name).open("rb") as stream:
+                    os.fchmod(stream.fileno(), 0o644)
+                    os.fsync(stream.fileno())
+            run(["__INSTALLER_PATH_DIR_USR__/bin/gpgv", "--keyring", str(self.keyring), str(generation / "InRelease")])
+            fsync_dir(generation)
+            fsync_dir(generation.parent)
+            # These fixed aliases are installed once, before the first commit.
+            for name in ("Packages", "Packages.gz", "Release", "InRelease", "Release.gpg"):
+                alias = self.repo / name
+                expected = "current/" + name
+                if alias.is_symlink():
+                    if os.readlink(alias) != expected:
+                        raise Error("unexpected repository index symlink")
+                elif alias.exists():
+                    raise Error("unexpected repository index file")
+                else:
+                    alias.symlink_to(expected)
+            temporary = self.repo / (".current-" + uuid.uuid4().hex)
+            temporary.symlink_to(str(generation.relative_to(self.repo)))
+            os.replace(temporary, self.repo / "current")
+            fsync_dir(self.repo)
+            self.changed = False
+        except BaseException:
+            # Uncommitted snapshots are not referenced by any reader.
+            current = self.repo / "current"
+            committed = current.is_symlink() and os.readlink(current) == str(generation.relative_to(self.repo))
+            if not committed:
+                shutil.rmtree(generation)
+            raise
+        self.write_source()
+        self.finish_inbox()
+
+    def write_source(self) -> None:
+        safe_dir(self.source.parent)
+        values = {"REPOSITORY": str(self.repo), "KEYRING": str(self.keyring)}
+        for value in values.values():
+            if not re.fullmatch(r"/[A-Za-z0-9_./-]+", value) or ".." in Path(value).parts:
+                raise Error("unsafe native APT source path")
+        template = read_bytes(self.source_template, 4096).decode("ascii")
+        fields = re.findall(r"@@([A-Z_]+)@@", template)
+        if sorted(fields) != sorted(values):
+            raise Error("invalid native APT source template fields")
+        text = re.sub(r"@@([A-Z_]+)@@", lambda match: values[match[1]], template).encode("ascii")
+        if not self.source.exists() or read_bytes(self.source) != text:
+            atomic_bytes(self.source, text)
+
+    def finish_inbox(self) -> None:
+        for path in self.pending:
+            if path.parent != self.inbox or path.suffix not in {".deb", ".part"}:
+                raise Error("refusing to remove a non-inbox file")
+            self.discard(path)
+        self.pending.clear()
+        fsync_dir(self.inbox)
+
+    def process_inbox(self) -> int:
+        rejected = 0
+        for path in sorted(self.inbox.glob("*.deb")):
+            if path in self.pending:
+                continue
+            try:
+                self.ingest(path)
+            except (Error, OSError, ValueError) as exc:
+                # Only root can enqueue a completed .deb; producers must write a
+                # .part and rename it. Quarantine bad entries to avoid path-unit
+                # restart loops, but do not hide the error from the administrator.
+                target = self.root / "rejected" / (uuid.uuid4().hex + "-" + path.name)
+                os.replace(path, target)
+                sidecar = Path(str(path) + ".json")
+                if sidecar.exists() or sidecar.is_symlink():
+                    os.replace(sidecar, Path(str(target) + ".json"))
+                atomic_bytes(Path(str(target) + ".reason"), (str(exc) + "\n").encode(), 0o600)
+                fsync_dir(target.parent)
+                fsync_dir(self.inbox)
+                rejected += 1
+                warn(f"rejected {path.name}: {exc}; retained at {target}")
+        return rejected
+
+    def seed_defaults(self) -> None:
+        defaults = json.loads(run(["__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local-vendor", "defaults"]))
+        for key, record in self.catalog["packages"].items():
+            if key in self.catalog["disabled_seeds"] or record.get("policy", {}).get("configured"):
+                continue
+            if record["package"] in defaults:
+                previous_policy = record.get("policy", {})
+                record["policy"] = self.effective_policy(record["package"],
+                    dict(previous_policy, **defaults[record["package"]]))
+                with tempfile.TemporaryDirectory(prefix=".probe-", dir=self.inbox) as directory:
+                    self.initialize_tracking(record, Path(directory))
+                if record["policy"] != previous_policy:
+                    self.changed = True
+        self.publish()
+
+    def vendor_descriptor(self, action: str, app: str, work: Path | None = None) -> dict:
+        argv = ["__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local-vendor", action, app]
+        if work is not None:
+            argv.append(str(work))
+        return json.loads(run(argv, timeout=1200, file_limit=MAX_EXTRACTED))
+
+    def assemble_cached_vendor(self, output, tree, install_root, control, state_files, app, *, external=False):
+        icon_payloads = {}
+        try:
+            key, expected, snapshots = vendor_cache_identity(
+                tree, install_root, control, state_files, app, icon_payloads=icon_payloads)
+        except (Error, OSError, ValueError, subprocess.SubprocessError):
+            assemble_binary_package(output, tree, install_root, control, state_files, app)
+            return
+        local = self.root / "state/repack-cache-v1"
+        transport = getattr(self, "_repack_transport", None) if external else None
+        secret = getattr(self, "_repack_secret", None) if transport is not None else None
+        slot = vendor_cache_slot(app, control["X-Local-Source-Digest"])
+        hit = None
+        for directory, name, authority in repack_candidates(local, key, transport, slot, secret):
+            try:
+                repack_dir(directory)
+                restore_repack(directory / name, output, key, authority)
+                fields = inspect_deb(output, self.architectures)
+                if any(fields.get(field) != value for field, value in expected.items()):
+                    raise Error("cached vendor package metadata mismatch")
+                hit = directory
+                if authority is None:
+                    try:
+                        os.utime(directory / name, None, follow_symlinks=False)
+                    except OSError:
+                        pass
+                warn("vendor assembly cache hit: " + control["Package"])
+                break
+            except (Error, OSError, ValueError, subprocess.SubprocessError):
+                output.unlink(missing_ok=True)
+        if hit is None:
+            assemble_binary_package(output, tree, install_root, control, state_files, app,
+                                    icon_payloads=icon_payloads)
+            inspect_deb(output, self.architectures)
+        verify_vendor_cache_snapshot(snapshots)
+        retain_repack_result(local, output, key, transport, slot, secret, hit)
+
+    def vendor_cache_keys(self) -> list[str]:
+        if "amd64" not in self.architectures:
+            return []
+        slots = []
+        for app, package in (("postman", "postman"),
+                             ("tuta", "tutanota-desktop"), ("ledger", "ledger-live-desktop")):
+            key = package + ":amd64"
+            if key in self.catalog["disabled_seeds"] or key in self.catalog["packages"]:
+                continue
+            descriptor = self.vendor_descriptor("installed", app)
+            if not descriptor.get("absent"):
+                slots.append(vendor_cache_slot(app, descriptor["source_id"]))
+        return slots
+
+    def vendor_package(self, descriptor: dict, work: Path, previous: dict | None = None,
+                       tracking: dict | None = None, *, force: bool = False, installer_adoption: bool = False) -> dict:
+        app = descriptor["app"]
+        layouts = {"postman": ("postman", "__INSTALLER_PATH_DIR_OPT__/postman"),
+                   "tuta": ("tutanota-desktop", "__INSTALLER_PATH_DIR_OPT__/tuta-mail"), "ledger": ("ledger-live-desktop", "__INSTALLER_PATH_DIR_OPT__/ledger-live")}
+        if app not in layouts or (descriptor["package"], descriptor["install_root"]) != layouts[app]:
+            raise Error("invalid verified vendor layout")
+        source_id = descriptor["source_id"]
+        if not re.fullmatch(r"[0-9a-f]{64}|[0-9a-f]{128}", source_id):
+            raise Error("invalid vendor source receipt")
+        if previous and previous["control"].get("X-Local-Source-Digest") == source_id and not force:
+            return previous
+        upstream = descriptor["upstream_version"]
+        if not VERSION.fullmatch(upstream):
+            raise Error("invalid verified vendor version")
+        if previous:
+            old_upstream = previous["control"].get("X-Local-Upstream-Version", "0")
+            if newer(old_upstream, upstream):
+                raise Error("vendor binary update would downgrade the upstream release")
+        revision = previous.get("policy", {}).get("binary_revision", 0) + 1 if previous else 1
+        if "tree" not in descriptor:
+            if app == "postman":
+                archive = Path(descriptor["archive"])
+                extract_postman(archive, work / "extracted")
+                descriptor["tree"] = str(work / "extracted/Postman")
+            else:
+                archive = Path(descriptor["archive"])
+                extract_appimage(archive, work / "extracted")
+                descriptor["tree"] = str(work / "extracted")
+        tree = Path(descriptor["tree"])
+        if tree != Path(descriptor["install_root"]) and not tree.is_relative_to(work):
+            raise Error("vendor staging tree escaped its workspace")
+        if tree != Path(descriptor["install_root"]):
+            normalize_staged_tree(tree)
+        control = {"Package": descriptor["package"], "Version": upstream + f"+localrepo{revision}",
+                   "Architecture": "amd64", "Maintainer": "Local software administrator <root@localhost>",
+                   "Section": "misc", "Priority": "optional", "Depends": BINARY_DEPENDS,
+                   "Description": f"Locally managed {app} vendor binaries\n Prebuilt vendor payload; installation and removal are owned by dpkg.",
+                   "X-Local-Source-Digest": source_id, "X-Local-Upstream-Version": upstream}
+        output = work / "vendor.deb"
+        self.assemble_cached_vendor(output, tree, descriptor["install_root"], control, descriptor["state_files"], app,
+                                    external=installer_adoption and tree == Path(descriptor["install_root"]))
+        policy = copy.deepcopy(previous.get("policy", {})) if previous else {}
+        policy.update({"automatic": True, "adapter": app, "binary_revision": revision})
+        if tracking is not None:
+            policy["tracking"] = tracking
+        expected = (descriptor["package"], "amd64")
+        return self.ingest(self.stage(output, policy=policy, expected=expected))
+
+    def adopt_vendors(self) -> list[str]:
+        paths = []
+        if "amd64" not in self.architectures:
+            return paths
+        for app, package in (("postman", "postman"),
+                             ("tuta", "tutanota-desktop"), ("ledger", "ledger-live-desktop")):
+            key = package + ":amd64"
+            if key in self.catalog["disabled_seeds"]:
+                continue
+            previous = self.catalog["packages"].get(key)
+            if previous:
+                continue
+            descriptor = self.vendor_descriptor("installed", app)
+            if descriptor.get("absent"):
+                continue
+            with vendor_workspace(self.inbox, app) as directory:
+                record = self.vendor_package(descriptor, Path(directory), installer_adoption=True)
+                try:
+                    candidate = self.vendor_candidate(app, record, Path(directory))
+                    decision = self.vendor_decision(candidate, record)
+                    if decision != "download":
+                        self.remember_candidate(record, candidate, baseline=decision == "baseline")
+                except (Error, OSError, ValueError, subprocess.SubprocessError) as exc:
+                    warn(f"{key}: initial vendor metadata unavailable: {exc}")
+            self.publish()
+            paths.append(str(self.repo / record["filename"]))
+        return paths
+
+    def remember_candidate(self, record: dict, candidate: dict, *, baseline: bool = False) -> None:
+        candidate = copy.deepcopy(candidate)
+        previous = record.get("policy", {}).get("tracking", {})
+        if baseline or (previous.get("observed_only") and previous.get("source") == candidate.get("source")):
+            candidate["observed_only"] = True
+        if record.get("policy", {}).get("tracking") != candidate:
+            record.setdefault("policy", {})["tracking"] = candidate
+            self.changed = True
+
+    def initialize_tracking(self, record: dict, directory: Path) -> None:
+        """Associate metadata at registration, without retrieving remote bytes."""
+        policy = record.get("policy", {})
+        if not policy.get("automatic") or not policy.get("url"):
+            return
+        source = source_for(policy["url"])
+        policy["source"] = source
+        try:
+            candidate = self.discovery.candidate(source, record, directory)
+            decision = update_decision(candidate, record)
+            if decision != "download":
+                candidate = copy.deepcopy(candidate)
+                if decision == "baseline":
+                    candidate["observed_only"] = True
+                    warn(f"{record['package']}: recorded metadata baseline only; the unversioned remote file cannot be proven identical to the supplied package without a digest")
+                policy["tracking"] = candidate
+            else:
+                warn(f"{record['package']}: a newer release is advertised; apt-repo-init --refresh will retrieve it")
+        except (Error, OSError, ValueError, subprocess.SubprocessError) as exc:
+            warn(f"{record['package']}: package registration is local; initial metadata check unavailable: {exc}")
+
+    def vendor_candidate(self, app: str, record: dict, work: Path) -> dict:
+        if app == "ledger":
+            metadata = self.vendor_descriptor("probe", app, work)
+            digest = metadata.get("source_id", "")
+            version = metadata.get("upstream_version", "")
+            if not re.fullmatch(r"[0-9a-f]{64}|[0-9a-f]{128}", digest) or not VERSION.fullmatch(version):
+                raise Error("invalid vendor discovery metadata")
+            return {"kind": "vendor", "source": hashlib.sha256(("vendor:" + app).encode()).hexdigest(),
+                    "token": digest, "source_digest": digest, "version": version}
+        endpoints = {"postman": "https://dl.pstmn.io/download/latest/linux64",
+                     "tuta": "https://app.tuta.com/desktop/tutanota-desktop-linux.AppImage"}
+        if app not in endpoints:
+            raise Error("unknown vendor adapter")
+        return self.discovery.direct(source_for(endpoints[app]), work, record.get("policy", {}).get("tracking"))
+
+    def vendor_decision(self, candidate: dict, record: dict, *, force: bool = False) -> str:
+        if candidate["kind"] != "vendor":
+            # Force bypasses the current/baseline skip, never rollback or
+            # changed-release checks. Bind GET to this discovery snapshot.
+            decision = update_decision(candidate, record)
+            return "download" if force else decision
+        if candidate["source_digest"] == record["control"].get("X-Local-Source-Digest") and not force:
+            return "current"
+        previous = record["control"].get("X-Local-Upstream-Version", "0")
+        if newer(previous, candidate["version"]):
+            raise Error("vendor metadata would downgrade the published release")
+        # A changed authenticated payload can retain its upstream version;
+        # the local binary revision still identifies the new package.
+        return "download"
+
+    def refresh_vendors(self, results: list[dict], *, force: bool = False) -> None:
+        for key, previous in list(sorted(self.catalog["packages"].items())):
+            policy = previous.get("policy", {})
+            app = policy.get("adapter")
+            if not policy.get("automatic") or not app:
+                continue
+            # Historical vendor adapters are no longer executable or refreshed.
+            if app not in VENDOR_ICONS:
+                continue
+            try:
+                with vendor_workspace(self.inbox, app) as directory:
+                    work = Path(directory)
+                    candidate = self.vendor_candidate(app, previous, work)
+                    decision = self.vendor_decision(candidate, previous, force=force)
+                    if decision != "download":
+                        self.remember_candidate(previous, candidate, baseline=decision == "baseline")
+                        result = {"package": key, "status": decision, "version": previous["version"]}
+                        if decision == "baseline":
+                            warn(f"{key}: unversioned vendor endpoint baseline recorded without downloading; initial remote/local equality is unverified")
+                    else:
+                        descriptor = self.vendor_descriptor("fetch", app, work)
+                        if descriptor.get("current"):
+                            descriptor = self.vendor_descriptor("installed", app)
+                        if candidate.get("source_digest") and descriptor.get("source_id") != candidate["source_digest"]:
+                            raise Error("vendor release changed after metadata discovery; retry refresh")
+                        if candidate["kind"] == "direct":
+                            checked = self.discovery.direct(source_for(candidate["url"]), work)
+                            if checked["token"] != candidate["token"]:
+                                raise Error("vendor endpoint changed during the verified download; retry refresh")
+                        updated = self.vendor_package(descriptor, work, previous, tracking=candidate, force=force)
+                        self.remember_candidate(updated, candidate)
+                        result = {"package": key, "status": "updated" if updated["version"] != previous["version"] else "current",
+                                  "version": updated["version"]}
+            except OutcomeUnknown:
+                raise
+            except (Error, OSError, ValueError, subprocess.SubprocessError) as exc:
+                warn(f"verified vendor update unavailable for {key}: {exc}; keeping {previous['version']}")
+                results.append({"package": key, "status": "error", "detail": str(exc)})
+                continue
+            # Publication errors are fatal, never disguised as upstream failures.
+            self.publish()
+            results.append(result)
+
+    def refresh(self, *, force: bool = False) -> int:
+        started = time.time()
+        self.discovery.memory.clear()
+        rejected = self.process_inbox()
+        self.publish()
+        results = []
+        for key, record in list(sorted(self.catalog["packages"].items())):
+            policy = record.get("policy", {})
+            if not policy.get("automatic") or not policy.get("url"):
+                continue
+            if record["package"] in RETIRED_MANAGED_PACKAGES and not policy.get("configured"):
+                continue
+            ready = None
+            try:
+                with tempfile.TemporaryDirectory(prefix=".fetch-", dir=self.inbox) as temp:
+                    directory = Path(temp)
+                    source = source_for(policy["url"])
+                    candidate = self.discovery.candidate(source, record, directory)
+                    decision = self.vendor_decision(candidate, record, force=force)
+                    if decision != "download":
+                        self.remember_candidate(record, candidate, baseline=decision == "baseline")
+                        result = {"package": key, "status": decision, "version": record["version"]}
+                        if decision == "baseline":
+                            warn(f"{key}: metadata baseline established without a package download; initial remote/local equality is unverified")
+                    else:
+                        partial = directory / "download.part"
+                        committed_candidate = retrieve_candidate(
+                            candidate, policy.get("tracking", {}), partial, force=force)
+                        # Inspect the same protected bytes that ingest will use.
+                        # Until release/version checks pass this remains a .part
+                        # and cannot become work for the independent watcher.
+                        ready = self.stage(partial, active=False,
+                                           expected_sha256=candidate.get("sha256"))
+                        # A new release must actually advance the package version.
+                        # Never commit a release-2 receipt for stale release-1 bytes.
+                        # Direct URLs can legitimately only change HTTP validators;
+                        # ingest still rejects downgrades and same-version new bytes.
+                        fields = self.inspect_snapshot(ready)
+                        old_version = record.get("upstream_version", record["version"])
+                        if newer(old_version, fields["Version"]):
+                            raise Error("download returned an older upstream Version")
+                        if candidate["kind"] != "direct":
+                            if not force and not newer(fields["Version"], old_version):
+                                raise Error("new release metadata returned a package without a newer Version")
+                        committed_candidate.pop("observed_only", None)
+                        updated_policy = copy.deepcopy(policy)
+                        updated_policy["source"] = source
+                        updated_policy["tracking"] = committed_candidate
+                        if force:
+                            updated_policy["local_revision"] = (
+                                int(policy.get("local_revision", 0)) + 1)
+                        expected = (record["package"], record["architecture"])
+                        ready = self.activate(ready, policy=updated_policy, expected=expected)
+                        updated = self.ingest(ready)
+                        result = {"package": key, "status": "updated" if updated["version"] != record["version"] else "current",
+                                  "version": updated["version"]}
+            except OutcomeUnknown:
+                raise
+            except (Error, OSError, ValueError, subprocess.SubprocessError) as exc:
+                if ready is not None:
+                    self.discard(ready)
+                warn(f"update unavailable for {key}: {exc}; keeping published version {record['version']}")
+                results.append({"package": key, "status": "error", "detail": str(exc)})
+                continue
+            self.publish()
+            results.append(result)
+        self.refresh_vendors(results, force=force)
+        counts = {status: sum(item["status"] == status for item in results)
+                  for status in ("updated", "current", "baseline", "error")}
+        report = {"started_at": started, "finished_at": time.time(), "results": results,
+                  "counts": counts, "inbox_rejected": rejected}
+        atomic_bytes(self.root / "state/last-refresh.json", (json.dumps(report, indent=2) + "\n").encode(), 0o600)
+        print("Local APT refresh: " + ", ".join(f"{count} {status}" for status, count in counts.items())
+              + f", {rejected} inbox rejected. No packages were installed.")
+        # Partial upstream failure must be visible to both the CLI and systemd.
+        return 3 if counts["error"] or rejected else 0
+
+
+
+def inspect_policy_input(path: Path, architectures: set[str]) -> dict:
+    fields = inspect_deb(path, architectures)
+    scripts = {}
+    raw = run(["__INSTALLER_PATH_DIR_USR__/bin/dpkg-deb", "--ctrl-tarfile", str(path)])
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+        for info in archive:
+            name = archive_name(info.name)
+            if name in MAINTAINER_SCRIPTS and info.isfile():
+                blob = archive.extractfile(info).read()
+                scripts[name] = {"sha256": hashlib.sha256(blob).hexdigest(),
+                                 "may_write_vendor_apt": vendor_apt_script(blob)}
+    return {"control": fields, "maintainer_scripts": scripts,
+            "sha256": digest_file(path)}
+
+
+def yes_no(prompt: str) -> bool:
+    while True:
+        value = input(prompt + " ").strip().lower()
+        if value in ("", "y", "yes"):
+            return True
+        if value in ("n", "no"):
+            return False
+        print("Please enter Y or n.")
+
+
+def interactive_add(repository: Repository, source: Path, options=None) -> None:
+    name = source.name
+    noninteractive = bool(options and options.yes)
+    if not noninteractive and not yes_no(f"Do you want to add {name} to local APT repository? [Y/n]"):
+        return
+    ready = repository.stage(source, active=False)
+    try:
+        fields = repository.inspect_snapshot(ready)
+        key = fields["Package"] + ":" + fields["Architecture"]
+        previous = repository.catalog["packages"].get(key)
+        policy = copy.deepcopy(previous.get("policy", {})) if previous else {"automatic": False, "remove_depends": [], "local_revision": 0}
+        policy["configured"] = True
+        policy.setdefault("remove_depends", [])
+        if not noninteractive and yes_no(f"Do you want to remove any dependencies from Depends for {name}? [Y/n]"):
+            print("Depends: " + fields.get("Depends", "(none)"))
+            value = input("Enter name of dependencies to remove from package (comma-separated for multiple): ").strip()
+            if value:
+                names = [word.strip() for word in value.split(",")]
+                remove_dependencies(fields.get("Depends", ""), names)
+                policy["remove_depends"] = names
+                policy["local_revision"] = 1
+                print("Warning: only Depends is changed; missing runtime libraries can still prevent this application from working.")
+        if options:
+            if options.remove_depends:
+                names = [word.strip() for word in options.remove_depends.split(",")]
+                remove_dependencies(fields.get("Depends", ""), names)
+                policy["remove_depends"] = sorted(set(policy.get("remove_depends", [])) | set(names))
+            if options.remove_vendor_apt:
+                policy["remove_vendor_apt"] = True
+            if options.drop_maintainer_script:
+                policy["drop_maintainer_scripts"] = sorted(set(policy.get("drop_maintainer_scripts", [])) | set(options.drop_maintainer_script))
+            if options.url:
+                policy.update(automatic=True, url=https_url(options.url), source=source_for(options.url))
+                policy.pop("tracking", None)
+        if not noninteractive:
+            policy["automatic"] = yes_no(f"Do you want {name} to receive automatic updates? [Y/n]")
+            if policy["automatic"]:
+                policy["url"] = https_url(input("Enter the HTTPS URL to the .deb (or its release page): ").strip())
+                policy["source"] = source_for(policy["url"])
+                policy.pop("tracking", None)
+                print("Update discovery: " + policy["source"]["kind"] + " (metadata first)")
+        key = fields["Package"] + ":" + fields["Architecture"]
+        previous = repository.catalog["packages"].get(key)
+        if previous:
+            old_policy = previous.get("policy", {})
+            policy["local_revision"] = old_policy.get("local_revision", 0)
+            if (policy["remove_depends"] != old_policy.get("remove_depends", [])
+                    or old_policy.get("remove_depends_patterns")):
+                policy["local_revision"] += 1
+        initial = {"package": fields["Package"], "architecture": fields["Architecture"],
+                   "version": fields["Version"], "upstream_version": fields["Version"],
+                   "sha256": repository.snapshot_digest(ready), "policy": policy}
+        with tempfile.TemporaryDirectory(prefix=".probe-", dir=repository.inbox) as directory:
+            repository.initialize_tracking(initial, Path(directory))
+        ready = repository.activate(ready, policy=policy, expected=(fields["Package"], fields["Architecture"]))
+        result = repository.ingest(ready)
+        if key in repository.catalog["disabled_seeds"]:
+            repository.catalog["disabled_seeds"].remove(key)
+            repository.changed = True
+        repository.publish()
+        print(f"Published {result['package']} {result['version']} ({result['architecture']}).")
+        print(f"Run sudo apt update, then sudo apt install {result['package']} (or sudo apt upgrade).")
+    except BaseException:
+        # An interrupted dialog must not later publish an unapproved input via
+        # the inbox watcher. Successful transactions remove their own inputs.
+        repository.discard(ready)
+        raise
+
+
+def interactive_delete(repository: Repository, package: str | None = None) -> None:
+    records = sorted(repository.catalog["packages"].items())
+    if not records:
+        print("The local APT repository is empty.")
+        return
+    for number, (key, record) in enumerate(records, 1):
+        status = "automatic" if record.get("policy", {}).get("automatic") else "static"
+        print(f"{number}: {key} {record['version']} [{status}]")
+    choice = package if package is not None else input("Enter the number or package[:architecture] to delete from the repo (blank to cancel): ").strip()
+    if not choice:
+        return
+    if choice.isdigit() and 1 <= int(choice) <= len(records):
+        key = records[int(choice) - 1][0]
+    else:
+        matches = [key for key, record in records if choice in (key, record["package"])]
+        if len(matches) != 1:
+            raise Error("choose one unambiguous listed package")
+        key = matches[0]
+    del repository.catalog["packages"][key]
+    if key not in repository.catalog["disabled_seeds"]:
+        repository.catalog["disabled_seeds"].append(key)
+    repository.changed = True
+    repository.publish()
+    print(f"Removed {key} from the published repository and its automatic update policy.")
+    print("Installed files are unchanged; use apt remove to uninstall. Retained immutable files protect existing APT readers.")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for command in ("init", "refresh", "reinitialize", "process-inbox", "list", "rebuild", "seed-defaults", "status", "vendor-cache-keys"):
+        sub.add_parser(command)
+    adoption = sub.add_parser("adopt-vendors")
+    adoption.add_argument("--repack-cache", type=Path)
+    deletion = sub.add_parser("delete")
+    deletion.add_argument("package", nargs="?")
+    for command in ("show", "policy", "reapply", "remove-vendor-apt", "remove-depends", "set-policy"):
+        option = sub.add_parser(command)
+        option.add_argument("package")
+        if command == "set-policy":
+            option.add_argument("file", type=Path)
+        if command == "remove-depends":
+            option.add_argument("names", help="comma-separated exact dependency names")
+    for command in ("add", "import", "inspect"):
+        option = sub.add_parser(command)
+        option.add_argument("file", type=Path)
+        if command == "add":
+            option.add_argument("--yes", action="store_true", help="approve noninteractive publication")
+            option.add_argument("--remove-depends", metavar="NAME,NAME")
+            option.add_argument("--remove-vendor-apt", action="store_true")
+            option.add_argument("--drop-maintainer-script", action="append", choices=sorted(MAINTAINER_SCRIPTS | {"triggers"}))
+            option.add_argument("--url", help="HTTPS update URL (enables automatic updates)")
+    plan = sub.add_parser("import-plan", help="publish one bounded installer package batch")
+    plan.add_argument("file", type=Path)
+    plan.add_argument("--receipt", required=True, type=Path)
+    plan.add_argument("--repack-cache", type=Path)
+    args = parser.parse_args(argv)
+    if os.geteuid() != 0:
+        raise Error("run this command as root (sudo apt-repo-init)")
+    if hasattr(args, "file"):
+        args.file = args.file.absolute()
+    if hasattr(args, "receipt"):
+        args.receipt = args.receipt.absolute()
+    os.environ.clear()
+    os.environ.update(ENV)
+    os.chdir("/")
+    os.umask(0o077)
+    repository = Repository()
+    with repository.locked():
+        if args.command == "init":
+            repository.process_inbox()
+            repository.publish()  # Publication also reconciles the native source.
+        elif args.command == "seed-defaults":
+            repository.seed_defaults()
+        elif args.command == "vendor-cache-keys":
+            for key in repository.vendor_cache_keys():
+                print(key)
+        elif args.command == "adopt-vendors":
+            if args.repack_cache is not None:
+                repository.set_repack_transport(args.repack_cache.absolute(), Path("__INSTALLER_PATH_DIR_TMP__/installer-software/vendor.plan"))
+            for path in repository.adopt_vendors():
+                print(path)
+        elif args.command == "add":
+            interactive_add(repository, args.file.absolute(), args)
+        elif args.command == "delete":
+            interactive_delete(repository, args.package)
+        elif args.command == "import":
+            record = repository.ingest(repository.stage(args.file.absolute()))
+            repository.publish()
+            print(repository.repo / record["filename"])
+        elif args.command == "import-plan":
+            if args.repack_cache is not None:
+                repository.set_repack_transport(args.repack_cache.absolute(), args.file)
+            for path in repository.import_installer_plan(args.file, args.receipt):
+                print(path)
+        elif args.command == "inspect":
+            print(json.dumps(inspect_policy_input(args.file, repository.architectures), indent=2, sort_keys=True))
+        elif args.command in {"show", "policy"}:
+            _, record = repository.select(args.package)
+            print(json.dumps(record["policy"] if args.command == "policy" else record, indent=2, sort_keys=True))
+        elif args.command == "status":
+            path = repository.root / "state/last-refresh.json"
+            print(read_bytes(path).decode() if path.exists() else '{"status": "not-yet-refreshed"}')
+        elif args.command in {"set-policy", "remove-vendor-apt", "remove-depends", "reapply"}:
+            changes = None
+            if args.command == "set-policy":
+                changes = json.loads(read_bytes(args.file, 65536))
+            elif args.command == "remove-vendor-apt":
+                changes = {"remove_vendor_apt": True}
+            elif args.command == "remove-depends":
+                _, old = repository.select(args.package)
+                changes = {"remove_depends": sorted(set(old.get("policy", {}).get("remove_depends", [])) | set(args.names.split(",")))}
+            record = repository.reapply(args.package, changes)
+            print(f"Published {record['package']} {record['version']} with persisted policy. No packages were installed.")
+        elif args.command == "list":
+            print(json.dumps(repository.catalog, sort_keys=True))
+        elif args.command == "refresh":
+            return repository.refresh()
+        elif args.command == "reinitialize":
+            return repository.refresh(force=True)
+        elif args.command == "process-inbox":
+            rejected = repository.process_inbox()
+            repository.publish()
+            return 3 if rejected else 0
+        elif args.command == "rebuild":
+            repository.publish(force=True)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except OutcomeUnknown as exc:
+        warn(str(exc))
+        sys.exit(4)
+    except (Error, OSError, ValueError, EOFError, subprocess.SubprocessError) as exc:
+        warn(str(exc))
+        sys.exit(1)
+    except KeyboardInterrupt:
+        warn("cancelled; no package installation was performed")
+        sys.exit(130)

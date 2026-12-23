@@ -1,5 +1,5 @@
 ## Installed verifier for the single managed-network policy generation.
-import std/[json, os, posix]
+import std/[json, os, posix, strutils]
 import managed_network_catalog, managed_network_transport, managed_network_firewall, managed_network_proxy, managed_network_veth_tuning, managed_network_dns, managed_network_generation
 import native_app_preferences
 
@@ -58,8 +58,26 @@ proc validateInstalled*(): JsonNode =
   result["valid"] = %true
 
 proc selfTest*(): int =
-  result = 1
-  if not schema2LiteralSelfTest() or not transportSelfTest() or not firewallSelfTest() or not proxySelfTest() or not vethTuningSelfTest() or not stackSelfTest() or not dnsCatalogSelfTest() or not candidateLiteralSelfTest() or not resourceLedgerSelfTest() or not steeringSelfTest(): return 1
+  var failures: seq[string]
+  template runCheck(name: string; expression: untyped) =
+    block:
+      var passed = false
+      try: passed = expression
+      except CatchableError: discard
+      if not passed: failures.add(name)
+  runCheck("schema2LiteralSelfTest", schema2LiteralSelfTest())
+  runCheck("transportSelfTest", transportSelfTest())
+  runCheck("firewallSelfTest", firewallSelfTest())
+  runCheck("proxySelfTest", proxySelfTest())
+  runCheck("vethTuningSelfTest", vethTuningSelfTest())
+  runCheck("stackSelfTest", stackSelfTest())
+  runCheck("dnsCatalogSelfTest", dnsCatalogSelfTest())
+  runCheck("candidateLiteralSelfTest", candidateLiteralSelfTest())
+  runCheck("resourceLedgerSelfTest", resourceLedgerSelfTest())
+  runCheck("steeringSelfTest", steeringSelfTest())
+  if failures.len > 0:
+    stderr.writeLine("managed-network-validate self-test: " & failures.join(","))
+    return 1
   result = 0
 
 proc printGeneration(): int =

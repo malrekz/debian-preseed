@@ -1,0 +1,621 @@
+# Managed exact executable attachments; native package candidates are suite-owned.
+#include <tunables/global>
+
+profile tpm2-cryptroot-initramfs-hook __INSTALLER_PATH_DIR_ETC__/initramfs-tools/hooks/tpm2-cryptroot flags=(attach_disconnected) {
+  #include <abstractions/wrapper-base>
+
+  capability dac_override,
+  capability fowner,
+
+  __INSTALLER_PATH_DIR_ETC__/initramfs-tools/hooks/tpm2-cryptroot rix,
+  __INSTALLER_PATH_DIR_ETC__/tpm2-cryptroot.conf r,
+  __INSTALLER_PATH_DIR_USR_SHARE__/initramfs-tools/ r,
+  __INSTALLER_PATH_DIR_USR_SHARE__/initramfs-tools/** r,
+  /{,usr/}{,s}bin/** rix,
+  /lib/ r,
+  /lib/** mr,
+  __INSTALLER_PATH_DIR_USR__/lib/ r,
+  __INSTALLER_PATH_DIR_USR__/lib/** mr,
+  __INSTALLER_PATH_DIR_RUN__/mkinitramfs/ rw,
+  __INSTALLER_PATH_DIR_RUN__/mkinitramfs/** rwkl,
+  __INSTALLER_PATH_DIR_TMP__/mkinitramfs_*/ rw,
+  __INSTALLER_PATH_DIR_TMP__/mkinitramfs_*/** rwkl,
+  __INSTALLER_PATH_DIR_VAR__/tmp/mkinitramfs_*/ rw,
+  __INSTALLER_PATH_DIR_VAR__/tmp/mkinitramfs_*/** rwkl,
+
+  include if exists <local/etc.initramfs-tools.hooks.tpm2-cryptroot>
+}
+
+
+profile tpm2-cryptroot-initramfs-script __INSTALLER_PATH_DIR_ETC__/initramfs-tools/scripts/local-top/00-tpm2-cryptroot flags=(attach_disconnected) {
+  #include <abstractions/wrapper-base>
+
+  capability dac_override,
+  capability ipc_lock,
+  capability sys_admin,
+
+  __INSTALLER_PATH_DIR_ETC__/initramfs-tools/scripts/local-top/00-tpm2-cryptroot rix,
+  __INSTALLER_PATH_DIR_ETC__/tpm2-cryptroot.conf r,
+  /{,usr/}bin/{grep,sleep,udevadm} rix,
+  /{,usr/}sbin/cryptsetup rix,
+  __INSTALLER_PATH_DIR_DEV__/disk/by-uuid/ r,
+  __INSTALLER_PATH_DIR_DEV__/disk/by-uuid/* r,
+  __INSTALLER_PATH_DIR_DEV__/mapper/ rw,
+  __INSTALLER_PATH_DIR_DEV__/mapper/** rw,
+  __INSTALLER_PATH_DIR_DEV__/{dm-[0-9]*,tpm[0-9]*,tpmrm[0-9]*} rw,
+  __INSTALLER_PATH_DIR_RUN__/cryptsetup/ rw,
+  __INSTALLER_PATH_DIR_RUN__/cryptsetup/** rwkl,
+  @{sys}/class/block/ r,
+  @{sys}/class/block/** r,
+
+  include if exists <local/etc.initramfs-tools.scripts.local-top.00-tpm2-cryptroot>
+}
+
+profile augenrules-quiet __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/augenrules-quiet flags=(attach_disconnected) {
+  #include <abstractions/wrapper-base>
+
+  capability audit_control,
+  network netlink raw,
+
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/augenrules-quiet rix,
+  __INSTALLER_PATH_DIR_USR__/bin/{mktemp,rm} rix,
+  __INSTALLER_PATH_DIR_USR__/{sbin,bin}/augenrules rix,
+  __INSTALLER_PATH_DIR_USR__/{sbin,bin}/auditctl rix,
+  __INSTALLER_PATH_DIR_ETC__/audit/ r,
+  __INSTALLER_PATH_DIR_ETC__/audit/audit.rules rw,
+  __INSTALLER_PATH_DIR_ETC__/audit/rules.d/ r,
+  __INSTALLER_PATH_DIR_ETC__/audit/rules.d/** r,
+  __INSTALLER_PATH_DIR_RUN__/auditd.pid r,
+  owner __INSTALLER_PATH_DIR_TMP__/augenrules-quiet.{stdout,stderr}.* rw,
+
+  include if exists <local/usr.local.libexec.augenrules-quiet>
+}
+
+
+profile grub-btrfs-refresh __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/grub-btrfs-refresh flags=(attach_disconnected) {
+  / r,
+  #include <abstractions/wrapper-perl>
+
+  capability dac_override,
+  capability sys_admin,
+  mount,
+  umount,
+
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/grub-btrfs-refresh rix,
+  __INSTALLER_PATH_DIR_PERL5_SITE_PERL__/timeshift/ r,
+  __INSTALLER_PATH_DIR_PERL5_SITE_PERL__/timeshift/** r,
+  __INSTALLER_PATH_DIR_PERL5_SITE_PERL__/runtime/ r,
+  __INSTALLER_PATH_DIR_PERL5_SITE_PERL__/runtime/** r,
+  # Owned command PIDs are checked by the supervisor; Unix UID checks still apply.
+  signal (send) set=(hup, int, term, kill, cont),
+  __INSTALLER_PATH_DIR_USR__/bin/grub-script-check rix,
+  __INSTALLER_PATH_DIR_ETC__/grub.d/40_custom rix,
+  __INSTALLER_PATH_DIR_USR__/bin/{find,sed} rix,
+  __INSTALLER_PATH_DIR_ETC__/default/grub.d/{72-nvme-platform,73-pcie-power,74-intel-mei-blacklist,75-intel-vfio,80-cpu-profile-flags,85-gpu-intel,86-gpu-amd,87-gpu-nvidia}.cfg r,
+  __INSTALLER_PATH_DIR_USR__/bin/{btrfs,mount,sort,umount} rix,
+  __INSTALLER_PATH_DIR_USR__/sbin/blkid rix,
+
+  __INSTALLER_PATH_DIR_BOOT__/ r,
+  __INSTALLER_PATH_DIR_BOOT__/** rwkl,
+  __INSTALLER_PATH_DIR_DEV__/disk/by-uuid/ r,
+  __INSTALLER_PATH_DIR_DEV__/disk/by-uuid/* r,
+  __INSTALLER_PATH_DIR_DEV__/{mapper,nvme*,sd*,vd*,mmcblk*}* r,
+  __INSTALLER_PATH_DIR_ETC__/default/grub-btrfs/config r,
+  __INSTALLER_PATH_DIR_ETC__/default/grub-profiles r,
+  __INSTALLER_PATH_DIR_PROC__/mounts r,
+  @{PROC}/@{pid}/mounts r,
+  __INSTALLER_PATH_DIR_RUN__/ r,
+  __INSTALLER_PATH_DIR_RUN__/blkid/ rw,
+  __INSTALLER_PATH_DIR_RUN__/blkid/** rwkl,
+  __INSTALLER_PATH_DIR_RUN__/grub-btrfs-refresh/ rw,
+  __INSTALLER_PATH_DIR_RUN__/grub-btrfs-refresh/** rwkl,
+  __INSTALLER_PATH_DIR_RUN__/grub-btrfs-refresh.* rwkl,
+  __INSTALLER_PATH_DIR_RUN__/lock/ rw,
+  __INSTALLER_PATH_DIR_RUN__/lock/grub-btrfs-refresh.lock rwk,
+  __INSTALLER_PATH_DIR_RUN__/lock/timeshift-snapshot.lock rwk,
+  __INSTALLER_PATH_DIR_RUN__/mount/ r,
+  __INSTALLER_PATH_DIR_RUN__/mount/utab r,
+  __INSTALLER_PATH_DIR_RUN__/timeshift/ r,
+  __INSTALLER_PATH_DIR_RUN__/timeshift/** r,
+  __INSTALLER_PATH_DIR_RUN__/udev/data/ r,
+  __INSTALLER_PATH_DIR_RUN__/udev/data/* r,
+  @{sys}/devices/**/ r,
+  @{sys}/devices/**/{dev,size,start,uevent} r,
+  /timeshift/ r,
+  /timeshift/** r,
+
+  include if exists <local/usr.local.libexec.grub-btrfs-refresh>
+}
+
+profile network-run __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/network-run flags=(attach_disconnected) {
+  #include <abstractions/wrapper-perl>
+
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/network-run rix,
+  __INSTALLER_PATH_DIR_PERL5_SITE_PERL__/network/ r,
+  __INSTALLER_PATH_DIR_PERL5_SITE_PERL__/network/** r,
+  __INSTALLER_PATH_DIR_DEV__/log w,
+  __INSTALLER_PATH_DIR_ETC__/network/host.conf r,
+  __INSTALLER_PATH_DIR_ETC__/system-runtime.conf r,
+  __INSTALLER_PATH_DIR_ETC__/network/interfaces r,
+  __INSTALLER_PATH_DIR_ETC__/network/interfaces.d/ r,
+  __INSTALLER_PATH_DIR_ETC__/network/interfaces.d/50-network r,
+  __INSTALLER_PATH_DIR_ETC__/NetworkManager/conf.d/90-network-external.conf r,
+  __INSTALLER_PATH_DIR_ETC__/NetworkManager/system-connections/wifi.nmconnection r,
+  __INSTALLER_PATH_DIR_ETC__/network/wifi.nmconnection r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/network-ifup-hotplug r,
+  __INSTALLER_PATH_DIR_SYSTEMD_SYSTEM_IFUP_TEMPLATE_DROPIN__/40-device-lifecycle.conf r,
+  __INSTALLER_PATH_DIR_SYS__/class/net/ r,
+  __INSTALLER_PATH_DIR_SYS__/class/net/** r,
+  @{sys}/devices/**/net/{eth,wifi}[0-9]*/{address,type} r,
+
+  include if exists <local/usr.local.libexec.network-run>
+}
+
+profile network-ifup-hotplug __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/network-ifup-hotplug flags=(attach_disconnected) {
+  #include <abstractions/wrapper-python>
+
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/network-ifup-hotplug rix,
+  __INSTALLER_PATH_DIR_SYS__/class/net/ r,
+  __INSTALLER_PATH_DIR_SYS__/class/net/*/ r,
+  @{sys}/devices/**/net/*/ r,
+  @{sys}/devices/**/net/*/ifindex r,
+  # Keep ifupdown and its packaged hooks in their existing native policy.
+  __INSTALLER_PATH_DIR_USR__/sbin/ifup PUx,
+  signal (receive) set=(chld),
+  signal (send, receive) peer=network-ifup-hotplug,
+
+  include if exists <local/usr.local.libexec.network-ifup-hotplug>
+}
+
+profile update-initramfs __INSTALLER_PATH_DIR_USR__/sbin/update-initramfs flags=(attach_disconnected) {
+  #include <abstractions/wrapper-base>
+
+  # update-initramfs fan-outs through package hooks, dracut, shell, Perl, and
+  # coreutils helpers. Inherit this compatibility-first domain for every child
+  # and allow the complete maintenance surface so initramfs generation cannot
+  # be interrupted by a missing AppArmor rule.
+  capability,
+  network,
+  unix,
+  dbus,
+  userns,
+  mount,
+  remount,
+  umount,
+  pivot_root,
+  signal,
+
+  __INSTALLER_PATH_DIR_USR__/sbin/update-initramfs rix,
+
+  / r,
+  /{bin,boot,data,dev,etc,home,lib,lib64,media,mnt,opt,pool,proc,root,run,sbin,srv,sys,tmp,usr,var}/ rw,
+  /{bin,boot,data,dev,etc,home,lib,lib64,media,mnt,opt,pool,proc,root,run,sbin,srv,sys,tmp,usr,var}/** rwklm,
+  /{bin,boot,data,dev,etc,home,lib,lib64,media,mnt,opt,pool,proc,root,run,sbin,srv,sys,tmp,usr,var}/** rix,
+
+  include if exists <local/usr.sbin.update-initramfs>
+}
+
+profile swap-fallback-setup __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/swap-fallback-setup flags=(attach_disconnected) {
+  #include <abstractions/wrapper-base>
+
+  capability dac_override,
+  capability sys_admin,
+  capability sys_module,
+
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/swap-fallback-setup rix,
+  __INSTALLER_PATH_DIR_USR_LIBEXEC__/install-tools/system-log.sh r,
+  __INSTALLER_PATH_DIR_USR__/bin/kmod rix,
+  __INSTALLER_PATH_DIR_USR__/bin/{logger,readlink,sed} rix,
+  __INSTALLER_PATH_DIR_USR__/sbin/{cryptsetup,modprobe,mkswap,swapoff,swapon} rix,
+  /sbin/{cryptsetup,modprobe,mkswap,swapoff,swapon} rix,
+
+  __INSTALLER_PATH_DIR_DEV__/log w,
+  __INSTALLER_PATH_DIR_DEV__/disk/by-partuuid/ r,
+  __INSTALLER_PATH_DIR_DEV__/disk/by-partuuid/* r,
+  __INSTALLER_PATH_DIR_DEV__/mapper/ rw,
+  __INSTALLER_PATH_DIR_DEV__/mapper/** rw,
+  __INSTALLER_PATH_DIR_DEV__/dm-* rw,
+  __INSTALLER_PATH_DIR_DEV__/{mmcblk*,nvme*,sd*,vd*} rw,
+  __INSTALLER_PATH_DIR_DEV__/urandom r,
+  __INSTALLER_PATH_DIR_ETC__/modprobe.d/ r,
+  __INSTALLER_PATH_DIR_ETC__/modprobe.d/** r,
+  __INSTALLER_PATH_DIR_ETC__/swap-fallback.conf r,
+  # modprobe follows the packaged NVIDIA alternatives into this exact tree.
+  __INSTALLER_PATH_DIR_ETC__/nvidia/current/{nvidia-blacklists-nouveau.conf,nvidia-options.conf,nvidia-modprobe.conf} r,
+  __INSTALLER_PATH_DIR_ETC__/system-runtime.conf r,
+  __INSTALLER_PATH_DIR_PROC__/cmdline r,
+  __INSTALLER_PATH_DIR_PROC__/devices r,
+  @{PROC}/[0-9]*/mounts r,
+  __INSTALLER_PATH_DIR_PROC__/swaps r,
+  __INSTALLER_PATH_DIR_RUN__/cryptsetup/ rw,
+  __INSTALLER_PATH_DIR_RUN__/cryptsetup/** rwkl,
+  __INSTALLER_PATH_DIR_RUN__/lock/cryptsetup/ rw,
+  __INSTALLER_PATH_DIR_RUN__/lock/cryptsetup/** rwkl,
+  __INSTALLER_PATH_DIR_SYS__/devices/ r,
+  __INSTALLER_PATH_DIR_SYS__/devices/** r,
+  __INSTALLER_PATH_DIR_SYS__/module/dm_crypt/ r,
+  __INSTALLER_PATH_DIR_SYS__/module/dm_crypt/** r,
+  __INSTALLER_PATH_DIR_SYS__/module/dm_mod/ r,
+  __INSTALLER_PATH_DIR_SYS__/module/dm_mod/** r,
+
+  include if exists <local/usr.local.libexec.swap-fallback-setup>
+}
+
+
+profile tmpfs-pre-clean __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/tmpfs-pre-clean flags=(attach_disconnected) {
+  #include <abstractions/wrapper-base>
+
+  capability dac_override,
+
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/tmpfs-pre-clean rix,
+  __INSTALLER_PATH_DIR_USR__/bin/{awk,mawk,gawk,nawk,find,rm} rix,
+  @{PROC}/@{pid}/mountinfo r,
+  @{PROC}/1/mountinfo r,
+  __INSTALLER_PATH_DIR_DATA__/run/ rw,
+  __INSTALLER_PATH_DIR_DATA__/run/** rwkl,
+  __INSTALLER_PATH_DIR_DEV__/shm/ rw,
+  __INSTALLER_PATH_DIR_DEV__/shm/** rwkl,
+  __INSTALLER_PATH_DIR_TMP__/ rw,
+  __INSTALLER_PATH_DIR_TMP__/** rwkl,
+  __INSTALLER_PATH_DIR_VAR_CACHE__/ rw,
+  __INSTALLER_PATH_DIR_VAR_CACHE__/** rwkl,
+  __INSTALLER_PATH_DIR_VAR_LIB__/apt/lists/ rw,
+  __INSTALLER_PATH_DIR_VAR_LIB__/apt/lists/** rwkl,
+  __INSTALLER_PATH_DIR_VAR_LIB__/systemd/coredump/ rw,
+  __INSTALLER_PATH_DIR_VAR_LIB__/systemd/coredump/** rwkl,
+  __INSTALLER_PATH_DIR_VAR_LOG__/ rw,
+  __INSTALLER_PATH_DIR_VAR_LOG__/** rwkl,
+
+  include if exists <local/usr.local.libexec.tmpfs-pre-clean>
+}
+
+profile zram-device-setup __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/zram-device-setup flags=(attach_disconnected) {
+  # Debian OpenSSL 3/4 reads public provider configuration fragments.
+  # This is configuration only; no private key or TLS network authority.
+  __INSTALLER_PATH_DIR_ETC__/ssl/openssl.cnf.d/ r,
+  __INSTALLER_PATH_DIR_ETC__/ssl/openssl.cnf.d/*.cnf r,
+  #include <abstractions/wrapper-base>
+
+  signal (send, receive) set=(term, kill, chld) peer=zram-device-setup,
+
+  capability dac_override,
+  capability sys_admin,
+  capability sys_module,
+
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/zram-device-setup rix,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/zram-storage rix,
+  __INSTALLER_PATH_DIR_USR__/bin/kmod rix,
+  /sbin/mkswap rix,
+  __INSTALLER_PATH_DIR_USR__/sbin/{blkid,blockdev,cryptsetup,mkswap,modprobe,wipefs,zramctl} rix,
+  # Optional SMART log read in the existing privileged setup domain.
+  __INSTALLER_PATH_DIR_USR__/sbin/nvme rix,
+  __INSTALLER_PATH_DIR_ETC__/nvme/ r,
+  __INSTALLER_PATH_DIR_ETC__/nvme/** r,
+  __INSTALLER_PATH_DIR_PROC__/sys/kernel/random/boot_id r,
+
+  __INSTALLER_PATH_DIR_DEV__/mapper/ rw,
+  __INSTALLER_PATH_DIR_DEV__/mapper/** rw,
+  __INSTALLER_PATH_DIR_DEV__/dm-* rw,
+  __INSTALLER_PATH_DIR_DEV__/{mmcblk*,nvme*,sd*,vd*,zram[0-9]*} rw,
+  __INSTALLER_PATH_DIR_DEV__/urandom r,
+  __INSTALLER_PATH_DIR_ETC__/modprobe.d/ r,
+  __INSTALLER_PATH_DIR_ETC__/modprobe.d/** r,
+  __INSTALLER_PATH_DIR_ETC__/zram-writeback/setup.conf r,
+  __INSTALLER_PATH_DIR_VAR_LIB__/zram-writeback/ rw,
+  __INSTALLER_PATH_DIR_VAR_LIB__/zram-writeback/backing.identity rwkl,
+  __INSTALLER_PATH_DIR_VAR_LIB__/zram-writeback/backing.identity.tmp.* rwlk,
+  __INSTALLER_PATH_DIR_ETC__/nvidia/current/{nvidia-blacklists-nouveau.conf,nvidia-options.conf,nvidia-modprobe.conf} r,
+  __INSTALLER_PATH_DIR_ETC__/zram-writeback/policy.conf r,
+  __INSTALLER_PATH_DIR_PROC__/cmdline r,
+  __INSTALLER_PATH_DIR_PROC__/devices r,
+  __INSTALLER_PATH_DIR_PROC__/meminfo r,
+  # Startup samples I/O pressure; trigger writes belong to the separate worker.
+  __INSTALLER_PATH_DIR_PROC__/pressure/io r,
+  __INSTALLER_PATH_DIR_PROC__/mounts r,
+  @{PROC}/[0-9]*/mounts r,
+  @{PROC}/[0-9]*/mountinfo r,
+  __INSTALLER_PATH_DIR_PROC__/swaps r,
+  __INSTALLER_PATH_DIR_RUN__/blkid/ rw,
+  __INSTALLER_PATH_DIR_RUN__/blkid/** rwkl,
+  __INSTALLER_PATH_DIR_RUN__/zram/ rw,
+  __INSTALLER_PATH_DIR_RUN__/zram/** rwkl,
+  __INSTALLER_PATH_DIR_SYS__/block/ r,
+  __INSTALLER_PATH_DIR_SYS__/block/** rw,
+  __INSTALLER_PATH_DIR_SYS__/class/block/ r,
+  __INSTALLER_PATH_DIR_SYS__/class/block/** r,
+  __INSTALLER_PATH_DIR_SYS__/devices/ r,
+  __INSTALLER_PATH_DIR_SYS__/devices/** rw,
+  __INSTALLER_PATH_DIR_SYS__/module/dm_crypt/ r,
+  __INSTALLER_PATH_DIR_SYS__/module/dm_crypt/** r,
+  __INSTALLER_PATH_DIR_SYS__/module/dm_mod/ r,
+  __INSTALLER_PATH_DIR_SYS__/module/dm_mod/** r,
+  __INSTALLER_PATH_DIR_SYS__/module/zram/ r,
+  __INSTALLER_PATH_DIR_SYS__/module/zram/** r,
+
+  include if exists <local/usr.local.libexec.zram-device-setup>
+}
+
+profile zram-writeback __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/zram-writeback flags=(attach_disconnected) {
+  #include <abstractions/wrapper-base>
+
+  # Maintenance is not device setup: no raw-block writes, module loading,
+  # mounts, network IP sockets, privileged capabilities, or unrestricted execution.
+  # Pathname Unix sockets are mediated by file rules, not unix addr= rules.
+  network unix dgram,
+  network unix stream,
+  __INSTALLER_PATH_DIR_RUN__/systemd/journal/dev-log w,
+  signal (receive) peer=unconfined,
+  signal (send, receive) peer=zram-writeback,
+
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/zram-writeback rix,
+  __INSTALLER_PATH_DIR_ETC__/zram-writeback/setup.conf r,
+  __INSTALLER_PATH_DIR_ETC__/zram-writeback/policy.conf r,
+  __INSTALLER_PATH_DIR_VAR_LIB__/zram-writeback/ r,
+  __INSTALLER_PATH_DIR_VAR_LIB__/zram-writeback/backing.identity r,
+  __INSTALLER_PATH_DIR_VAR_LIB__/zram-writeback/wear-ledger.state r,
+  __INSTALLER_PATH_DIR_PROC__/sys/kernel/random/boot_id r,
+  # Status and metrics inventory reads the same kernel telemetry as the
+  # controller, but does not register PSI triggers or load the native module.
+  __INSTALLER_PATH_DIR_PROC__/{meminfo,stat,swaps,uptime,vmstat,mounts,cgroups} r,
+  @{PROC}/[0-9]*/mounts r,
+  __INSTALLER_PATH_DIR_PROC__/pressure/ r,
+  __INSTALLER_PATH_DIR_PROC__/pressure/{cpu,io} r,
+  __INSTALLER_PATH_DIR_PROC__/pressure/memory r,
+  __INSTALLER_PATH_DIR_RUN__/zram/ rw,
+  __INSTALLER_PATH_DIR_RUN__/zram/** rwkl,
+  # Health evidence belongs only to setup; controller and client read it.
+  deny __INSTALLER_PATH_DIR_RUN__/zram/nvme-health.state{,.tmp.*} wkl,
+  __INSTALLER_PATH_DIR_SYS__/block/ r,
+  __INSTALLER_PATH_DIR_SYS__/block/** r,
+  __INSTALLER_PATH_DIR_SYS__/class/block/ r,
+  __INSTALLER_PATH_DIR_SYS__/class/block/** r,
+  __INSTALLER_PATH_DIR_SYS__/devices/ r,
+  __INSTALLER_PATH_DIR_SYS__/devices/** r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/mm/lru_gen/{enabled,min_ttl_ms} r,
+  # Legacy invocations are control-socket clients. Policy writes belong only
+  # to zram-controller, so this profile has no zram sysfs write authority.
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/ r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/zram/ r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/zram/zram[0-9]*/ r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/zram/zram[0-9]*/block_state r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/zsmalloc/ r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/zsmalloc/zram[0-9]*/ r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/zsmalloc/zram[0-9]*/classes r,
+
+  include if exists <local/usr.local.libexec.zram-writeback>
+}
+
+
+profile zram-controller __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/zram-controller flags=(attach_disconnected) {
+  #include <abstractions/wrapper-base>
+
+  # Persistent single writer. It may mutate only zram policy attributes and
+  # root-owned runtime evidence, while setup retains raw-device authority.
+  network unix dgram,
+  network unix stream,
+  __INSTALLER_PATH_DIR_RUN__/systemd/journal/dev-log w,
+  capability sys_resource,
+  signal (receive) peer=unconfined,
+  signal (send, receive) peer=zram-controller,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/zram-controller rix,
+  # The controller is directly linked and cannot execute a helper or load a
+  # scripting runtime. Setup owns the kernel writeback ceiling.
+  __INSTALLER_PATH_DIR_ETC__/zram-writeback/setup.conf r,
+  __INSTALLER_PATH_DIR_ETC__/zram-writeback/policy.conf r,
+  __INSTALLER_PATH_DIR_PROC__/{meminfo,stat,swaps,uptime,vmstat,mounts} r,
+  @{PROC}/[0-9]*/mounts r,
+  __INSTALLER_PATH_DIR_PROC__/sys/kernel/random/boot_id r,
+  __INSTALLER_PATH_DIR_PROC__/cgroups r,
+  __INSTALLER_PATH_DIR_PROC__/pressure/ r,
+  __INSTALLER_PATH_DIR_PROC__/pressure/{memory,cpu,io} rw,
+  __INSTALLER_PATH_DIR_RUN__/zram/ rw,
+  __INSTALLER_PATH_DIR_RUN__/zram/** rwkl,
+  # Health evidence belongs only to setup; controller and client read it.
+  deny __INSTALLER_PATH_DIR_RUN__/zram/nvme-health.state{,.tmp.*} wkl,
+  __INSTALLER_PATH_DIR_VAR_LIB__/zram-writeback/ rw,
+  __INSTALLER_PATH_DIR_VAR_LIB__/zram-writeback/** rwkl,
+  # The installer owns the durable identity; the controller owns the ledger.
+  deny __INSTALLER_PATH_DIR_VAR_LIB__/zram-writeback/backing.identity wkl,
+  __INSTALLER_PATH_DIR_SYS__/block/ r,
+  __INSTALLER_PATH_DIR_SYS__/block/** r,
+  __INSTALLER_PATH_DIR_SYS__/{block,devices/virtual/block}/zram[0-9]*/{idle,recompress,writeback,compact,writeback_batch_size} w,
+  __INSTALLER_PATH_DIR_SYS__/class/block/ r,
+  __INSTALLER_PATH_DIR_SYS__/class/block/** r,
+  # Class symlinks resolve into the physical device tree. Read-only topology
+  # proves mapper ownership without cryptsetup or device-mapper ioctls.
+  __INSTALLER_PATH_DIR_SYS__/devices/ r,
+  __INSTALLER_PATH_DIR_SYS__/devices/** r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/mm/lru_gen/{enabled,min_ttl_ms} r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/ r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/zram/ r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/zram/zram[0-9]*/ r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/zram/zram[0-9]*/block_state r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/zsmalloc/ r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/zsmalloc/zram[0-9]*/ r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/debug/zsmalloc/zram[0-9]*/classes r,
+  include if exists <local/usr.local.libexec.zram-controller>
+}
+
+profile apt-mok-prehook __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-mok-prehook flags=(attach_disconnected) {
+  # Only metadata, private transaction state, and the existing signing helpers.
+  # The hook cannot read private keys or mount/modify hardware itself.
+  #include <abstractions/wrapper-python>
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-mok-prehook r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_SBIN__/luks-mok-{open,close} rPx,
+  __INSTALLER_PATH_DIR_USR_LIBEXEC__/install-tools/secure-boot-tool rPx -> secure-boot-tool,
+  __INSTALLER_PATH_DIR_USR_LOCAL_SBIN__/labwc-notify rPx -> labwc-notify,
+  __INSTALLER_PATH_DIR_DEV__/tty rw,
+  __INSTALLER_PATH_DIR_RUN__/apt-mok-prehook/{,lock,opened} rwk,
+  signal (send) set=(term kill cont) peer={luks-mok-open,luks-mok-close,secure-boot-tool,labwc-notify},
+  signal (receive) set=(chld) peer={luks-mok-open,luks-mok-close,secure-boot-tool,labwc-notify},
+  signal (receive) set=(hup int term) peer=unconfined,
+}
+
+profile luks-mok-open __INSTALLER_PATH_DIR_USR_LOCAL_SBIN__/luks-mok-open flags=(attach_disconnected) {
+  signal (receive) set=(term kill cont) peer=apt-mok-prehook,
+  signal (send) set=(chld) peer=apt-mok-prehook,
+  #include <abstractions/wrapper-base>
+
+  __INSTALLER_PATH_DIR_USR_LOCAL_SBIN__/luks-mok-open rix,
+  __INSTALLER_PATH_DIR_USR_LIBEXEC__/install-tools/secure-boot-tool rPx -> secure-boot-tool,
+
+  include if exists <local/usr.local.sbin.luks-mok-open>
+}
+
+profile luks-mok-close __INSTALLER_PATH_DIR_USR_LOCAL_SBIN__/luks-mok-close flags=(attach_disconnected) {
+  signal (receive) set=(term kill cont) peer=apt-mok-prehook,
+  signal (send) set=(chld) peer=apt-mok-prehook,
+  #include <abstractions/wrapper-base>
+
+  __INSTALLER_PATH_DIR_USR_LOCAL_SBIN__/luks-mok-close rix,
+  __INSTALLER_PATH_DIR_USR_LIBEXEC__/install-tools/secure-boot-tool rPx -> secure-boot-tool,
+
+  include if exists <local/usr.local.sbin.luks-mok-close>
+}
+
+profile luks-mok-passwd __INSTALLER_PATH_DIR_USR_LOCAL_SBIN__/luks-mok-passwd flags=(attach_disconnected) {
+  #include <abstractions/wrapper-base>
+
+  __INSTALLER_PATH_DIR_USR_LOCAL_SBIN__/luks-mok-passwd rix,
+  __INSTALLER_PATH_DIR_USR_LIBEXEC__/install-tools/secure-boot-tool rPx -> secure-boot-tool,
+
+  include if exists <local/usr.local.sbin.luks-mok-passwd>
+}
+
+profile fwops-mode __INSTALLER_PATH_DIR_USR_LOCAL_SBIN__/fwops-mode flags=(attach_disconnected) {
+  #include <abstractions/wrapper-base>
+
+  capability sys_module,
+
+  __INSTALLER_PATH_DIR_USR_LOCAL_SBIN__/fwops-mode rix,
+  __INSTALLER_PATH_DIR_USR__/bin/{cat,id,kmod,readlink,timeout} rix,
+  __INSTALLER_PATH_DIR_USR__/sbin/modprobe rix,
+  /sbin/modprobe rix,
+
+  __INSTALLER_PATH_DIR_ETC__/modprobe.d/ r,
+  __INSTALLER_PATH_DIR_ETC__/modprobe.d/** r,
+  __INSTALLER_PATH_DIR_RUN__/modprobe.d/ r,
+  __INSTALLER_PATH_DIR_RUN__/modprobe.d/** r,
+  /{,usr/}lib/modules/ r,
+  /{,usr/}lib/modules/** r,
+  __INSTALLER_PATH_DIR_SYS__/module/ r,
+  __INSTALLER_PATH_DIR_SYS__/module/{ch341,mtd,nandcore,spi_ch341,spi_nor,spidev,spinand,usbserial}/ r,
+  __INSTALLER_PATH_DIR_SYS__/bus/spi/devices/ r,
+  __INSTALLER_PATH_DIR_SYS__/bus/spi/devices/spi*/ r,
+  __INSTALLER_PATH_DIR_SYS__/bus/spi/devices/spi*/driver r,
+  __INSTALLER_PATH_DIR_SYS__/bus/spi/devices/spi*/modalias r,
+  __INSTALLER_PATH_DIR_SYS__/bus/spi/drivers/ r,
+  __INSTALLER_PATH_DIR_SYS__/bus/spi/drivers/*/ r,
+
+  include if exists <local/usr.local.sbin.fwops-mode>
+}
+
+profile bootprofile-apply __INSTALLER_PATH_DIR_USR_LIBEXEC__/install-tools/bootprofile-apply flags=(attach_disconnected) {
+  #include <abstractions/wrapper-base>
+
+  __INSTALLER_PATH_DIR_USR_LIBEXEC__/install-tools/bootprofile-apply rix,
+  __INSTALLER_PATH_DIR_USR__/bin/{basename,cat,cp,install,rm,sed} rix,
+  __INSTALLER_PATH_DIR_ETC__/sysctl.d/ r,
+  __INSTALLER_PATH_DIR_ETC__/sysctl.d/** r,
+  __INSTALLER_PATH_DIR_PROC__/cmdline r,
+  __INSTALLER_PATH_DIR_RUN__/bootprofile.current rw,
+  __INSTALLER_PATH_DIR_RUN__/sysctl.d/ rw,
+  __INSTALLER_PATH_DIR_RUN__/sysctl.d/** rwkl,
+
+  include if exists <local/usr.libexec.install-tools.bootprofile-apply>
+}
+
+profile secure-boot-tool __INSTALLER_PATH_DIR_USR_LIBEXEC__/install-tools/secure-boot-tool flags=(attach_disconnected, mediate_deleted) {
+  signal (receive) set=(term kill cont) peer=apt-mok-prehook,
+  signal (send) set=(chld) peer=apt-mok-prehook,
+  #include <abstractions/wrapper-base>
+  #include <abstractions/openssl>
+  #include <abstractions/python>
+
+  capability,
+  mount,
+  remount,
+  umount,
+  unix,
+  dbus,
+
+  __INSTALLER_PATH_DIR_USR_LIBEXEC__/install-tools/secure-boot-tool rix,
+  __INSTALLER_PATH_DIR_USR_LIBEXEC__/install-tools/verify-module-signature.py r,
+  __INSTALLER_PATH_DIR_USR__/bin/python3{,.[0-9]*} rix,
+  __INSTALLER_PATH_DIR_USR__/bin/{awk,cat,chmod,cmp,cp,cut,date,dirname,find,findmnt,flock,grep,gzip,id,install,mkdir,mktemp,mokutil,mount,mv,openssl,readlink,rm,sbsign,sbverify,sed,sort,sync,systemctl,timeout,tr,umount,wc,xz,zstd} rix,
+  __INSTALLER_PATH_DIR_USR__/sbin/{cryptsetup,depmod,modinfo,modprobe,update-initramfs} rix,
+  /sbin/{cryptsetup,depmod,modinfo,modprobe,update-initramfs} rix,
+  __INSTALLER_PATH_DIR_USR__/src/linux-headers-*/scripts/sign-file rix,
+  __INSTALLER_PATH_DIR_USR__/lib/linux-kbuild-*/scripts/sign-file rix,
+  /lib/modules/*/build/scripts/sign-file rix,
+
+  __INSTALLER_PATH_DIR_BOOT__/ rw,
+  __INSTALLER_PATH_DIR_BOOT__/** rwkl,
+  __INSTALLER_PATH_DIR_DEV__/disk/ r,
+  __INSTALLER_PATH_DIR_DEV__/disk/** r,
+  __INSTALLER_PATH_DIR_DEV__/mapper/ rw,
+  __INSTALLER_PATH_DIR_DEV__/mapper/** rw,
+  # __INSTALLER_PATH_DIR_DEV__/mapper names resolve to kernel device-mapper nodes.
+  __INSTALLER_PATH_DIR_DEV__/dm-[0-9]* rw,
+  __INSTALLER_PATH_DIR_DEV__/{mmcblk*,nvme*,sd*,vd*} rw,
+  __INSTALLER_PATH_DIR_DEV__/tty rw,
+  __INSTALLER_PATH_DIR_ETC__/secure-boot.conf r,
+  __INSTALLER_PATH_DIR_ETC__/cryptsetup-initramfs/{,**} r,
+  __INSTALLER_PATH_DIR_ETC__/dkms/{,**} rw,
+  __INSTALLER_PATH_DIR_ETC__/modprobe.d/{,**} r,
+  __INSTALLER_PATH_DIR_USR__/lib/modprobe.d/{,**} r,
+  __INSTALLER_PATH_DIR_ETC__/initramfs-tools/ rw,
+  __INSTALLER_PATH_DIR_ETC__/initramfs-tools/** rwkl,
+  __INSTALLER_PATH_DIR_ETC__/kernel/ rw,
+  __INSTALLER_PATH_DIR_ETC__/kernel/** rwkl,
+  __INSTALLER_PATH_DIR_ETC__/ssl/ r,
+  __INSTALLER_PATH_DIR_ETC__/ssl/** r,
+  /lib/modules/ rw,
+  /lib/modules/** rwkl,
+  __INSTALLER_PATH_DIR_USR__/lib/modules/{,**} rwkl,
+  # __INSTALLER_PATH_DIR_PROC__/self resolves to a numeric PID; libmount also reads mountinfo.
+  owner @{PROC}/@{pid}/{mounts,mountinfo} r,
+  # libdevmapper discovers the device-mapper major number here.
+  @{PROC}/devices r,
+  __INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,
+  __INSTALLER_PATH_DIR_RUN__/lock/ rw,
+  __INSTALLER_PATH_DIR_RUN__/lock/** rwkl,
+  __INSTALLER_PATH_DIR_RUN__/cryptsetup/{,**} rwkl,
+  __INSTALLER_PATH_DIR_RUN__/udev/{,**} r,
+  __INSTALLER_PATH_DIR_RUN__/blkid/{,**} rwkl,
+  __INSTALLER_PATH_DIR_RUN__/mount/{,**} rwkl,
+  __INSTALLER_PATH_DIR_RUN__/systemd/private rw,
+  __INSTALLER_PATH_DIR_CRYPTO_STATE__/ rw,
+  __INSTALLER_PATH_DIR_CRYPTO_STATE__/** rwkl,
+  __INSTALLER_PATH_DIR_VAR_LIB__/shim-signed/{,**} rwkl,
+  __INSTALLER_PATH_DIR_VAR_LIB__/dkms/{,**} rwkl,
+  # mokutil inventory reads shim's merged runtime list. A confirmed reset
+  # removes MokNew and writes MokAuth; the prompt timeout is a separate variable.
+  # Keep firmware trust databases and unrelated EFI variables outside this grant.
+  __INSTALLER_PATH_DIR_SYS__/firmware/efi/ r,
+  __INSTALLER_PATH_DIR_SYS__/firmware/efi/mok-variables/ r,
+  __INSTALLER_PATH_DIR_SYS__/firmware/efi/mok-variables/MokListRT r,
+  __INSTALLER_PATH_DIR_SYS__/firmware/efi/efivars/ rw,
+  __INSTALLER_PATH_DIR_SYS__/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c r,
+  __INSTALLER_PATH_DIR_SYS__/firmware/efi/efivars/MokListRT{,[0-9]*}-605dab50-e046-4300-abb6-3dd810dd8b23 r,
+  __INSTALLER_PATH_DIR_SYS__/firmware/efi/efivars/{MokNew,MokAuth,MokTimeout}-605dab50-e046-4300-abb6-3dd810dd8b23 rw,
+  __INSTALLER_PATH_DIR_SYS__/{class,block,bus,devices}/** r,
+  __INSTALLER_PATH_DIR_USR__/src/ r,
+  __INSTALLER_PATH_DIR_USR__/src/** rwkl,
+  owner __INSTALLER_PATH_DIR_TMP__/secure-boot.* rwkl,
+  owner __INSTALLER_PATH_DIR_TMP__/secure-boot.*/ rw,
+  owner __INSTALLER_PATH_DIR_TMP__/secure-boot.*/** rwkl,
+
+  include if exists <local/usr.libexec.install-tools.secure-boot-tool>
+}
+
+profile secure-boot-kernel-hooks __INSTALLER_PATH_DIR_ETC__/kernel/{postinst.d/zz-sign-kernel,postrm.d/zz-sign-kernel-cleanup,header_postinst.d/zz-sign-kernel-headers} flags=(attach_disconnected) {
+  #include <abstractions/wrapper-base>
+
+  __INSTALLER_PATH_DIR_ETC__/kernel/{postinst.d/zz-sign-kernel,postrm.d/zz-sign-kernel-cleanup,header_postinst.d/zz-sign-kernel-headers} rix,
+  __INSTALLER_PATH_DIR_USR_LIBEXEC__/install-tools/secure-boot-tool rPx -> secure-boot-tool,
+
+  include if exists <local/secure-boot-kernel-hooks>
+}
+
+# PID-1-owned policy workers: no user-data, key-store or network grants.

@@ -1933,6 +1933,12 @@ stage_target_native_hev_engines() (
   hev_helper_staged=true
   stage_target_asset "$(installer_repo_file_value scripts/desktop/hev-source-build.py)" \
     "$hev_stage/source-build.py" 0600
+  hev_unshare=$(target_real_unshare_command) || exit $?
+  hev_jobs=$(LC_ALL=C awk '/^processor[[:space:]]*:/ { count++ } END { if (count < 1) count = 2; else if (count > 8) count = 8; print count }' /proc/cpuinfo 2>__INSTALLER_PATH_DIR_DEV__/null || printf '2\n')
+  case "$hev_jobs" in
+    [1-8]) ;;
+    *) hev_jobs=2 ;;
+  esac
   # Acquire and build both engines before publishing either executable.
   # Build offline even for an online installation: no git/submodule
   # download, latest URL, vendored install hook or runtime engine start.
@@ -1951,32 +1957,32 @@ stage_target_native_hev_engines() (
         __INSTALLER_PATH_DIR_USR_BIN__/curl --disable --fail --silent --show-error --location \
         --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
         --max-redirs 4 --retry 2 --retry-all-errors --retry-max-time 180 \
-        --max-filesize "$hev_archive_max" --output "$hev_archive" --url "$hev_url"
+        --max-filesize "$hev_archive_max" --output "$hev_archive" --url "$hev_url" || exit $?
     fi
     [ -f "$hev_host/$hev_name.tar.xz" ] && [ ! -L "$hev_host/$hev_name.tar.xz" ] || exit 1
     case "$(installer_metadata_value "$hev_host/$hev_name.tar.xz" uid_gid_mode_links)" in
       0:0:600:1|0:0:644:1) ;;
       *) installer_fatal 'unsafe HEV source archive metadata'; exit 1 ;;
     esac
-    chmod 0600 "$hev_host/$hev_name.tar.xz"
+    chmod 0600 "$hev_host/$hev_name.tar.xz" || exit $?
     run_in_target "authenticate and extract $hev_name source" \
       __INSTALLER_PATH_DIR_USR_BIN__/timeout --signal=TERM --kill-after=5s 90s \
       __INSTALLER_PATH_DIR_USR_BIN__/python3 -IB "$hev_stage/source-build.py" extract \
       "$hev_archive" "$hev_stage/$hev_name" "$hev_name" "$hev_version" "$hev_digest" \
-      "$hev_archive_max" "$hev_extracted_max"
+      "$hev_archive_max" "$hev_extracted_max" || exit $?
     if [ "$hev_cached" = false ]; then
       installer_artifact_publish_verified "$hev_digest" "$hev_host/$hev_name.tar.xz" \
         "$hev_archive_max" "$hev_url" || :
     fi
     run_in_target "build pinned $hev_name without network access" \
       __INSTALLER_PATH_DIR_USR_BIN__/timeout --signal=TERM --kill-after=10s 600s \
-      __INSTALLER_PATH_DIR_USR_BIN__/unshare --net -- \
+      "$hev_unshare" --net -- \
       __INSTALLER_PATH_DIR_USR_BIN__/env -i HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C \
       PATH=__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_BIN__ \
-      __INSTALLER_PATH_DIR_USR_BIN__/make -C "$hev_stage/$hev_name" -j2
+      __INSTALLER_PATH_DIR_USR_BIN__/make -C "$hev_stage/$hev_name" "-j${hev_jobs}" || exit $?
     run_in_target "verify amd64 $hev_name executable" \
       __INSTALLER_PATH_DIR_USR_BIN__/python3 -IB "$hev_stage/source-build.py" elf \
-      "$hev_stage/$hev_name/bin/$hev_name"
+      "$hev_stage/$hev_name/bin/$hev_name" || exit $?
   done
   # Never replace a different existing executable. An exact previously
   # staged file is accepted only with current trusted metadata.
@@ -2017,65 +2023,67 @@ configure_target_fresh_managed_network() (
   set +x
   set +v
   umask 077
-  require_in_target "initialize native managed-network configuration"
+  require_in_target "initialize native managed-network configuration" || exit $?
   # The initializer invokes this exact verifier before publishing any policy.
   # Build it at the native publication boundary, independently of desktop
   # asset ordering. Do not rely on an executable from a restored target.
-  installer_compile_native_helper managed-network-validate
-  installer_compile_native_helper managed-network-ctl
-  installer_compile_native_helper managed-veth-broker
-  stage_target_native_managed_network_identities
-  stage_target_native_hev_engines
-  network_stage=$(target_private_stage_dir managed-network)
-  network_stage_host=$(target_asset_host_path "$network_stage")
+  # Guard every step explicitly: POSIX sh ignores set -e when the caller
+  # invokes this subshell on the left-hand side of ||.
+  installer_compile_native_helper managed-network-validate || exit $?
+  installer_compile_native_helper managed-network-ctl || exit $?
+  installer_compile_native_helper managed-veth-broker || exit $?
+  stage_target_native_managed_network_identities || exit $?
+  stage_target_native_hev_engines || exit $?
+  network_stage=$(target_private_stage_dir managed-network) || exit $?
+  network_stage_host=$(target_asset_host_path "$network_stage") || exit $?
   trap 'rm -rf -- "$network_stage_host"' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  install -d -m 0700 "$network_stage_host/config"
+  install -d -m 0700 "$network_stage_host/config" || exit $?
   stage_target_template_input "$(installer_repo_file_value scripts/late/stubby-config.py)" \
-    "$network_stage" configure.py
+    "$network_stage" configure.py || exit $?
   stage_target_template_input "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/defaults.lua)" \
-    "$network_stage/config" defaults.lua
+    "$network_stage" config/defaults.lua || exit $?
   stage_target_template_input "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/profiles.lua)" \
-    "$network_stage/config" profiles.lua
+    "$network_stage" config/profiles.lua || exit $?
   stage_target_template_input "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/backends.lua)" \
-    "$network_stage/config" backends.lua
+    "$network_stage" config/backends.lua || exit $?
   stage_target_template_input "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/proxies.lua)" \
-    "$network_stage/config" proxies.lua
+    "$network_stage" config/proxies.lua || exit $?
   stage_target_template_input "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/firewall.lua.tmpl)" \
-    "$network_stage/config" firewall.lua.tmpl
+    "$network_stage" config/firewall.lua.tmpl || exit $?
   stage_target_template_input "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/dns.lua.tmpl)" \
-    "$network_stage/config" dns.lua.tmpl
+    "$network_stage" config/dns.lua.tmpl || exit $?
   stage_target_template_input "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/veth.lua.tmpl)" \
-    "$network_stage/config" veth.lua.tmpl
+    "$network_stage" config/veth.lua.tmpl || exit $?
   stage_target_template_input "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/limits.lua)" \
-    "$network_stage/config" limits.lua
-  managed_network_initial_placeholder_map >"$network_stage_host/policy.map"
+    "$network_stage" config/limits.lua || exit $?
+  managed_network_initial_placeholder_map >"$network_stage_host/policy.map" || exit $?
   dns_stage="$network_stage"
   dns_stage_host="$network_stage_host"
-  stage_managed_dns_ca_input
-  dns_installation_mode=$(source_installation_mode_effective)
+  stage_managed_dns_ca_input || exit $?
+  dns_installation_mode=$(source_installation_mode_effective) || exit $?
   run_in_target "validate and initialize eight native managed-network files" \
     __INSTALLER_PATH_DIR_USR_BIN__/python3 -I -B "$network_stage/configure.py" \
     --installation-mode "$dns_installation_mode" \
-    --fresh-network "$network_stage/config" "$network_stage/policy.map" "$dns_ca_input"
+    --fresh-network "$network_stage/config" "$network_stage/policy.map" "$dns_ca_input" || exit $?
   installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/defaults.lua)" \
-    "${DIR_ETC}/labwc/managed-network/defaults.lua" plain 0644
+    "${DIR_ETC}/labwc/managed-network/defaults.lua" plain 0644 || exit $?
   installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/profiles.lua)" \
-    "${DIR_ETC}/labwc/managed-network/profiles.lua" plain 0644
+    "${DIR_ETC}/labwc/managed-network/profiles.lua" plain 0644 || exit $?
   installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/backends.lua)" \
-    "${DIR_ETC}/labwc/managed-network/backends.lua" plain 0644
+    "${DIR_ETC}/labwc/managed-network/backends.lua" plain 0644 || exit $?
   installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/proxies.lua)" \
-    "${DIR_ETC}/labwc/managed-network/proxies.lua" plain 0644
+    "${DIR_ETC}/labwc/managed-network/proxies.lua" plain 0644 || exit $?
   installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/firewall.lua.tmpl)" \
-    "${DIR_ETC}/labwc/managed-network/firewall.lua" template 0644
+    "${DIR_ETC}/labwc/managed-network/firewall.lua" template 0644 || exit $?
   installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/dns.lua.tmpl)" \
-    "${DIR_ETC}/labwc/managed-network/dns.lua" template 0644
+    "${DIR_ETC}/labwc/managed-network/dns.lua" template 0644 || exit $?
   installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/veth.lua.tmpl)" \
-    "${DIR_ETC}/labwc/managed-network/veth.lua" template 0644
+    "${DIR_ETC}/labwc/managed-network/veth.lua" template 0644 || exit $?
   installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/limits.lua)" \
-    "${DIR_ETC}/labwc/managed-network/limits.lua" plain 0644
+    "${DIR_ETC}/labwc/managed-network/limits.lua" plain 0644 || exit $?
 )
 
 configure_target_app_veth() {

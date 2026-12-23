@@ -1,0 +1,49 @@
+#!/bin/sh
+# Base-installer hook: back up native configuration and add acquisition and
+# dependency policy. Keep d-i media/verification fragments until pkgsel finishes.
+set -eu
+
+RUNTIME_DIR=${INSTALLER_RUNTIME_DIR:-/tmp/install-runtime}
+COMMON_LIB="${RUNTIME_DIR}/bootstrap/common-lib.sh"
+
+apt_install_policy_fatal() {
+  apt_install_policy_message=$(printf '%s' "$*" | tr '\r\n\t' '   ')
+  if command -v installer_error >/dev/null 2>&1; then
+    installer_error "base-installer APT policy: ${apt_install_policy_message}"
+  else
+    printf '[base-installer:apt-install-policy] fatal: %s\n' "$apt_install_policy_message" >&2
+    if [ -c /dev/tty4 ] && [ -w /dev/tty4 ]; then
+      printf '[base-installer:apt-install-policy] fatal: %s\n' "$apt_install_policy_message" >/dev/tty4 || :
+    fi
+    if command -v logger >/dev/null 2>&1; then
+      logger -t preseed-base-apt-policy "fatal: $apt_install_policy_message" 2>/dev/null || :
+    fi
+  fi
+  exit 1
+}
+
+[ -r "$COMMON_LIB" ] || apt_install_policy_fatal "installer common library is unavailable: ${COMMON_LIB}"
+# shellcheck disable=SC1090
+. "$COMMON_LIB" || apt_install_policy_fatal 'installer common library failed to load'
+installer_operation_context_repo hooks/installer/base-stage.d/10-apt-install-policy 28 apt_install_policy
+
+HOST_ENV="${DIR_INSTALLER_ENV}/host.env"
+[ -r "$HOST_ENV" ] || apt_install_policy_fatal "composed host environment is unavailable: ${HOST_ENV}"
+# shellcheck disable=SC1090,SC1091
+installer_load_data_env "$HOST_ENV" || apt_install_policy_fatal "composed host environment failed to load: ${HOST_ENV}"
+
+TARGET=${INSTALLER_TARGET_DIR:-${TARGET_ROOT:-}}
+case "$TARGET" in
+  /*) ;;
+  *) apt_install_policy_fatal "installer target must be an absolute path: ${TARGET:-unset}" ;;
+esac
+[ "$TARGET" != / ] ||
+  apt_install_policy_fatal "refusing to stage target APT policy into the installer root"
+
+[ -d "$TARGET" ] || exit 0
+installer_external_apt_spool_prepare "$TARGET" ||
+  installer_warn 'optional native APT archive spool unavailable; retaining ordinary APT acquisition'
+installer_apt_install_target_policy "$TARGET" bootstrap
+
+printf '[base-installer:apt-install-policy] installed %s before target package selection\n' \
+  "$DIR_APT_CONF_D" >&2

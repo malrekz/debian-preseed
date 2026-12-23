@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "blocks": [
+    {
+      "type": "paragraph",
+      "text": "Open Displays & Layout in Computer Management or Display in desktop settings. The wdisplays interface controls arrangement, scale, rotation and modes advertised by the compositor. Keep a known working display enabled while making changes."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Managed output policy"
+    },
+    {
+      "type": "paragraph",
+      "text": "The session output watcher reconciles host display policy and hotplug state. Refresh Outputs requests its existing refresh route. GTK4 scales with the Wayland output; use Help's text-size controls for reading size rather than overriding global GTK scale variables. With the native policy, connected HDMI and DisplayPort monitors extend side by side, with HDMI first when both connector types are present. The laptop display is restored when no wired external monitor remains. Waybar creates a bar for each enabled output using its internal or external profile. The login greeter still selects one screen."
+    },
+    {
+      "type": "code",
+      "text": "wlr-randr"
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Recovery"
+    },
+    {
+      "type": "paragraph",
+      "text": "If a mode produces a black screen, use another working display or sign out normally where possible. Record connector and mode details before changing policy. A DRM 'Device or resource busy' message alone does not identify the cause; do not apply global graphics workarounds without target evidence."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Make one display change at a time"
+    },
+    {
+      "type": "paragraph",
+      "text": "Record the current connector, resolution, refresh rate and scale before changing them. Choose only modes advertised for that output; inspect the full width × height and refresh rate instead of assuming two similarly named modes are identical. Keep a working keyboard and display available."
+    },
+    {
+      "type": "paragraph",
+      "text": "A manual display adjustment and the managed output policy are separate. If an arrangement changes after reconnecting a monitor or signing in, record when it changes and inspect the selected host policy. Do not disable the output watcher or add global graphics flags before identifying the owning setting."
+    }
+  ]
+}

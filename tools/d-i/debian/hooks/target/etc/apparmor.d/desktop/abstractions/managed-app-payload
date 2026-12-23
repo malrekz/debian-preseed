@@ -1,0 +1,280 @@
+# Managed by unattended-installer.
+# Identical ordinary named payload rules shared by Wayland and private display.
+# Display permissions and caller-specific signals remain in the enclosing profile.
+
+__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-payload-gate mrix,
+"/memfd:labwc-sandbox-args{, (deleted)}" rw,
+# Native NVIDIA library readiness checks retain NNP and this confinement.
+include if exists <local/desktop-native-nvidia>
+owner @{PROC}/@{pid}/attr/apparmor/current r,
+owner @{PROC}/@{pid}/fd/[0-9]* r,
+# Debian Chromium's package launcher enumerates its configuration snippets.
+# Keep find in this same no_new_privs payload domain.
+/{,usr/}bin/find rix,
+__INSTALLER_PATH_DIR_ETC__/qbittorrent/qBittorrent.conf.d/20-managed-privacy.conf r,
+# Writable owner directories exist only in the private synthetic /etc.
+# Host policy directories are root-owned; bound policy files stay read-only.
+__INSTALLER_PATH_DIR_ETC__/labwc/ r,
+owner __INSTALLER_PATH_DIR_ETC__/labwc/{,3proxy/} rw,
+__INSTALLER_PATH_DIR_ETC__/labwc/3proxy/{,chromium.json,edge.json,vivaldi.json,mullvad-browser.json} r,
+ptrace (readby) peer=labwc-app,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-*-tmp/{,**} rwkl,
+# Temporary Profile mounts a disposable HOME and /tmp at these fixed
+# Bubblewrap paths. Keep the write grant in the child domain so the
+# persistent host HOME remains protected.
+owner /home/user/ rw,
+owner /home/user/** rwklm,
+owner /tmp/ rw,
+owner /tmp/** rwklm,
+#include <abstractions/bwrap-common>
+#include <abstractions/bwrap-desktop-runtime>
+# Native network clients retain capability-free audio/WebKit access.
+#include <abstractions/pipewire-audio>
+#include <abstractions/webkit-runtime>
+__INSTALLER_PATH_DIR_SYS__/devices/virtual/dmi/id/{board_vendor,bios_vendor} r,
+__INSTALLER_PATH_DIR_ETC__/freerdp/{,**} r,
+__INSTALLER_PATH_DIR_ETC__/krb5.conf{,.d/,.d/**} r,
+__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-freerdp-askpass rix,
+# Only the FreeRDP policy binds the folder explicitly selected for drive
+# redirection at this sandbox path. No generic HOME write grant is needed.
+/rdp-shared/ rw,
+/rdp-shared/** rwkl,
+__INSTALLER_PATH_DIR_ETC_OPT__/{,chrome/,chrome/**,edge/,edge/**} r,
+# Browser mkdir probes run against the sandbox's synthetic /etc.
+# Only the probed directories are writable; host policy files stay read-only.
+owner __INSTALLER_PATH_DIR_ETC_OPT__/{,chrome/,chrome/native-messaging-hosts/} rw,
+# Chromium keeps this child domain after Bubblewrap sets no_new_privs;
+# local/chromium belongs to the direct attachment and cannot supply these
+# reads. The sandbox binds system policy read-only in both launch modes.
+__INSTALLER_PATH_DIR_ETC__/chromium/master_preferences r,
+__INSTALLER_PATH_DIR_ETC__/chromium/policies/{,managed/,recommended/} r,
+__INSTALLER_PATH_DIR_ETC__/chromium/policies/{managed,recommended}/*.json r,
+__INSTALLER_PATH_DIR_ETC__/vivaldi/{,**} r,
+# The Vivaldi launcher selects this system-installed H.264/AAC library.
+# The mount is read-only and only libraries in vendor codec directories map.
+__INSTALLER_PATH_DIR_VAR__/{opt/,opt/vivaldi/,opt/vivaldi/media-codecs-*/} r,
+__INSTALLER_PATH_DIR_VAR__/opt/vivaldi/media-codecs-*/libffmpeg.so mr,
+# File-chooser selection does not grant AppArmor access by itself. Tuta's
+# attachments/downloads and managed browser file access use these roots;
+# Bubblewrap still controls which of them each application can see.
+#include <abstractions/user-documents>
+# Bind policy exposes these nodes only to the two hardware clients.
+__INSTALLER_PATH_DIR_DEV__/bus/usb/{,**} rw,
+__INSTALLER_PATH_DIR_DEV__/input/{,**} rw,
+__INSTALLER_PATH_DIR_DEV__/{hidraw[0-9]*,uinput} rw,
+__INSTALLER_PATH_DIR_RUN__/udev/data/{,c13:*,+input:input*} r,
+@{sys}/devices/**/report_descriptor r,
+owner @{HOME}/.mullvad-browser/{,**} rwkl,
+owner @{HOME}/.mullvad/{,mullvadbrowser/,mullvadbrowser/**} rwkl,
+owner @{HOME}/.config/{chromium,google-chrome,microsoft-edge,vivaldi}/NativeMessagingHosts/.bitwarden_desktop_proxy rix,
+owner @{HOME}/.mozilla/native-messaging-hosts/ rw,
+owner @{HOME}/.mozilla/native-messaging-hosts/.app.bw.socket rwkl,
+owner @{HOME}/.mozilla/native-messaging-hosts/.bitwarden_desktop_proxy rwklix,
+owner @{HOME}/.mozilla/native-messaging-hosts/com.8bit.bitwarden.json rwkl,
+owner @{HOME}/.var/app/org.mozilla.firefox/.mozilla/native-messaging-hosts/{,**} rwkl,
+owner @{HOME}/.var/app/com.google.Chrome/config/google-chrome/NativeMessagingHosts/{,**} rwkl,
+owner @{HOME}/.var/app/org.chromium.Chromium/config/chromium/NativeMessagingHosts/{,**} rwkl,
+owner @{HOME}/.var/app/com.microsoft.Edge/config/microsoft-edge/NativeMessagingHosts/{,**} rwkl,
+owner @{HOME}/.config/retroarch/cores/*.so mr,
+owner @{HOME}/.local/share/retroarch/cores/*.so mr,
+# RetroArch inherits this domain after Bubblewrap sets no_new_privs.
+# Its packaged menu assets and battery indicators need read access here.
+__INSTALLER_PATH_DIR_USR_SHARE__/{libretro/assets,retroarch}/{,**} r,
+__INSTALLER_PATH_DIR_SYS__/devices/**/power_supply/BAT[0-9]*/{capacity,status,type} r,
+@{sys}/devices/**/power_supply/hidpp_battery_[0-9]*/scope r,
+# Filen updates its per-user rclone helper in a versioned directory and
+# executes only these two fixed helper names from the Bubblewrap payload.
+owner @{HOME}/.config/@filen/desktop/rclone/bin/*/{rclone,.copy-*} rwklmrix,
+# QoreDB's packaged CLI and MCP probes inherit the existing sandbox.
+__INSTALLER_PATH_DIR_USR__/bin/{qoredb,qore,qore-mcp} rix,
+owner __INSTALLER_PATH_DIR_POOL__/db/*/qoredb/{,**} rwkl,
+# Preserve the no_new_privs domain for application-owned namespace probes.
+__INSTALLER_PATH_DIR_USR__/bin/unshare rix,
+# The installed xdg-open handler dispatches through the private generic application worker.
+# Do not add Px/Ux transitions after Bubblewrap has set no_new_privs.
+#include <abstractions/wrapper-python>
+__INSTALLER_PATH_DIR_USR__/bin/{xdg-open,systemd-run} rix,
+# GLib uses this package-owned trampoline for desktop/URI handlers too.
+# Inherit the payload domain, including its execution allowlist and denies.
+__INSTALLER_PATH_DIR_USR__/lib/@{multiarch}/glib-2.0/gio-launch-desktop rix,
+# Chromium/Electron register desktop shortcuts and icons through xdg-utils.
+# Retain the existing NNP domain for both merged-/usr spellings; the account's
+# admitted home mounts (including Tuta's private integration directories) and
+# read-only system binds still govern where these helpers can write.
+/{,usr/}bin/{xdg-desktop-menu,xdg-icon-resource} rix,
+# The shell utilities copy/remove registration data, construct temporary menu
+# fragments and select the user installation mode. Cache tools may only write
+# already-admitted data. Do not grant system-wide menu or icon writes.
+/{,usr/}bin/{chmod,cp,mktemp,rm,whoami} rix,
+/{,usr/}bin/{gtk-update-icon-cache,update-desktop-database} rix,
+# GIO may resolve inode/directory to Thunar. Keep both package aliases inside
+# this sandbox; never transition to the broader host desktop-launcher domain.
+/{,usr/}bin/{thunar,Thunar} rix,
+# Mullvad Browser's shell launcher keeps these helpers in app-bwrap.
+__INSTALLER_PATH_DIR_USR__/bin/{id,ln} rix,
+# Postman's login-shell probe and CLI/plugin installer inherit this
+# domain after no_new_privs; direct-attachment grants do not apply here.
+__INSTALLER_PATH_DIR_USR__/bin/{dircolors,env,git,run-parts,ssh-agent,starship,zsh} rix,
+/{,usr/}bin/{curl,date,gzip,tar} rix,
+__INSTALLER_PATH_DIR_ETC__/{profile,profile.d/,profile.d/**,zsh/,zsh/**} r,
+__INSTALLER_PATH_DIR_USR_SHARE__/{terminfo,zsh,zsh-autosuggestions,zsh-syntax-highlighting}/{,**} r,
+__INSTALLER_PATH_DIR_USR_SHARE__/doc/fzf/examples/{,**} r,
+# Only the owner's download archive in Postman's synthetic parent is
+# writable. The installed application remains a root-owned read-only bind.
+owner __INSTALLER_PATH_DIR_OPT__/postman/Postman-[0-9]*.tar.gz rw,
+owner @{HOME}/.local/bin/ rw,
+owner @{HOME}/.local/bin/postman rwklmrix,
+__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app mrix,
+# xdg-open uses the native helpers without leaving this NNP child domain.
+__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-session-discover mrix,
+__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-session-dispatch mrix,
+owner @{PROC}/@{pid}/attr/apparmor/current r,
+__INSTALLER_PATH_DIR_PYTHON3_SITE_PACKAGES__/ r,
+__INSTALLER_PATH_DIR_PYTHON3_SITE_PACKAGES__/labwc_managed_app/ r,
+__INSTALLER_PATH_DIR_PYTHON3_SITE_PACKAGES__/labwc_managed_app/{__init__,events,integrity,network_client,project_identity,runtime}.py r,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-session-closing r,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/.obsidian-cli.sock rw,
+# Mullvad Browser creates its same-owner Wayland proxy socket here.
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/wayland-proxy-* rw,
+include if exists <abstractions/user-tmp>
+
+unix,
+# All application buses are pathname-bound, filtered sockets.
+deny unix (connect, send) type=stream peer=(addr="@**"),
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-*-{sandbox,privacy}-??????/{session-bus,system-bus} rw,
+signal (send) peer=unconfined,
+/{lib32,lib64,opt,sbin}/ r,
+__INSTALLER_PATH_DIR_DEV__/ r,
+__INSTALLER_PATH_DIR_DEV__/console rw,
+__INSTALLER_PATH_DIR_DEV__/kfd r,
+__INSTALLER_PATH_DIR_DEV__/dri/ r,
+__INSTALLER_PATH_DIR_DEV__/dri/** r,
+__INSTALLER_PATH_DIR_DEV__/{media,video}[0-9]* rw,
+__INSTALLER_PATH_DIR_DEV__/v4l-subdev[0-9]* rw,
+include if exists <local/desktop-wrappers-nvidia>
+__INSTALLER_PATH_DIR_ETC__/{alternatives,ca-certificates,chromium,chromium.d,fonts,ld.so.conf.d,pki,ssl,xdg}/ r,
+__INSTALLER_PATH_DIR_ETC__/{group,hostname,hosts,ld.so.cache,ld.so.conf,localtime,machine-id,mime.types,nsswitch.conf,passwd,resolv.conf,timezone} r,
+__INSTALLER_PATH_DIR_ETC__/resolv.conf r,
+__INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,
+# The filtered system-bus endpoint requires driver registration.
+# This permits no service call or name ownership in the payload domain.
+dbus (send) bus=system path=/org/freedesktop/DBus
+  interface=org.freedesktop.DBus member=Hello
+  peer=(name=org.freedesktop.DBus),
+dbus (receive) bus=system path=/org/freedesktop/DBus
+  interface=org.freedesktop.DBus member={NameAcquired,NameLost}
+  peer=(name=org.freedesktop.DBus),
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/ r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-tutanota-tmp/{,**} rwkl,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/doc/ r,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/doc/** r,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/pulse/ r,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{bus,wayland-[0-9]*,pipewire-[0-9]*,pulse/native} rw,
+owner @{HOME}/ r,
+owner @{HOME}/.tmp/ rw,
+owner @{HOME}/.tmp/** rwkl,
+owner @{HOME}/.cache/ rw,
+owner @{HOME}/.cache/** rwkl,
+owner @{HOME}/.config/ rw,
+owner @{HOME}/.config/** rwkl,
+owner @{HOME}/.gitconfig r,
+owner @{HOME}/.local/share/ rw,
+owner @{HOME}/.local/share/** rwkl,
+owner @{HOME}/.local/state/ rw,
+owner @{HOME}/.local/state/** rwkl,
+owner @{HOME}/Postman/{,**} rwkl,
+# These application-specific data roots are only mounted by their owning
+# sandbox configuration. Do not grant execution or mapping of data files.
+owner @{HOME}/{Filen,Games}/{,**} rwkl,
+owner @{HOME}/Syncthing/ rw,
+owner @{HOME}/Syncthing/.stignore rwkl,
+owner @{HOME}/Syncthing/keepassxc/ rw,
+owner @{HOME}/Syncthing/keepassxc/** rwkl,
+owner @{HOME}/Syncthing/obsidian-md/ rw,
+owner @{HOME}/Syncthing/obsidian-md/** rwkl,
+owner @{HOME}/Workspace/ r,
+owner @{HOME}/Workspace/** r,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-*-privacy-*/ rw,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-*-privacy-*/** rwkl,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-*-sandbox-*/ rw,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-*-sandbox-*/** rwkl,
+owner __INSTALLER_PATH_DIR_TMP__/labwc-*-privacy-*/ rw,
+owner __INSTALLER_PATH_DIR_TMP__/labwc-*-privacy-*/** rwkl,
+owner __INSTALLER_PATH_DIR_TMP__/labwc-*-sandbox-*/ rw,
+owner __INSTALLER_PATH_DIR_TMP__/labwc-*-sandbox-*/** rwkl,
+__INSTALLER_PATH_DIR_OPT__/{Bitwarden,Filen,Obsidian,ledger-live,postman,sleek,tuta-mail}/ r,
+__INSTALLER_PATH_DIR_OPT__/{Bitwarden,Filen,Obsidian,ledger-live,sleek,tuta-mail}/** mrix,
+__INSTALLER_PATH_DIR_OPT__/postman/app/{,**} mrix,
+__INSTALLER_PATH_DIR_OPT__/microsoft/msedge/** mrix,
+__INSTALLER_PATH_DIR_OPT__/vivaldi/** mrix,
+__INSTALLER_PATH_DIR_USR__/{lib32,lib64,sbin}/ r,
+__INSTALLER_PATH_DIR_USR__/bin/ldd rix,
+__INSTALLER_PATH_DIR_USR__/bin/{bwrap,true} rix,
+# KeepassXC probes the Bubblewrap init process and uses wl-copy for its
+# Wayland clipboard integration. These are fixed, read/execute-only host
+# tools; they do not grant a transition or broader process inspection.
+@{PROC}/[0-9]*/cmdline r,
+__INSTALLER_PATH_DIR_USR__/bin/wl-copy rix,
+__INSTALLER_PATH_DIR_USR__/bin/{pacmd,pactl} rix,
+__INSTALLER_PATH_DIR_USR__/lib/mullvad-browser/** mrix,
+__INSTALLER_PATH_DIR_USR_SHARE__/code/** mrix,
+__INSTALLER_PATH_DIR_USR_SHARE__/glycin-loaders/2+/conf.d/ r,
+__INSTALLER_PATH_DIR_USR_SHARE__/glycin-loaders/2+/conf.d/** r,
+__INSTALLER_PATH_DIR_USR__/bin/{chromium,code,keepassxc,microsoft-edge-stable,mullvad-browser,qbittorrent,retroarch,telegram-desktop,vivaldi-stable} r,
+__INSTALLER_PATH_DIR_USR_LIBEXEC__/glycin-loaders/2+/{glycin-image-rs,glycin-svg} rix,
+__INSTALLER_PATH_DIR_VAR_LIB__/dbus/ r,
+__INSTALLER_PATH_DIR_VAR_LIB__/dbus/machine-id r,
+# Do not turn a non-transition into a null profile: Bubblewrap has already
+# set no_new_privs. Each fixed payload therefore inherits this confined
+# Bubblewrap child domain, while direct launches still use their own
+# top-level attachment.
+__INSTALLER_PATH_DIR_PROC__/self/exe rix,
+owner @{PROC}/[0-9]*/mem r,
+@{PROC}/[0-9]*/statm r,
+__INSTALLER_PATH_DIR_OPT__/Bitwarden/bitwarden rix,
+__INSTALLER_PATH_DIR_OPT__/Filen/Filen rix,
+__INSTALLER_PATH_DIR_OPT__/Obsidian/obsidian rix,
+__INSTALLER_PATH_DIR_OPT__/ledger-live/AppRun rix,
+__INSTALLER_PATH_DIR_OPT__/postman/app/Postman rix,
+__INSTALLER_PATH_DIR_OPT__/sleek/sleek rix,
+__INSTALLER_PATH_DIR_OPT__/tuta-mail/AppRun rix,
+__INSTALLER_PATH_DIR_OPT__/vivaldi/{vivaldi,vivaldi-bin} rix,
+__INSTALLER_PATH_DIR_OPT__/microsoft/msedge/microsoft-edge rix,
+__INSTALLER_PATH_DIR_USR__/bin/{filen,filen-desktop} rix,
+__INSTALLER_PATH_DIR_USR__/bin/obsidian rix,
+__INSTALLER_PATH_DIR_USR__/bin/sleek rix,
+__INSTALLER_PATH_DIR_USR__/bin/spotify rix,
+__INSTALLER_PATH_DIR_USR__/bin/{chromium,code,keepassxc,liferea,microsoft-edge-stable,mpv,mullvad-browser,qbittorrent,retroarch,sdl-freerdp,sdl-freerdp3,telegram-desktop,vivaldi-stable} rix,
+# Debian's Chromium launcher probes mounts and the packaged payload.
+/{,usr/}bin/{findmnt,ls} rix,
+__INSTALLER_PATH_DIR_USR__/lib/chromium/chromium rix,
+__INSTALLER_PATH_DIR_USR__/lib/chromium/chrome_crashpad_handler rix,
+# Edge downloads this component into its own versioned profile directory.
+owner "@{HOME}/.config/microsoft-edge/Domain Actions/[0-9]*/libdomain_actions.so" mr,
+__INSTALLER_PATH_DIR_USR__/lib/mullvad-browser/start-mullvad-browser rix,
+__INSTALLER_PATH_DIR_USR_SHARE__/code/{bin/code,code} rix,
+__INSTALLER_PATH_DIR_USR_SHARE__/spotify/ r,
+__INSTALLER_PATH_DIR_USR_SHARE__/spotify/** mr,
+# Match the direct Spotify CDM rule inside the persistent sandbox.
+owner @{HOME}/.cache/spotify/WidevineCdm/[0-9]*.[0-9]*.[0-9]*.[0-9]*/_platform_specific/linux_x64/libwidevinecdm.so mr,
+__INSTALLER_PATH_DIR_USR_SHARE__/keepassxc/{,**} r,
+# libusb reads link speeds, including the USB root hubs themselves.
+__INSTALLER_PATH_DIR_SYS__/devices/**/usb[0-9]*/{,**/}speed r,
+__INSTALLER_PATH_DIR_USR_SHARE__/spotify/spotify rix,
+# Broker-enrolled Agenda and Calix direct applications retain NNP confinement
+# inside the managed Bubblewrap namespace with their exact asset and bus scope.
+__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/com.github.dahenson.agenda mrix,
+__INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 rix,
+__INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/agenda/{,**} r,
+dbus (bind) bus=session name=com.github.dahenson.agenda,
+dbus (send, receive) bus=session peer=(name=com.github.dahenson.agenda),
+__INSTALLER_PATH_DIR_OPT__/calix/{,release.json} r,
+__INSTALLER_PATH_DIR_OPT__/calix/calix mrix,
+dbus (bind) bus=session name=com.ianswope.Calix,
+dbus (send, receive) bus=session peer=(name=com.ianswope.Calix),
+dbus (send, receive) bus=session interface=org.freedesktop.Secret.*,
+
+# Chromium probes accelerometers opportunistically. Managed sandboxes do
+# not receive sensor data; keep this privacy boundary explicit instead of
+# allowing all of /sys to silence audit records.
+deny @{sys}/devices/**/iio:device[0-9]*/in_accel_{offset,sampling_frequency,scale,x_raw,y_raw,z_raw} r,

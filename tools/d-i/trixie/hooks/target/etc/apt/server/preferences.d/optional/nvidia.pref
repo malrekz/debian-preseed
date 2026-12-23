@@ -1,0 +1,42 @@
+# Exact NVIDIA 620.70.10 Wayland package policy from the signed Debian 13
+# NVIDIA CUDA repository. Every selected vendor package is concrete and
+# version-pinned. No driver meta package can satisfy the DKMS recommendation.
+Package: firmware-nvidia-gsp:any nvidia-kernel-open-dkms:any nvidia-kernel-support:any nvidia-modprobe:any nvidia-smi:any nvidia-egl-icd:any libegl-nvidia0:any libgles-nvidia1:any libgles-nvidia2:any libnvidia-allocator1:any libnvidia-cfg1:any libnvidia-eglcore:any libnvidia-glvkspirv:any libnvidia-gpucomp:any libnvidia-ml1:any libcuda1:any libnvidia-ptxjitcompiler1:any libnvidia-pkcs11-openssl3:any libnvcuvid1:any
+Pin: version 620.70.10-1
+Pin-Priority: 1001
+
+# Wayland EGL bridges are versioned independently from the driver branch.
+Package: libnvidia-egl-wayland21:any
+Pin: version 1.0.2-1
+Pin-Priority: 1001
+
+Package: libnvidia-egl-gbm1:any
+Pin: version 1.1.4-2
+Pin-Priority: 1001
+
+# The VA-API bridge is Debian-owned and exact-pinned to the selected suite.
+Package: nvidia-vaapi-driver:any
+Pin: version 0.0.13-1
+Pin-Priority: 990
+
+# Hard dependencies of the selected open DKMS package stay on Debian Trixie.
+Package: dkms:any g++:any
+Pin: release o=Debian,n=trixie
+Pin-Priority: 990
+
+# Reject the X.Org, GLX, Vulkan, CUDA-optional, and daemon branches. This
+# also blocks the alternatives offered through Recommends by open DKMS.
+Package: nvidia-driver:any nvidia-driver-cuda:any nvidia-driver-libs:any nvidia-driver-bin:any xserver-xorg-video-nvidia:any nvidia-vulkan-icd:any nvidia-vulkan-common:any nvidia-opencl-icd:any nvidia-opencl-common:any nvidia-libopencl1:any nvidia-persistenced:any nvidia-powerd:any libglx-nvidia0:any libnvidia-glcore:any nvidia-xconfig:any nvidia-settings:any
+Pin: version *
+Pin-Priority: -1
+
+# Fail closed on every unlisted NVIDIA or firmware branch. The exact package
+# stanzas above are the only eligible NVIDIA repository records.
+Package: nvidia*:any libnvidia*:any libcuda*:any libcudadebugger*:any libegl-nvidia*:any libgles-nvidia*:any libglx-nvidia*:any libnvcuvid*:any libnvoptix*:any firmware-nvidia*:any xserver-xorg-video-nvidia:any glx-alternative-nvidia:any
+Pin: version *
+Pin-Priority: -1
+
+# Keep the disabled Ubuntu-based fallback excluded.
+Package: *
+Pin: origin apt.pop-os.org
+Pin-Priority: -1

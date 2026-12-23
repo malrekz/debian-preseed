@@ -1,0 +1,16 @@
+# Timeshift's Trixie libxklavier16 dependency requires x11-xkb-utils.
+# Keep Xwayland and the full X.Org server/login stack excluded on servers.
+
+Package: dbus-x11 x11-xserver-utils xauth xinit xterm xwayland xserver-common xserver-xorg* xorg xvfb xnest xserver-xephyr
+Pin: version *
+Pin-Priority: -1
+
+# Allow the Vulkan loader and development headers for libgtk-4-dev.
+# Retain the unrelated Vulkan ICD, tool, validation and wrapper exclusions.
+Package: mesa-vulkan-drivers vulkan-tools vulkan-validationlayers vulkan-validationlayers-dev vulkan-utility-libraries-dev
+Pin: version *
+Pin-Priority: -1
+
+Package: nvidia-vulkan-icd nvidia-primus-vk-common nvidia-primus-vk-wrapper primus-vk libprimus-vk1
+Pin: version *
+Pin-Priority: -1

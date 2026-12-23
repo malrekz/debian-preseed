@@ -1,0 +1,5 @@
+#!/bin/sh
+# Retained source-member interface for older installer inventories.
+# Fresh installations no longer stage or run the final target validation sweep.
+# Stage exit statuses and the finish/reboot lifecycle own completion records.
+exit 0

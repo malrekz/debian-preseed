@@ -1,0 +1,299 @@
+#!/usr/bin/python3
+"""Compile a root-owned private web application registry for Caddy.
+
+Run only as the dedicated caddy service account. No Podman API access, host
+discovery, arbitrary upstream URLs, wildcard certificates or external ACME.
+The manifest is data, never Caddyfile source supplied by an application.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import ssl
+import stat
+import subprocess
+import sys
+import tempfile
+
+CONFIG = Path("__INSTALLER_PATH_DIR_ETC__/home-arpa-proxy/routes.json")
+RUNTIME = Path("__INSTALLER_PATH_DIR_RUN__/caddy-home-arpa")
+STATE = Path("__INSTALLER_PATH_DIR_VAR_LIB__/caddy-home-arpa")
+CADDY = "__INSTALLER_PATH_DIR_USR_BIN__/caddy"
+CA_ROOT = STATE / "pki/authorities/local/root.crt"
+CA_KEY = STATE / "pki/authorities/local/root.key"
+CA_PIN = CONFIG.parent / "ca.crt"
+LISTENER = "127.0.0.2"
+ADMIN = "unix/" + str(RUNTIME / "admin.sock")
+MAX_BYTES = 16384
+MAX_ROUTES = 64
+NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.home\.arpa")
+REQUIRED = {"search.home.arpa", "podman.home.arpa"}
+BACKEND_MIN, BACKEND_MAX = 18000, 18999
+
+
+def unique_object(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("Duplicate route registry key")
+        result[key] = value
+    return result
+
+
+def decode(raw):
+    if not raw or len(raw) > MAX_BYTES:
+        raise ValueError("Route registry is empty or oversized")
+    value = json.loads(raw, object_pairs_hook=unique_object)
+    if (not isinstance(value, dict) or set(value) != {"version", "routes"}
+            or type(value["version"]) is not int or value["version"] != 1):
+        raise ValueError("Unsupported route registry schema")
+    routes = value["routes"]
+    if (not isinstance(routes, dict) or not REQUIRED <= set(routes)
+            or not 1 <= len(routes) <= MAX_ROUTES):
+        raise ValueError("Missing reserved names or too many routes")
+    used = set()
+    for name, port in routes.items():
+        if NAME.fullmatch(name) is None:
+            raise ValueError("Use exact single-label lowercase home.arpa names")
+        if port is None:
+            continue
+        if name == "podman.home.arpa":
+            if port != "managed-ui":
+                raise ValueError("Podman management requires the dedicated authenticated Unix-socket backend")
+            continue
+        if name == "search.home.arpa" and isinstance(port, str) and re.fullmatch(r"searxng-tls:[a-f0-9]{64}", port):
+            port = 8888
+        if type(port) is not int or not (BACKEND_MIN <= port <= BACKEND_MAX
+                or (name == "search.home.arpa" and port == 8888)):
+            raise ValueError("Backend must use a reserved loopback port")
+        if port in used:
+            raise ValueError("Duplicate backend port")
+        used.add(port)
+    return routes
+
+
+def render(raw):
+    routes = decode(raw)
+    # This common subset works with Caddy 2.6.2 and newer: no newer streaming
+    # options until the installed Caddy version has been validated.
+    lines = [
+        "{",
+        f"    admin {ADMIN}",
+        "    persist_config off",
+        "    auto_https disable_redirects",
+        "    skip_install_trust",
+        f"    storage file_system {STATE}",
+        "    servers {",
+        "        protocols h1 h2",
+        "        strict_sni_host on",
+        "        max_header_size 32KB",
+        "        timeouts {",
+        "            read_header 10s",
+        "            idle 2m",
+        "        }",
+        "    }",
+        "    log {",
+        "        level WARN",
+        "    }",
+        "}",
+    ]
+    for name, port in sorted(routes.items()):
+        lines.extend([
+            "",
+            f"https://{name} {{",
+            f"    bind {LISTENER}",
+            "    tls internal",
+            "    header {",
+            "        -Server",
+            "        X-Content-Type-Options nosniff",
+            "        Referrer-Policy no-referrer",
+            '        Strict-Transport-Security "max-age=86400"',
+            "    }",
+        ])
+        if port is None or (name == "search.home.arpa" and type(port) is int):
+            lines.append('    respond "Application not configured" 503')
+        elif name == "podman.home.arpa":
+            lines.extend([
+                "    reverse_proxy unix/__INSTALLER_PATH_DIR_RUN__/podman-home-arpa/ui.sock {",
+                "        header_up Host podman.home.arpa",
+                "        header_up -Forwarded",
+                "        header_up -X-Real-IP",
+                "        header_up -X-Forwarded-User",
+                "        header_up -X-Forwarded-Client-Cert",
+                "        header_up -Proxy-Authorization",
+                "        transport http {",
+                "            dial_timeout 3s",
+                "            response_header_timeout 45s",
+                "        }",
+                "    }",
+            ])
+        else:
+            # Browser-origin checks complement, not replace, backend
+            # authentication, CSRF protection and WebSocket origin checks.
+            # Do not set wildcard CORS or unconditional Connection/Upgrade.
+            # Search is always verified TLS. A legacy integer route is disabled
+            # above rather than silently downgraded to cleartext.
+            search_tls = name == "search.home.arpa"
+            upstream = "https://127.0.0.1:8888" if search_tls else f"127.0.0.1:{port}"
+            trust = ([f"                tls_trusted_ca_certs {CONFIG.parent / ('search-ca-' + port.split(':', 1)[1] + '.crt')}",
+                      "                tls_server_name searxng",
+                      "                tls_timeout 5s"] if search_tls else [])
+            lines.extend([
+                "    @foreign_origin {",
+                "        header Origin *",
+                f"        not header Origin https://{name}",
+                "    }",
+                "    route {",
+                "        respond @foreign_origin 403",
+                f"        reverse_proxy {upstream} {{",
+                *(['            header_up Host search.home.arpa'] if search_tls else []),
+                "            header_up -Forwarded",
+                "            header_up -X-Real-IP",
+                "            header_up -X-Forwarded-Port",
+                "            header_up -X-Forwarded-User",
+                "            header_up -X-Forwarded-Client-Cert",
+                "            header_up -Proxy-Authorization",
+                "            transport http {",
+                "                dial_timeout 3s",
+                *trust,
+                "                response_header_timeout 45s",
+                "            }",
+                "        }",
+                "    }",
+            ])
+        lines.append("}")
+    return ("\n".join(lines) + "\n").encode("ascii")
+
+
+def root_manifest():
+    parent = CONFIG.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
+        raise ValueError("Unsafe route registry directory")
+    fd = os.open(CONFIG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                or info.st_nlink != 1 or info.st_mode & 0o022):
+            raise ValueError("Unsafe route registry file")
+        return stream.read(MAX_BYTES + 1)
+
+
+def bounded_file(path, uid, limit=65536):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid
+                or info.st_nlink != 1 or info.st_mode & 0o022):
+            raise ValueError("Unsafe local CA state")
+        raw = stream.read(limit + 1)
+    if not raw or len(raw) > limit:
+        raise ValueError("Invalid local CA file size")
+    return raw
+
+
+def verify_search_ca(raw):
+    route = decode(raw)["search.home.arpa"]
+    if not isinstance(route, str):
+        return
+    pin = route.split(":", 1)[1]
+    pem = bounded_file(CONFIG.parent / ("search-ca-" + pin + ".crt"), 0, 16384)
+    if not re.fullmatch(rb"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?", pem):
+        raise ValueError("Expected one public SearXNG CA certificate")
+    der = ssl.PEM_cert_to_DER_cert(pem.decode("ascii"))
+    if not hmac.compare_digest(hashlib.sha256(der).hexdigest(), pin):
+        raise ValueError("SearXNG CA fingerprint mismatch")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_verify_locations(cadata=pem.decode("ascii"))
+    if ctx.cert_store_stats()["x509_ca"] != 1 or ctx.cert_store_stats()["x509"] != 1:
+        raise ValueError("Expected one trusted SearXNG CA")
+
+
+def verify_ca_pin():
+    # A previously enrolled CA is never silently replaced after loss of
+    # state, migration or a failed key rotation. No per-request file reads.
+    try:
+        pinned = bounded_file(CA_PIN, 0)
+    except FileNotFoundError:
+        return
+    actual = bounded_file(CA_ROOT, os.getuid())
+    # Check only the key's existence/metadata, never read it into Python.
+    key = CA_KEY.lstat()
+    if (not stat.S_ISREG(key.st_mode) or key.st_uid != os.getuid()
+            or key.st_nlink != 1 or key.st_mode & 0o077 or not key.st_size):
+        raise ValueError("Enrolled CA private key is absent or unsafe")
+    if ssl.PEM_cert_to_DER_cert(pinned.decode("ascii")) != ssl.PEM_cert_to_DER_cert(actual.decode("ascii")):
+        raise ValueError("Enrolled CA identity changed; explicit recovery required")
+
+
+def service_directory(path):
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError("Unsafe Caddy service directory")
+
+
+def run_caddy(*args):
+    env = {"PATH": "__INSTALLER_PATH_DIR_USR_BIN__:/bin", "LC_ALL": "C.UTF-8",
+           "HOME": str(STATE), "XDG_DATA_HOME": str(STATE), "XDG_CONFIG_HOME": str(STATE)}
+    subprocess.run([CADDY, *args], env=env, stdin=subprocess.DEVNULL,
+                   check=True, timeout=30)
+
+
+def apply(reload=False):
+    if os.getuid() == 0 or os.getuid() != pwd.getpwnam("caddy").pw_uid:
+        raise ValueError("Use only the dedicated non-root Caddy service account")
+    service_directory(RUNTIME)
+    service_directory(STATE)
+    fd = os.open(RUNTIME / "apply.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        active = RUNTIME / "Caddyfile"
+        verify_ca_pin()
+        manifest = root_manifest()
+        verify_search_ca(manifest)
+        content = render(manifest)
+        # Never skip a reload based on the saved file: a timed-out earlier
+        # admin request may have changed the live configuration without saving it.
+        # Create a private candidate on the same filesystem. The running
+        # configuration is changed only after validation; on failed reload
+        # the previous file and Caddy's previous active config remain.
+        tmp_fd, name = tempfile.mkstemp(prefix=".candidate-", dir=RUNTIME)
+        candidate = Path(name)
+        try:
+            with os.fdopen(tmp_fd, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            run_caddy("validate", "--config", str(candidate), "--adapter", "caddyfile")
+            verify_ca_pin()
+            verify_search_ca(manifest)
+            if reload:
+                run_caddy("reload", "--address", ADMIN, "--config", str(candidate), "--adapter", "caddyfile")
+            os.replace(candidate, active)
+        finally:
+            candidate.unlink(missing_ok=True)
+    finally:
+        os.close(fd)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("prepare", "reload"))
+    args = parser.parse_args()
+    apply(reload=args.action == "reload")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        # Never echo the route manifest, untrusted backend data or credentials.
+        print("Private HTTPS configuration rejected: " + type(exc).__name__, file=sys.stderr)
+        raise SystemExit(1)

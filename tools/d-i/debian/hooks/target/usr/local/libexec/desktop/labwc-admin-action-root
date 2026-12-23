@@ -1,0 +1,96 @@
+#!/bin/sh
+set -eu
+
+PATH=__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin
+LC_ALL=C.UTF-8
+export PATH LC_ALL
+umask 077
+
+fatal() {
+  printf 'fatal: %s\n' "$*" >&2
+  exit 1
+}
+
+[ "$(__INSTALLER_PATH_DIR_USR__/bin/id -u)" -eq 0 ] ||
+  fatal "privileged power helper must run as root"
+case "${PKEXEC_UID:-}" in
+  ''|0|0*|*[!0-9]*)
+    fatal "privileged power helper must be invoked by a non-root user through pkexec"
+    ;;
+esac
+invoker_passwd=$(__INSTALLER_PATH_DIR_USR__/bin/getent passwd "$PKEXEC_UID" 2>__INSTALLER_PATH_DIR_DEV__/null) ||
+  fatal "pkexec invoking account does not exist: $PKEXEC_UID"
+invoker_name=${invoker_passwd%%:*}
+invoker_passwd_tail=${invoker_passwd#*:}
+invoker_passwd_tail=${invoker_passwd_tail#*:}
+invoker_record_uid=${invoker_passwd_tail%%:*}
+case "$invoker_name" in
+  ''|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]*)
+    fatal "pkexec invoking account name is unsafe: ${invoker_name:-unset}"
+    ;;
+esac
+[ "${#invoker_name}" -le 64 ] ||
+  fatal "pkexec invoking account name exceeds the managed identifier limit"
+[ "$invoker_record_uid" = "$PKEXEC_UID" ] ||
+  fatal "pkexec invoking account identity does not match PKEXEC_UID"
+
+# The SCX daemon's policy classifies transient user services as inactive.
+# Only this authenticated helper may issue the fixed scheduler mutation.
+scx_bus() {
+  __INSTALLER_PATH_DIR_USR__/bin/busctl --system --timeout=10s --no-pager \
+    --allow-interactive-authorization=no "$@"
+}
+
+scx_select() {
+  unset DBUS_SYSTEM_BUS_ADDRESS
+  scx_lock=__INSTALLER_PATH_DIR_RUN__/labwc-scx-transition.lock
+  if [ -e "$scx_lock" ] || [ -L "$scx_lock" ]; then
+    [ -f "$scx_lock" ] && [ ! -L "$scx_lock" ] || fatal "unsafe SCX transition lock"
+  fi
+  exec 9>>"$scx_lock"
+  __INSTALLER_PATH_DIR_USR__/bin/flock -n 9 || fatal "another SCX transition is in progress"
+  desired="scx_${1#scheduler-}"
+  current=$(scx_bus get-property org.scx.Loader /org/scx/Loader org.scx.Loader CurrentScheduler) ||
+    fatal "cannot read current SCX scheduler"
+  case "$current" in
+    "s \"$desired\"") exit 3 ;;
+    's "unknown"') method=StartScheduler ;;
+    's "scx_'*'"') method=SwitchScheduler ;;
+    *) fatal "SCX loader returned unexpected scheduler state" ;;
+  esac
+  # Do not retry a mutation after failure: the daemon may have completed it.
+  scx_bus call org.scx.Loader /org/scx/Loader org.scx.Loader "$method" su "$desired" 0 ||
+    fatal "SCX scheduler request failed; inspect current state"
+  observed=$(scx_bus get-property org.scx.Loader /org/scx/Loader org.scx.Loader CurrentScheduler) ||
+    fatal "cannot verify SCX scheduler after request"
+  [ "$observed" = "s \"$desired\"" ] || fatal "SCX scheduler transition could not be verified"
+  exit 0
+}
+
+action=${1:-}
+[ "$#" -eq 1 ] && [ -n "$action" ] ||
+  fatal "usage: labwc-admin-action-root <suspend|reboot|poweroff|logout|scheduler-NAME>"
+case "$action" in
+  scheduler-beerland|scheduler-bpfland|scheduler-cake|scheduler-cosmos|scheduler-eevdf|\
+  scheduler-flash|scheduler-flow|scheduler-forge|scheduler-lavd|scheduler-mlfq|\
+  scheduler-pandemonium|scheduler-p2dq|scheduler-tickless|scheduler-rustland|scheduler-rusty) scx_select "$action" ;;
+  suspend|reboot|poweroff|logout|greeter-poweroff|greeter-reboot) ;;
+  *) fatal "unsupported privileged power action: ${action}" ;;
+esac
+
+[ -x __INSTALLER_PATH_DIR_USR__/bin/systemctl ] ||
+  fatal "required executable is not available: __INSTALLER_PATH_DIR_USR__/bin/systemctl"
+
+# Queue the authenticated action in a system-manager cgroup before returning
+# to the initiating Waybar service. The worker, rather than this pkexec
+# descendant, owns session teardown and therefore survives stopping the
+# requester's managed user target.
+worker_unit="labwc-admin-action@${PKEXEC_UID}-${action}.service"
+# Type=notify acknowledges the authorized worker. Poweroff/reboot cleanup is
+# best effort; logout/suspend retain their package and session checks.
+# The greeter has no desktop notification helper: keep its fixed frontend
+# attached to the unit result so failed/cancelled starts can restore its UI.
+case "$action" in
+  greeter-*) exec __INSTALLER_PATH_DIR_USR__/bin/systemctl --wait start "$worker_unit" ;;
+esac
+exec __INSTALLER_PATH_DIR_USR__/bin/systemctl start "$worker_unit"

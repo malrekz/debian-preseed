@@ -1,0 +1,198 @@
+# nftables YAML policy bundle
+
+This version removes service-level `ipv4_groups`, `ipv6_groups`, and `interface_groups` from the YAML files.
+
+Service overlays now use explicit, deterministic fields:
+
+```yaml
+allow:
+  ipv4:
+    - 203.0.113.10/32
+  ipv6: []
+  interfaces:
+    - eth0
+    - wg0
+```
+
+Outbound rules use the same idea:
+
+```yaml
+allow_to:
+  ipv4:
+    - 0.0.0.0/0
+  ipv6:
+    - ::/0
+  interfaces:
+    - eth0
+```
+
+The generator is still backward-compatible with the old group keys, but this bundle does not use them.
+
+## Generate profile only
+
+```bash
+__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__/nft-policy-generate \
+  --profile __INSTALLER_PATH_DIR_ETC__/nftables/profiles/baseline.yml \
+  --write \
+  --check
+```
+
+## Generate profile plus service overlays
+
+```bash
+__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__/nft-policy-generate \
+  --profile __INSTALLER_PATH_DIR_ETC__/nftables/profiles/desktop.yml \
+  --overlay __INSTALLER_PATH_DIR_ETC__/nftables/services/ssh-client.yml \
+  --overlay __INSTALLER_PATH_DIR_ETC__/nftables/services/kdeconnect.yml \
+  --overlay __INSTALLER_PATH_DIR_ETC__/nftables/services/syncthing.yml \
+  --write \
+  --check
+```
+
+## Installer Boot Policy
+
+The selected family, frozen package plan and feature switches control staging.
+Concrete host profiles need no `NFT_PROFILE` or `NFT_SERVICES` assignments.
+Shared defaults select automatic policy and no manually selected overlays:
+
+- `NFT_PROFILE=none` skips nftables profile, service overlay, and unit staging.
+- `NFT_PROFILE=default` selects `profiles/desktop.yml` for desktop policy.
+  The standalone server path owns `managed_server`; the shared generator's
+  `server` selector maps to its existing `profiles/baseline.yml` source.
+- `NFT_PROFILE=baseline|desktop|server` remains an explicit site-policy override.
+- `NFT_SERVICES=none` adds no manual overlays. Automatic feature rules still apply.
+- `NFT_SERVICES=ssh-server,syncthing` applies those service overlays, but only when `NFT_PROFILE` is not `none`.
+- qBittorrent peer ingress belongs exclusively to `app-veth`. Software selection
+  does not add a host INPUT service. The supported `qbittorrent` overlay name
+  contains `services: {}`, so explicitly selecting it also opens no host ports.
+  `LABWC_QBITTORRENT_PORT="Ethernet,Wi-Fi"` selects one TCP/UDP peer port for
+  each uplink; a legacy scalar (default `50309`) uses the same port for both.
+  Match router TCP and UDP forwards to each interface's assigned port and host
+  address. With the veth DOWN, the broker atomically replaces the active peer
+  ingress entries and DNAT/SNAT maps. It then clears the guest's stale conntrack
+  entries before enabling the link. An offline route or closed lease removes
+  its peer ingress entries. A changed port asks qBittorrent to save and exit,
+  then restarts it with the new listener; the WebUI remains disabled.
+- Enabling the SSH server automatically adds its configured port and ACL.
+- `NFS_SERVER_ENABLE` and `NFS_CLIENT_ENABLE` independently select the matching
+  NFS rules, including the configured port, peers and uplink interfaces.
+- DNS, DHCP, NTP, SSH-client and SMTP-client egress are automatic. Desktop
+  HTTP sharing, mDNS and SSDP/wsdd discovery are automatic on desktop LAN
+  interfaces. The frozen package plan adds CUPS, KDE Connect, Samba, Syncthing
+  and Tailscale overlays when selected.
+  The wsdd overlay covers UDP 3702 discovery and TCP 5357 metadata; discovery
+  ingress matches the unicast LAN sender, while outbound queries use multicast.
+- The selected virtualization tools add only the managed Incus bridge policy.
+  Rootless Podman and app-veth keep their separate existing network owners.
+- `NFTABLES_LOG_LEVEL=none|error|warning|info|debug` controls only
+  generator diagnostic output. It must not change generated nftables policy.
+  Packet logging is controlled only by explicit profile or service overlay
+  `logging.*.enabled` fields. The desktop profile keeps bounded final
+  input/forward drop logging and bounded accepted-output auditing enabled even
+  when generator diagnostics are set to `none`.
+
+During d-i late command, the installer writes the generated nftables files but
+does not run `nft -c`. The `nft` checker opens nf_tables netlink sockets even
+for syntax checks, and some installer/chroot contexts do not expose that kernel
+protocol. The staged `nftables.service` override performs `nft -c -f
+__INSTALLER_PATH_DIR_ETC__/nftables.conf` on first boot before loading the ruleset.
+
+Stopping `nftables.service` removes the installer-owned `inet labwc_filter`
+and `ip labwc_nat` tables. CrowdSec and other independent tables remain under
+their own services. While nftables is active, Computer Management → Protection
+& Firewall → Allow Incoming Port from LAN opens a chosen TCP port for a local
+web server; the server must listen on the host's LAN address.
+
+Profiles are full base policies only. They generate default-deny inbound and
+forwarding rules, state handling, loopback, DHCP client exceptions, separated
+martian/bogon source drops, ICMP/ICMPv6 handling, optional bounded packet
+logging controlled by profile or overlay `logging` fields, optional egress
+audit or strict egress modes, and local extension chains. Profiles do not enable
+or declare service exposure. Service exposure comes from the automatic feature/package selection described
+above or explicit site `NFT_SERVICES` entries matching `services/*.yml`. Service
+overlays are standalone and are not pinned to a specific profile.
+
+The desktop egress audit rule is placed after the local output hook and before
+application-specific outbound accept rules. It therefore records bounded
+`nftables accept output` events for new application flows without changing the
+accept verdict or allowing established traffic to flood the managed log.
+
+Output policy modes are generator-validated:
+
+- `allow_all` keeps output policy `accept`.
+- `audit` and `allow_all_with_audit` keep output policy `accept` and add bounded
+  unmatched-output audit logging.
+- `enforce`, `strict`, and `deny_by_default` switch output policy to `drop` and
+  require explicit egress rules or builtin DNS/NTP/HTTP(S) allowances.
+- The strict `services/egress.yml` overlay also enables bounded output-drop
+  logging when it changes a profile from audit mode to enforced egress. It
+  permits UDP 443 (QUIC) and UDP 3478 (STUN/TURN), as well as TCP 80/443
+  and DNS. Additional media ports can be declared in the typed overlay.
+- The earlier app-veth hook independently enforces per-lease TCP/UDP
+  permissions from `labwc/managed-network/firewall.lua`. Ordinary Chromium-family
+  browsers support outbound UDP; restrict destination ports there without
+  opening host listeners, peer ingress, external DNS or lateral traffic.
+
+Container overlays do not open forwarding by default. Docker/Podman forwarding
+requires both a selected container overlay with `allow_container_outbound: true`
+and a profile/overlay that enables `forwarding.enabled` or
+`forwarding.router_mode`. Outbound internet access from bridged container
+subnets also needs `nat.enabled: true` with masquerade enabled, otherwise the
+generator leaves a diagnostic comment instead of a live masquerade rule.
+
+The installer stages the full YAML catalog under `__INSTALLER_PATH_DIR_ETC__/nftables/profiles/` and
+`__INSTALLER_PATH_DIR_ETC__/nftables/services/`. `NFT_SERVICES` only controls which overlays are
+applied during installation. After first boot, run `__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__/nft-policy-generate`
+with any staged profile plus any staged service overlay to regenerate
+`__INSTALLER_PATH_DIR_ETC__/nftables.conf` and `__INSTALLER_PATH_DIR_ETC__/nftables.d/*.nft`.
+
+## Generated files
+
+The profile controls these outputs. `__INSTALLER_PATH_DIR_ETC__/nftables.conf` includes these exact
+fragments in order rather than a wildcard, so stale or host-local `.nft` files
+cannot be pulled into the active ruleset accidentally:
+
+```text
+__INSTALLER_PATH_DIR_ETC__/nftables.conf
+__INSTALLER_PATH_DIR_ETC__/nftables.d/00-defines.nft
+__INSTALLER_PATH_DIR_ETC__/nftables.d/10-base.nft
+__INSTALLER_PATH_DIR_ETC__/nftables.d/20-filter.nft
+__INSTALLER_PATH_DIR_ETC__/nftables.d/30-nat.nft
+__INSTALLER_PATH_DIR_ETC__/nftables.d/90-local.nft
+__INSTALLER_PATH_DIR_ETC__/nftables.d/95-firewall-security.nft
+```
+
+`90-local.nft` is generated and includes the persistent
+`95-firewall-security.nft` fragment managed by Computer Management. Its
+validated rule state is stored in `__INSTALLER_PATH_DIR_ETC__/nftables/firewall-security.rules`;
+neither file is an unrestricted hand-written override.
+
+## Important edits before production
+
+Replace documentation/example values such as:
+
+```yaml
+203.0.113.10/32
+2001:db8::/32
+```
+
+with real host, LAN, VPN, or monitoring CIDRs.
+
+Also verify interface names. Defaults include common names such as:
+
+```yaml
+eth0
+en*
+wlan0
+wl*
+wg0
+lo
+docker0
+podman0
+```
+
+If your Debian host uses names like `enp1s0`, `eno1`, or `wlp2s0`, edit the YAML before applying.
+Static network installs also include the managed names `__INSTALLER_MANAGED_NETWORK_ETHERNET_IFACE__` and `__INSTALLER_MANAGED_NETWORK_WIFI_IFACE__`
+because `__INSTALLER_PATH_DIR_SYSTEMD_ETC__/network/10-ethernet.link` and
+`__INSTALLER_PATH_DIR_SYSTEMD_ETC__/network/11-wifi.link` pin generated ifupdown stanzas to
+MAC-matched installed adapters.

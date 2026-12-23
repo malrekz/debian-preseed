@@ -1,0 +1,18 @@
+## Rendered by the existing target-placeholder publication boundary.
+## Development entrypoints import the generated runtime_contract.nim.
+## These values are not environment or command-line overrides.
+const
+  UsrRoot* = "__INSTALLER_PATH_DIR_USR__"
+  UsrShare* = "__INSTALLER_PATH_DIR_USR_SHARE__"
+  LocalShare* = "__INSTALLER_PATH_DIR_USR_LOCAL_SHARE__"
+  AppearanceData* = "__INSTALLER_PATH_DIR_USR_LOCAL_SHARE_LABWC_APPEARANCE__"
+  LocalBin* = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__"
+  LocalLibexec* = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__"
+  EtcRoot* = "__INSTALLER_PATH_DIR_ETC__"
+  VarLibRoot* = "__INSTALLER_PATH_DIR_VAR_LIB__"
+  GalleryRoot* = "__INSTALLER_PATH_DIR_USR_SHARE_BACKGROUNDS__/desktop"
+
+static:
+  for path in [UsrRoot, UsrShare, LocalShare, AppearanceData, LocalBin,
+               LocalLibexec, EtcRoot, VarLibRoot, GalleryRoot]:
+    doAssert path.len > 1 and path[0] == '/', "render native appearance runtime contract first"

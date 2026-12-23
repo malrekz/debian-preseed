@@ -1,0 +1,11 @@
+{
+  "custom/keyboard": {
+    "exec": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-exec labwc-keyboard-layout status",
+    "return-type": "json",
+    "signal": 7,
+    "tooltip": true,
+    "exec-on-event": false,
+    "on-click-release": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-run -- labwc-keyboard-layout waybar-toggle",
+    "cursor": true
+  }
+}

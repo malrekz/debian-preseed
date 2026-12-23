@@ -72,7 +72,8 @@ $script"
   # In strict mode even child programs (for example Corepack) cannot
   # independently open a network connection. Do not retry without isolation.
   if [ "$mode" = offline ]; then
-    set -- "$DIR_USR_BIN/unshare" --net -- "$DIR_BIN/sh" -eu -c "$body" sh "$@"
+    devops_unshare=$(target_real_unshare_command) || exit $?
+    set -- "$devops_unshare" --net -- "$DIR_BIN/sh" -eu -c "$body" sh "$@"
   else
     set -- "$DIR_BIN/sh" -eu -c "$body" sh "$@"
   fi

@@ -199,7 +199,9 @@ proc qualificationTargetsForPolicy*(catalog:ProxyCatalog; policy:string):seq[Pro
 const localControlledQualificationPort* = 3139
 
 proc hasExplicitQualificationTargets*(catalog:ProxyCatalog; policy=""):bool =
-  qualificationTargetsForPolicy(catalog,policy).len>0
+  ## Any configured global or policy-scoped registry disables automatic local
+  ## controlled fallback so an unlisted policy fails closed in proxyTestTargetsFor.
+  catalog.qualificationTargetsByPolicy.len>0 or catalog.qualificationTargets.len>0
 
 proc localControlledQualificationTargets*(channels:set[ChannelKind]; ipv4,ipv6:bool;
                                           gateway4,gateway6:string;

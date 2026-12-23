@@ -1,0 +1,711 @@
+#!/bin/sh
+# Labwc desktop installer-side detection and policy rendering helpers.
+
+desktop_fatal() {
+  installer_fatal "$@"
+}
+
+desktop_policy_enabled() {
+  case "${LABWC_DESKTOP_ENABLE:-true}" in
+    true|yes|1|on) return 0 ;;
+    false|no|0|off) return 1 ;;
+    *) desktop_fatal "invalid LABWC_DESKTOP_ENABLE: ${LABWC_DESKTOP_ENABLE}" ;;
+  esac
+}
+
+desktop_validate_bool() {
+  var_name=$1
+  var_value=$2
+
+  case "$var_value" in
+    true|false|yes|no|1|0|on|off) ;;
+    *) desktop_fatal "${var_name} must be boolean-like, got: ${var_value:-unset}" ;;
+  esac
+}
+
+desktop_validate_apparmor_state() {
+  var_name=$1
+  var_value=$2
+
+  case "$var_value" in
+    enforce|complain) ;;
+    *) desktop_fatal "${var_name} must be enforce or complain, got: ${var_value:-unset}" ;;
+  esac
+}
+
+desktop_validate_uint_range() {
+  var_name=$1
+  var_value=$2
+  min_value=$3
+  max_value=$4
+
+  case "$var_value" in
+    ''|*[!0-9]*) desktop_fatal "${var_name} must be numeric, got: ${var_value:-unset}" ;;
+  esac
+  [ "$var_value" -ge "$min_value" ] || desktop_fatal "${var_name} must be >= ${min_value}"
+  [ "$var_value" -le "$max_value" ] || desktop_fatal "${var_name} must be <= ${max_value}"
+}
+
+desktop_validate_optional_uint_range() {
+  var_name=$1
+  var_value=$2
+  min_value=$3
+  max_value=$4
+
+  [ -n "$var_value" ] || return 0
+  desktop_validate_uint_range "$var_name" "$var_value" "$min_value" "$max_value"
+}
+
+desktop_validate_percent_string() {
+  var_name=$1
+  var_value=$2
+  min_value=$3
+  max_value=$4
+
+  case "$var_value" in
+    [0-9]*%)
+      numeric_value=${var_value%%%}
+      ;;
+    *)
+      desktop_fatal "${var_name} must be an integer percentage like 80%%, got: ${var_value:-unset}"
+      ;;
+  esac
+  case "$numeric_value" in
+    ''|*[!0-9]*)
+      desktop_fatal "${var_name} must be an integer percentage like 80%%, got: ${var_value:-unset}"
+      ;;
+  esac
+  [ "$numeric_value" -ge "$min_value" ] || desktop_fatal "${var_name} must be >= ${min_value}%"
+  [ "$numeric_value" -le "$max_value" ] || desktop_fatal "${var_name} must be <= ${max_value}%"
+}
+
+desktop_validate_decimal_range() {
+  var_name=$1
+  var_value=$2
+  min_value=$3
+  max_value=$4
+
+  printf '%s\n' "$var_value" | LC_ALL=C grep -Eq '^[0-9]+(\.[0-9]+)?$' || \
+    desktop_fatal "${var_name} must be a decimal value, got: ${var_value:-unset}"
+  awk "BEGIN { exit !($var_value >= $min_value && $var_value <= $max_value) }" || \
+    desktop_fatal "${var_name} must be between ${min_value} and ${max_value}"
+}
+
+desktop_validate_output_mode_policy() {
+  desktop_validate_output_mode_preference \
+    LABWC_OUTPUT_INTERNAL_PREFERRED_WIDTH "${LABWC_OUTPUT_INTERNAL_PREFERRED_WIDTH:-}" \
+    LABWC_OUTPUT_INTERNAL_PREFERRED_HEIGHT "${LABWC_OUTPUT_INTERNAL_PREFERRED_HEIGHT:-}" \
+    LABWC_OUTPUT_INTERNAL_PREFERRED_REFRESH_HZ "${LABWC_OUTPUT_INTERNAL_PREFERRED_REFRESH_HZ:-}"
+  desktop_validate_output_mode_preference \
+    LABWC_OUTPUT_EXTERNAL_PREFERRED_WIDTH "${LABWC_OUTPUT_EXTERNAL_PREFERRED_WIDTH:-}" \
+    LABWC_OUTPUT_EXTERNAL_PREFERRED_HEIGHT "${LABWC_OUTPUT_EXTERNAL_PREFERRED_HEIGHT:-}" \
+    LABWC_OUTPUT_EXTERNAL_PREFERRED_REFRESH_HZ "${LABWC_OUTPUT_EXTERNAL_PREFERRED_REFRESH_HZ:-}"
+}
+
+desktop_validate_output_mode_preference() {
+  output_width_name=$1
+  output_width=$2
+  output_height_name=$3
+  output_height=$4
+  output_refresh_name=$5
+  output_refresh=$6
+
+  case "${output_width}:${output_height}" in
+    :)
+      [ -z "$output_refresh" ] ||
+        desktop_fatal "${output_refresh_name} requires ${output_width_name} and ${output_height_name}"
+      ;;
+    *:)
+      desktop_fatal "${output_height_name} is required when ${output_width_name} is set"
+      ;;
+    :*)
+      desktop_fatal "${output_width_name} is required when ${output_height_name} is set"
+      ;;
+  esac
+}
+
+desktop_validate_absolute_path() {
+  var_name=$1
+  var_value=$2
+
+  case "$var_value" in
+    /*) ;;
+    *) desktop_fatal "${var_name} must be an absolute path" ;;
+  esac
+  case "$var_value" in
+    *..*|*//*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+@%=:,/-]*)
+      desktop_fatal "${var_name} contains unsupported path characters: ${var_value}"
+      ;;
+  esac
+}
+
+desktop_validate_command_string() {
+  var_name=$1
+  var_value=$2
+
+  [ -n "$var_value" ] || desktop_fatal "${var_name} must not be empty"
+  case "$var_value" in
+    *'
+'*)
+      desktop_fatal "${var_name} must be a single-line command"
+      ;;
+  esac
+  case "$var_value" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+@%=:,/\ -]*)
+      desktop_fatal "${var_name} contains unsupported command characters: ${var_value}"
+      ;;
+  esac
+}
+
+# Match labwc-run's installed literal grammar and exact confined routes.
+desktop_validate_launcher_command() {
+  desktop_validate_command_string LABWC_LAUNCHER_COMMAND "$1"
+  [ "${#var_value}" -le 4096 ] || desktop_fatal "LABWC_LAUNCHER_COMMAND exceeds the byte limit"
+  old_ifs=$IFS
+  IFS=' '
+  # The validated alphabet excludes shell glob metacharacters.
+  # shellcheck disable=SC2086
+  set -- $var_value
+  IFS=$old_ifs
+  [ "$#" -ge 1 ] && [ "$#" -le 128 ] || desktop_fatal "LABWC_LAUNCHER_COMMAND has an invalid argument count"
+  case "$1" in
+    labwc-fuzzel|labwc-main-menu|fuzzel|__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-fuzzel|__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-main-menu|__INSTALLER_PATH_DIR_USR__/bin/fuzzel|/bin/fuzzel) ;;
+    *) desktop_fatal "LABWC_LAUNCHER_COMMAND selects an unsupported backend" ;;
+  esac
+}
+
+desktop_resolve_acceleration_availability() {
+  gpu_classes=$(installer_selected_class_for_purpose gpu 2>__INSTALLER_PATH_DIR_DEV__/null || printf '%s' "${INSTALLER_GPU_CLASS:-}")
+  nvidia_class_selected=false
+
+  LABWC_INTEL_ACCELERATION_AVAILABLE=false
+  LABWC_NVIDIA_ACCELERATION_AVAILABLE=false
+
+  for gpu_class in $gpu_classes; do
+    case "$gpu_class" in
+      intel-uhd)
+        LABWC_INTEL_ACCELERATION_AVAILABLE=true
+        ;;
+      amd-radeon|generic|'')
+        ;;
+      *)
+        desktop_fatal "unsupported GPU class while resolving Labwc acceleration: ${gpu_class}"
+        ;;
+    esac
+  done
+
+  if installer_class_selected optional/nvidia ||
+     installer_class_selected optional/nvidia-legacy; then
+    nvidia_class_selected=true
+  fi
+  if [ "$nvidia_class_selected" = true ] && installer_nvidia_selected_gpu_detected; then
+    LABWC_NVIDIA_ACCELERATION_AVAILABLE=true
+  fi
+
+  desktop_validate_bool \
+    LABWC_INTEL_ACCELERATION_AVAILABLE \
+    "$LABWC_INTEL_ACCELERATION_AVAILABLE"
+  desktop_validate_bool \
+    LABWC_NVIDIA_ACCELERATION_AVAILABLE \
+    "$LABWC_NVIDIA_ACCELERATION_AVAILABLE"
+}
+
+desktop_validate_identifier_list() {
+  var_name=$1
+  var_value=$2
+
+  case "$var_value" in
+    *'
+'*)
+      desktop_fatal "${var_name} must be a single-line identifier list"
+      ;;
+  esac
+  case "$var_value" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:@%+=,\ -]*)
+      desktop_fatal "${var_name} contains unsupported identifier characters: ${var_value}"
+      ;;
+  esac
+}
+
+# Connector classification is profile-owned and shared by Waybar and Fuzzel.
+# Validate before splitting, so shell glob expansion can never reinterpret it.
+desktop_validate_internal_output_prefixes() (
+  prefixes=${LABWC_OUTPUT_INTERNAL_PREFIXES:-}
+  case "$prefixes" in
+    ''|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._\ -]*)
+      desktop_fatal "invalid LABWC_OUTPUT_INTERNAL_PREFIXES" ;;
+  esac
+  set -- $prefixes
+  [ "$#" -gt 0 ] || desktop_fatal "LABWC_OUTPUT_INTERNAL_PREFIXES must not be blank"
+  for prefix do
+    case "$prefix" in
+      [!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]*)
+        desktop_fatal "internal output prefix must start with an ASCII letter or digit" ;;
+    esac
+    [ "${#prefix}" -le 32 ] || desktop_fatal "internal output prefix exceeds 32 characters"
+  done
+)
+
+desktop_validate_theme_name() {
+  var_name=$1
+  var_value=$2
+
+  case "$var_value" in
+    ''|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+-]*)
+      desktop_fatal "${var_name} must be a non-empty theme name without spaces"
+      ;;
+  esac
+}
+
+desktop_validate_font_family() {
+  var_name=$1
+  var_value=$2
+
+  case "$var_value" in
+    ''|*'
+'*)
+      desktop_fatal "${var_name} must be a non-empty single-line font family"
+      ;;
+  esac
+  case "$var_value" in
+    ' '*|*' '|*'  '*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+\ -]*)
+      desktop_fatal "${var_name} must be a single-line font family using supported characters"
+      ;;
+  esac
+}
+
+desktop_validate_username() {
+  var_name=$1
+  var_value=$2
+
+  case "$var_value" in
+    ''|root)
+      desktop_fatal "${var_name} must be a non-root desktop username"
+      ;;
+  esac
+  case "$var_value" in
+    *'
+'*)
+      desktop_fatal "${var_name} must be a single-line username"
+      ;;
+  esac
+  case "$var_value" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-]*)
+      desktop_fatal "${var_name} contains unsupported username characters: ${var_value}"
+      ;;
+  esac
+}
+
+desktop_validate_unit_name() {
+  var_name=$1
+  var_value=$2
+
+  [ -n "$var_value" ] || desktop_fatal "${var_name} must not be empty"
+  case "$var_value" in
+    *'
+'*)
+      desktop_fatal "${var_name} must be a single-line unit name"
+      ;;
+  esac
+  case "$var_value" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.@:-]*)
+      desktop_fatal "${var_name} contains unsupported unit name characters: ${var_value}"
+      ;;
+  esac
+  case "$var_value" in
+    *.target) ;;
+    *) desktop_fatal "${var_name} must be a systemd target unit name, got: ${var_value}" ;;
+  esac
+}
+
+desktop_validate_wayland_backend() {
+  var_name=$1
+  var_value=$2
+
+  case "$var_value" in
+    wayland) ;;
+    *)
+      desktop_fatal "${var_name} must stay native Wayland-only, got: ${var_value:-unset}"
+      ;;
+  esac
+}
+
+desktop_validate_mouse_accel_profile() {
+  var_name=$1
+  var_value=$2
+
+  case "$var_value" in
+    flat|adaptive) ;;
+    *) desktop_fatal "${var_name} must be flat or adaptive, got: ${var_value:-unset}" ;;
+  esac
+}
+
+desktop_validate_keyboard_layout_policy() {
+  layouts=${LABWC_KEYBOARD_LAYOUTS:-us se}
+  default_layout=${LABWC_KEYBOARD_DEFAULT_LAYOUT:-us}
+  default_found=false
+
+  desktop_validate_identifier_list LABWC_KEYBOARD_LAYOUTS "$layouts"
+  desktop_validate_identifier_list LABWC_KEYBOARD_DEFAULT_LAYOUT "$default_layout"
+  for layout in $layouts; do
+    case "$layout" in
+      us|se) ;;
+      *) desktop_fatal "LABWC_KEYBOARD_LAYOUTS supports only us and se, got: ${layout}" ;;
+    esac
+    [ "$layout" != "$default_layout" ] || default_found=true
+  done
+  [ "$default_found" = true ] || desktop_fatal "LABWC_KEYBOARD_DEFAULT_LAYOUT must be included in LABWC_KEYBOARD_LAYOUTS"
+}
+
+# Native colour policy has a separate signed-decimal validator: existing scale
+# validators deliberately accept only unsigned input. Never interpolate an
+# unvalidated value into awk source or evaluate profile text as an expression.
+desktop_validate_wlsunset_decimal() {
+  wls_name=$1
+  wls_value=$2
+  wls_min=$3
+  wls_max=$4
+  case "$wls_value" in
+    *[!0-9+.-]*) desktop_fatal "${wls_name} contains invalid decimal characters" ;;
+  esac
+  [ "${#wls_value}" -le 32 ] &&
+    printf '%s\n' "$wls_value" | LC_ALL=C grep -Eq '^[+-]?[0-9]+(\.[0-9]+)?$' ||
+    desktop_fatal "${wls_name} must be a finite signed decimal"
+  LC_ALL=C awk -v value="$wls_value" -v low="$wls_min" -v high="$wls_max" \
+    'BEGIN { exit !(value + 0 >= low + 0 && value + 0 <= high + 0) }' ||
+    desktop_fatal "${wls_name} must be between ${wls_min} and ${wls_max}"
+}
+
+desktop_validate_wlsunset_policy() {
+  case "${WLSUNSET_ENABLED-true}" in
+    true|false) ;;
+    *) desktop_fatal 'WLSUNSET_ENABLED must be true or false' ;;
+  esac
+  desktop_validate_wlsunset_decimal WLSUNSET_LATITUDE "${WLSUNSET_LATITUDE-55.60587}" -90 90
+  desktop_validate_wlsunset_decimal WLSUNSET_LONGITUDE "${WLSUNSET_LONGITUDE-13.00073}" -180 180
+  desktop_validate_wlsunset_decimal WLSUNSET_GAMMA "${WLSUNSET_GAMMA-1.0}" 0.1 10
+  for wls_integer in "${WLSUNSET_TEMPERATURE_DAY-6500}" "${WLSUNSET_TEMPERATURE_NIGHT-4500}" "${WLSUNSET_TRANSITION_SECONDS-1800}"; do
+    [ "${#wls_integer}" -ge 1 ] && [ "${#wls_integer}" -le 5 ] ||
+      desktop_fatal 'wlsunset integer values must contain one to five digits'
+  done
+  desktop_validate_uint_range WLSUNSET_TEMPERATURE_DAY "${WLSUNSET_TEMPERATURE_DAY-6500}" 1000 10000
+  desktop_validate_uint_range WLSUNSET_TEMPERATURE_NIGHT "${WLSUNSET_TEMPERATURE_NIGHT-4500}" 1000 10000
+  [ "${WLSUNSET_TEMPERATURE_DAY-6500}" -gt "${WLSUNSET_TEMPERATURE_NIGHT-4500}" ] ||
+    desktop_fatal 'WLSUNSET_TEMPERATURE_DAY must exceed WLSUNSET_TEMPERATURE_NIGHT'
+  desktop_validate_uint_range WLSUNSET_TRANSITION_SECONDS "${WLSUNSET_TRANSITION_SECONDS-1800}" 1 21600
+  if [ -n "${WLSUNSET_SUNRISE-}${WLSUNSET_SUNSET-}" ]; then
+    wls_rise=${WLSUNSET_SUNRISE-}; wls_set=${WLSUNSET_SUNSET-}
+    [ "${#wls_rise}" -eq 5 ] && [ "${#wls_set}" -eq 5 ] ||
+      desktop_fatal 'manual wlsunset times must contain exactly five characters'
+    printf '%s\n' "${WLSUNSET_SUNRISE-}" | LC_ALL=C grep -Eq '^([01][0-9]|2[0-3]):[0-5][0-9]$' &&
+      printf '%s\n' "${WLSUNSET_SUNSET-}" | LC_ALL=C grep -Eq '^([01][0-9]|2[0-3]):[0-5][0-9]$' ||
+      desktop_fatal 'set both WLSUNSET_SUNRISE and WLSUNSET_SUNSET as HH:MM, or leave both empty'
+    LC_ALL=C awk -v rise="$WLSUNSET_SUNRISE" -v setting="$WLSUNSET_SUNSET" \
+      -v duration="${WLSUNSET_TRANSITION_SECONDS-1800}" '
+      BEGIN {
+        split(rise, r, ":"); split(setting, s, ":")
+        a = r[1] * 3600 + r[2] * 60; b = s[1] * 3600 + s[2] * 60
+        exit !(a - duration >= 0 && a < b && b + duration < 86400)
+      }' || desktop_fatal 'manual wlsunset transitions must be ordered within one local day'
+  fi
+  wls_outputs=${WLSUNSET_OUTPUTS-}
+  case "$wls_outputs" in
+    *[!A-Za-z0-9_.\ -]*) desktop_fatal 'WLSUNSET_OUTPUTS contains invalid characters' ;;
+  esac
+  [ "${#wls_outputs}" -le 1024 ] || desktop_fatal 'WLSUNSET_OUTPUTS is too long'
+  printf '%s\n' "${WLSUNSET_OUTPUTS-}" | LC_ALL=C awk '
+    /[^A-Za-z0-9_. -]/ { exit 1 }
+    NF > 16 { exit 1 }
+    { for (i = 1; i <= NF; i++) {
+        if ($i !~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ || length($i) > 64 || seen[$i]++) exit 1
+      }
+    }' || desktop_fatal 'WLSUNSET_OUTPUTS must contain unique space-separated connector names'
+}
+
+desktop_validate_policy_env() {
+  desktop_resolve_acceleration_availability
+  desktop_validate_bool LABWC_ENABLE_WAYBAR "${LABWC_ENABLE_WAYBAR:-true}"
+  desktop_validate_bool LABWC_WAYBAR_TRAY_ENABLE "${LABWC_WAYBAR_TRAY_ENABLE:-true}"
+  desktop_validate_bool LABWC_ENABLE_MAKO "${LABWC_ENABLE_MAKO:-true}"
+  desktop_validate_bool LABWC_ENABLE_SWAYIDLE "${LABWC_ENABLE_SWAYIDLE:-true}"
+  desktop_validate_bool LABWC_ENABLE_SWAYBG "${LABWC_ENABLE_SWAYBG:-true}"
+  desktop_validate_bool LABWC_ENABLE_POLKIT_AGENT "${LABWC_ENABLE_POLKIT_AGENT:-true}"
+  desktop_validate_bool LABWC_ENABLE_XDG_DESKTOP_PORTAL "${LABWC_ENABLE_XDG_DESKTOP_PORTAL:-true}"
+
+  desktop_validate_uint_range LABWC_GREETER_VT "${LABWC_GREETER_VT:-1}" 1 12
+  desktop_validate_optional_uint_range LABWC_OUTPUT_INTERNAL_PREFERRED_WIDTH "${LABWC_OUTPUT_INTERNAL_PREFERRED_WIDTH:-}" 640 16384
+  desktop_validate_optional_uint_range LABWC_OUTPUT_INTERNAL_PREFERRED_HEIGHT "${LABWC_OUTPUT_INTERNAL_PREFERRED_HEIGHT:-}" 480 8640
+  desktop_validate_optional_uint_range LABWC_OUTPUT_INTERNAL_PREFERRED_REFRESH_HZ "${LABWC_OUTPUT_INTERNAL_PREFERRED_REFRESH_HZ:-}" 24 1000
+  desktop_validate_optional_uint_range LABWC_OUTPUT_EXTERNAL_PREFERRED_WIDTH "${LABWC_OUTPUT_EXTERNAL_PREFERRED_WIDTH:-}" 640 16384
+  desktop_validate_optional_uint_range LABWC_OUTPUT_EXTERNAL_PREFERRED_HEIGHT "${LABWC_OUTPUT_EXTERNAL_PREFERRED_HEIGHT:-}" 480 8640
+  desktop_validate_optional_uint_range LABWC_OUTPUT_EXTERNAL_PREFERRED_REFRESH_HZ "${LABWC_OUTPUT_EXTERNAL_PREFERRED_REFRESH_HZ:-}" 24 1000
+  desktop_validate_output_mode_policy
+  desktop_validate_decimal_range LABWC_OUTPUT_SCALE "${LABWC_OUTPUT_SCALE:-1}" 0.5 3
+  desktop_validate_decimal_range LABWC_OUTPUT_INTERNAL_SCALE "${LABWC_OUTPUT_INTERNAL_SCALE:-1}" 0.5 3
+  desktop_validate_decimal_range LABWC_OUTPUT_EXTERNAL_SCALE "${LABWC_OUTPUT_EXTERNAL_SCALE:-1}" 0.5 3
+  desktop_validate_decimal_range LABWC_GREETER_INTERNAL_SCALE "${LABWC_GREETER_INTERNAL_SCALE:-1}" 0.5 3
+  desktop_validate_decimal_range LABWC_GREETER_EXTERNAL_SCALE "${LABWC_GREETER_EXTERNAL_SCALE:-1}" 0.5 3
+  desktop_validate_uint_range LABWC_OUTPUT_FALLBACK_REFRESH_HZ "${LABWC_OUTPUT_FALLBACK_REFRESH_HZ:-60}" 24 1000
+  desktop_validate_uint_range LABWC_OUTPUT_HOTPLUG_DEBOUNCE_SECONDS "${LABWC_OUTPUT_HOTPLUG_DEBOUNCE_SECONDS:-1}" 0 30
+  desktop_validate_uint_range LABWC_OUTPUT_INTERNAL_REFRESH_DELAY_SECONDS "${LABWC_OUTPUT_INTERNAL_REFRESH_DELAY_SECONDS:-0}" 0 30
+  desktop_validate_uint_range LABWC_KEYBOARD_REPEAT_RATE "${LABWC_KEYBOARD_REPEAT_RATE:-40}" 1 80
+  desktop_validate_uint_range LABWC_KEYBOARD_REPEAT_DELAY "${LABWC_KEYBOARD_REPEAT_DELAY:-250}" 100 1000
+  desktop_validate_uint_range LABWC_IDLE_LOCK_SECONDS "${LABWC_IDLE_LOCK_SECONDS:-1844}" 0 86400
+  desktop_validate_uint_range LABWC_IDLE_DPMS_SECONDS "${LABWC_IDLE_DPMS_SECONDS:-3800}" 0 86400
+  desktop_validate_uint_range LABWC_IDLE_SUSPEND_SECONDS "${LABWC_IDLE_SUSPEND_SECONDS:-0}" 0 86400
+  desktop_validate_uint_range LABWC_FONT_WINDOW_SIZE "${LABWC_FONT_WINDOW_SIZE:-12}" 8 32
+  desktop_validate_uint_range LABWC_FONT_MENU_SIZE "${LABWC_FONT_MENU_SIZE:-13}" 8 32
+  desktop_validate_uint_range LABWC_FONT_OSD_SIZE "${LABWC_FONT_OSD_SIZE:-13}" 8 32
+  desktop_validate_font_family LABWC_TERMINAL_FONT_FAMILY "${LABWC_TERMINAL_FONT_FAMILY}"
+  desktop_validate_uint_range LABWC_TERMINAL_FONT_SIZE "${LABWC_TERMINAL_FONT_SIZE:-12}" 8 32
+  desktop_validate_decimal_range LABWC_MOUSE_POINTER_SPEED "${LABWC_MOUSE_POINTER_SPEED:-0.55}" 0 1
+  desktop_validate_mouse_accel_profile LABWC_MOUSE_ACCEL_PROFILE "${LABWC_MOUSE_ACCEL_PROFILE:-flat}"
+  desktop_waybar_geometry_validate
+  desktop_validate_uint_range LABWC_GTK_FONT_SIZE "${LABWC_GTK_FONT_SIZE:-12}" 8 32
+  desktop_validate_uint_range LABWC_QT_FONT_SIZE "${LABWC_QT_FONT_SIZE:-11}" 8 32
+  desktop_validate_uint_range LABWC_QT_FIXED_FONT_SIZE "${LABWC_QT_FIXED_FONT_SIZE:-12}" 8 32
+  desktop_validate_uint_range LABWC_GREETER_FONT_SIZE "${LABWC_GREETER_FONT_SIZE:-14}" 8 32
+  desktop_validate_uint_range LABWC_GREETER_CLOCK_FONT_SIZE "${LABWC_GREETER_CLOCK_FONT_SIZE:-104}" 24 128
+  desktop_validate_optional_uint_range LABWC_GREETER_PANEL_MARGIN "${LABWC_GREETER_PANEL_MARGIN:-}" 0 256
+  desktop_validate_optional_uint_range LABWC_GREETER_PANEL_MIN_WIDTH "${LABWC_GREETER_PANEL_MIN_WIDTH:-}" 240 2048
+  desktop_validate_optional_uint_range LABWC_GREETER_PANEL_PADDING_Y "${LABWC_GREETER_PANEL_PADDING_Y:-}" 0 256
+  desktop_validate_optional_uint_range LABWC_GREETER_PANEL_PADDING_X "${LABWC_GREETER_PANEL_PADDING_X:-}" 0 256
+  desktop_validate_optional_uint_range LABWC_GREETER_CONTROL_MIN_HEIGHT "${LABWC_GREETER_CONTROL_MIN_HEIGHT:-}" 24 256
+  desktop_validate_optional_uint_range LABWC_GREETER_ENTRY_MIN_WIDTH "${LABWC_GREETER_ENTRY_MIN_WIDTH:-}" 160 2048
+  desktop_validate_optional_uint_range LABWC_GREETER_SHELL_MIN_WIDTH "${LABWC_GREETER_SHELL_MIN_WIDTH:-}" 160 2048
+  desktop_validate_optional_uint_range LABWC_GREETER_BUTTON_MIN_WIDTH "${LABWC_GREETER_BUTTON_MIN_WIDTH:-}" 80 1024
+  desktop_validate_wlsunset_policy
+  desktop_validate_fuzzel_geometry
+  desktop_validate_uint_range LABWC_CRYSTAL_DOCK_MINIMUM_ICON_SIZE "${LABWC_CRYSTAL_DOCK_MINIMUM_ICON_SIZE:-54}" 16 256
+  desktop_validate_uint_range LABWC_CRYSTAL_DOCK_MAXIMUM_ICON_SIZE "${LABWC_CRYSTAL_DOCK_MAXIMUM_ICON_SIZE:-84}" 16 256
+  desktop_validate_uint_range LABWC_CRYSTAL_DOCK_TOOLTIP_FONT_SIZE "${LABWC_CRYSTAL_DOCK_TOOLTIP_FONT_SIZE:-13}" 8 32
+  desktop_validate_uint_range LABWC_CRYSTAL_DOCK_APP_MENU_ICON_SIZE "${LABWC_CRYSTAL_DOCK_APP_MENU_ICON_SIZE:-40}" 8 128
+  desktop_validate_uint_range LABWC_CRYSTAL_DOCK_APP_MENU_FONT_SIZE "${LABWC_CRYSTAL_DOCK_APP_MENU_FONT_SIZE:-15}" 8 32
+  desktop_validate_decimal_range LABWC_CRYSTAL_DOCK_CLOCK_FONT_SCALE_FACTOR "${LABWC_CRYSTAL_DOCK_CLOCK_FONT_SCALE_FACTOR:-1.0}" 0.5 2
+  desktop_validate_uint_range LABWC_GREETER_HOTPLUG_DEBOUNCE_SECONDS "${LABWC_GREETER_HOTPLUG_DEBOUNCE_SECONDS:-0}" 0 10
+  desktop_validate_uint_range LABWC_WORKSPACE_COUNT_INTERNAL "${LABWC_WORKSPACE_COUNT_INTERNAL:?desktop profile requires internal workspace count}" 1 12
+  desktop_validate_uint_range LABWC_WORKSPACE_COUNT_EXTERNAL "${LABWC_WORKSPACE_COUNT_EXTERNAL:?desktop profile requires external workspace count}" 1 12
+  case "${LABWC_WINDOW_SWITCHER_STYLE:-thumbnail}" in
+    thumbnail) ;;
+    *) desktop_fatal "LABWC_WINDOW_SWITCHER_STYLE must be thumbnail (native window previews)" ;;
+  esac
+  case "${LABWC_WINDOW_SWITCHER_ORDER:-focus}" in
+    focus|age) ;;
+    *) desktop_fatal "invalid LABWC_WINDOW_SWITCHER_ORDER" ;;
+  esac
+  case "${LABWC_WINDOW_SWITCHER_PREVIEW:-yes}" in
+    yes|no) ;;
+    *) desktop_fatal "invalid LABWC_WINDOW_SWITCHER_PREVIEW" ;;
+  esac
+  case "${LABWC_WINDOW_SWITCHER_OUTLINES:-yes}" in
+    yes|no) ;;
+    *) desktop_fatal "invalid LABWC_WINDOW_SWITCHER_OUTLINES" ;;
+  esac
+  case "${LABWC_WINDOW_SWITCHER_UNSHADE:-yes}" in
+    yes|no) ;;
+    *) desktop_fatal "invalid LABWC_WINDOW_SWITCHER_UNSHADE" ;;
+  esac
+  case "${LABWC_WINDOW_SWITCHER_OSD_OUTPUT:-focused}" in
+    all|focused|cursor) ;;
+    *) desktop_fatal "invalid LABWC_WINDOW_SWITCHER_OSD_OUTPUT" ;;
+  esac
+  case "${LABWC_WINDOW_SWITCHER_CYCLE_OUTPUT:-all}" in
+    all|focused|cursor) ;;
+    *) desktop_fatal "invalid LABWC_WINDOW_SWITCHER_CYCLE_OUTPUT" ;;
+  esac
+  qbittorrent_peer_port_placeholder_map >__INSTALLER_PATH_DIR_DEV__/null || desktop_fatal "invalid qBittorrent Ethernet/Wi-Fi peer ports"
+  idle_lock_seconds=${LABWC_IDLE_LOCK_SECONDS:-1844}
+  idle_dpms_seconds=${LABWC_IDLE_DPMS_SECONDS:-3800}
+  idle_suspend_seconds=${LABWC_IDLE_SUSPEND_SECONDS:-0}
+  case "${LABWC_ENABLE_SWAYIDLE:-true}" in
+    true|yes|1|on)
+      if [ "$idle_lock_seconds" -gt 0 ] && [ "$idle_dpms_seconds" -gt 0 ]; then
+        [ "$idle_dpms_seconds" -gt "$idle_lock_seconds" ] || \
+          desktop_fatal "LABWC_IDLE_DPMS_SECONDS must be greater than LABWC_IDLE_LOCK_SECONDS so the lock screen appears before the outputs sleep"
+      fi
+      if [ "$idle_suspend_seconds" -gt 0 ]; then
+        [ "$idle_suspend_seconds" -gt "$idle_dpms_seconds" ] &&
+          [ "$idle_suspend_seconds" -gt "$idle_lock_seconds" ] || \
+          desktop_fatal "LABWC_IDLE_SUSPEND_SECONDS must exceed each enabled lock/DPMS timeout"
+      fi
+      ;;
+  esac
+  [ "${LABWC_CRYSTAL_DOCK_MAXIMUM_ICON_SIZE:-84}" -ge "${LABWC_CRYSTAL_DOCK_MINIMUM_ICON_SIZE:-54}" ] || \
+    desktop_fatal "LABWC_CRYSTAL_DOCK_MAXIMUM_ICON_SIZE must be >= LABWC_CRYSTAL_DOCK_MINIMUM_ICON_SIZE"
+  desktop_validate_apparmor_state \
+    DESKTOP_APPARMOR_STATE \
+    "${DESKTOP_APPARMOR_STATE:?DESKTOP_APPARMOR_STATE must be set by the desktop host profile}"
+
+  desktop_validate_unit_name LABWC_DESKTOP_DEFAULT_TARGET "${LABWC_DESKTOP_DEFAULT_TARGET:-graphical.target}"
+  desktop_validate_internal_output_prefixes
+  desktop_validate_identifier_list LABWC_GREETER_USER_CANDIDATES "${LABWC_GREETER_USER_CANDIDATES:-_greetd greeter greetd}"
+  desktop_validate_identifier_list LABWC_WLR_RENDERER "${LABWC_WLR_RENDERER-gles2}"
+  case "${LABWC_COMPOSITOR_GPU:-auto}" in
+    auto|intel) ;;
+    *) desktop_fatal "LABWC_COMPOSITOR_GPU must be auto or intel" ;;
+  esac
+  case "${LABWC_WLR_EGL_NO_MODIFIERS:-0}:${LABWC_WLR_DRM_NO_MODIFIERS:-0}" in
+    0:0|0:1|1:0|1:1) ;;
+    *) desktop_fatal "Labwc modifier policies must be 0 or 1" ;;
+  esac
+  desktop_validate_identifier_list LABWC_GSK_RENDERER "${LABWC_GSK_RENDERER-opengl}"
+  desktop_validate_identifier_list LABWC_GDK_DISABLE "${LABWC_GDK_DISABLE-vulkan}"
+  desktop_validate_identifier_list LABWC_WLR_NO_HARDWARE_CURSORS "${LABWC_WLR_NO_HARDWARE_CURSORS-1}"
+  desktop_validate_identifier_list LABWC_WLR_SCENE_DISABLE_DIRECT_SCANOUT "${LABWC_WLR_SCENE_DISABLE_DIRECT_SCANOUT-1}"
+  case "${LABWC_WLR_DRM_NO_ATOMIC:-0}" in
+    0|1) ;;
+    *) desktop_fatal "LABWC_WLR_DRM_NO_ATOMIC must be 0 or 1" ;;
+  esac
+  desktop_validate_identifier_list LABWC_GREETER_WLR_RENDERER "${LABWC_GREETER_WLR_RENDERER-gles2}"
+  desktop_validate_identifier_list LABWC_GREETER_GSK_RENDERER "${LABWC_GREETER_GSK_RENDERER-opengl}"
+  desktop_validate_identifier_list LABWC_GREETER_GDK_DISABLE "${LABWC_GREETER_GDK_DISABLE-vulkan}"
+  desktop_validate_identifier_list LABWC_GREETER_WLR_NO_HARDWARE_CURSORS "${LABWC_GREETER_WLR_NO_HARDWARE_CURSORS-1}"
+  desktop_validate_absolute_path LABWC_DESKTOP_DEFAULTS_FILE "${LABWC_DESKTOP_DEFAULTS_FILE:-__INSTALLER_PATH_DIR_ETC__/labwc/desktop.conf}"
+  desktop_validate_absolute_path LABWC_DESKTOP_SESSION_COMMAND "${LABWC_DESKTOP_SESSION_COMMAND:-__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-session}"
+  desktop_validate_absolute_path LABWC_WALLPAPER_PATH "${LABWC_WALLPAPER_PATH:-__THEME_TARGET_PATH_LABWC_WALLPAPER_DESKTOP_SWAYBG__}"
+  desktop_validate_absolute_path LABWC_LOCK_BACKGROUND_PATH "${LABWC_LOCK_BACKGROUND_PATH:-__THEME_TARGET_PATH_LABWC_WALLPAPER_LOCKSCREEN_SWAYLOCK__}"
+  desktop_validate_absolute_path LABWC_GREETER_BACKGROUND_PATH "${LABWC_GREETER_BACKGROUND_PATH:-__THEME_TARGET_PATH_LABWC_WALLPAPER_LOGIN_GTKGREET__}"
+  desktop_validate_command_string LABWC_GREETER_COMMAND "${LABWC_GREETER_COMMAND:-__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-greeter-session}"
+  desktop_validate_launcher_command "${LABWC_LAUNCHER_COMMAND:-labwc-fuzzel launcher --show-actions --filter-desktop}"
+  desktop_validate_command_string LABWC_MENU_COMMAND "${LABWC_MENU_COMMAND:-labwc-main-menu}"
+  desktop_validate_command_string LABWC_FILE_MANAGER_COMMAND "${LABWC_FILE_MANAGER_COMMAND:-thunar}"
+  desktop_validate_command_string LABWC_AUDIO_CONTROL_COMMAND "${LABWC_AUDIO_CONTROL_COMMAND:-pavucontrol}"
+  desktop_validate_command_string LABWC_DISPLAY_CONTROL_COMMAND "${LABWC_DISPLAY_CONTROL_COMMAND:-labwc-display-configuration}"
+  desktop_validate_command_string LABWC_CALENDAR_COMMAND "${LABWC_CALENDAR_COMMAND:-labwc-app com.ianswope.Calix.desktop --}"
+  desktop_validate_command_string LABWC_BRIGHTNESS_CONTROL_COMMAND "${LABWC_BRIGHTNESS_CONTROL_COMMAND:-labwc-brightness-control}"
+  desktop_validate_command_string LABWC_CAPTURE_COMMAND "${LABWC_CAPTURE_COMMAND:-labwc-capture}"
+  desktop_validate_command_string LABWC_POWER_SETTINGS_COMMAND "${LABWC_POWER_SETTINGS_COMMAND:-labwc-power-settings}"
+  desktop_validate_theme_name LABWC_DESKTOP_GTK_ICON_THEME "${LABWC_DESKTOP_GTK_ICON_THEME}"
+  desktop_validate_wayland_backend LABWC_GDK_BACKEND "${LABWC_GDK_BACKEND:-wayland}"
+  desktop_validate_wayland_backend LABWC_QT_QPA_PLATFORM "${LABWC_QT_QPA_PLATFORM:-wayland}"
+  desktop_validate_wayland_backend LABWC_SDL_VIDEODRIVER "${LABWC_SDL_VIDEODRIVER:-wayland}"
+  desktop_validate_wayland_backend LABWC_CLUTTER_BACKEND "${LABWC_CLUTTER_BACKEND:-wayland}"
+  desktop_validate_keyboard_layout_policy
+
+  case "${LABWC_OUTPUT_POLICY:-auto}" in
+    auto|external-only) ;;
+    *) desktop_fatal "unsupported LABWC_OUTPUT_POLICY: ${LABWC_OUTPUT_POLICY}" ;;
+  esac
+}
+
+# The compositor does not pass an output name to keyboard-launched processes.
+# Unclassified hotkeys use the compact INTERNAL geometry. Each output class
+# shares geometry across launcher, Waybar and management menus; external
+# displays may use larger dimensions. Only fixed keys reach eval.
+desktop_validate_fuzzel_geometry() (
+  # These names are populated by the bounded, fixed-key evals below. Initialize
+  # them explicitly so static shell analysis sees the safe data flow.
+  fz_value=
+  fz_reference=
+  for fz_class in INTERNAL EXTERNAL DEFAULT; do
+    for fz_spec in FONT_SIZE:8:32 HORIZONTAL_PADDING:0:64 VERTICAL_PADDING:0:64 \
+        INNER_PADDING:0:64 LINE_HEIGHT:8:64 BORDER_WIDTH:0:32 BORDER_RADIUS:0:128 \
+        LAUNCHER_WIDTH:20:200 LAUNCHER_LINES:4:40 MENU_WIDTH:20:200 MENU_LINES:4:40; do
+      fz_key=${fz_spec%%:*}
+      fz_bounds=${fz_spec#*:}
+      case "$fz_key" in
+        LAUNCHER_*|MENU_*) fz_name="FUZZEL_${fz_key%%_*}_${fz_class}_${fz_key#*_}" ;;
+        *) fz_name="FUZZEL_${fz_class}_${fz_key}" ;;
+      esac
+      eval "fz_value=\${${fz_name}-}"
+      case "$fz_value" in
+        ''|*[!0-9]*|0[0-9]*) desktop_fatal "noncanonical Fuzzel geometry: $fz_name" ;;
+      esac
+      [ "${#fz_value}" -le 3 ] || desktop_fatal "Fuzzel geometry exceeds numeric budget: $fz_name"
+      desktop_validate_uint_range "$fz_name" "$fz_value" "${fz_bounds%%:*}" "${fz_bounds#*:}"
+    done
+  done
+  for fz_key in FONT_SIZE HORIZONTAL_PADDING VERTICAL_PADDING INNER_PADDING \
+      LINE_HEIGHT BORDER_WIDTH BORDER_RADIUS; do
+    eval "fz_reference=\${FUZZEL_INTERNAL_${fz_key}}"
+    fz_name="FUZZEL_DEFAULT_${fz_key}"
+    eval "fz_value=\${${fz_name}}"
+    [ "$fz_value" = "$fz_reference" ] || desktop_fatal "Fuzzel geometry differs from INTERNAL: $fz_name"
+  done
+  for fz_key in WIDTH LINES; do
+    for fz_class in INTERNAL EXTERNAL DEFAULT; do
+      eval "fz_reference=\${FUZZEL_MENU_${fz_class}_${fz_key}}"
+      fz_name="FUZZEL_LAUNCHER_${fz_class}_${fz_key}"
+      eval "fz_value=\${${fz_name}}"
+      [ "$fz_value" = "$fz_reference" ] || desktop_fatal "Fuzzel geometry differs from MENU_${fz_class}: $fz_name"
+    done
+    eval "fz_reference=\${FUZZEL_MENU_INTERNAL_${fz_key}}"
+    fz_name="FUZZEL_MENU_DEFAULT_${fz_key}"
+    eval "fz_value=\${${fz_name}}"
+    [ "$fz_value" = "$fz_reference" ] || desktop_fatal "Fuzzel geometry differs from MENU_INTERNAL: $fz_name"
+  done
+)
+
+desktop_is_internal_output() {
+  output_name=$1
+
+  for output_prefix in ${LABWC_OUTPUT_INTERNAL_PREFIXES:-eDP LVDS DSI}; do
+    case "$output_name" in
+      "${output_prefix}"-*|"${output_prefix}"[0-9]*)
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+desktop_detect_connected_drm_outputs() {
+  LABWC_DETECTED_OUTPUTS=
+  LABWC_DETECTED_INTERNAL_OUTPUTS=
+  LABWC_DETECTED_EXTERNAL_OUTPUTS=
+
+  for status_path in __INSTALLER_PATH_DIR_SYS__/class/drm/card*-*/status; do
+    [ -r "$status_path" ] || continue
+    status_value=$(sed -n '1p' "$status_path" 2>__INSTALLER_PATH_DIR_DEV__/null || true)
+    [ "$status_value" = connected ] || continue
+    connector_name=${status_path%/status}
+    connector_name=${connector_name##*/}
+    connector_name=${connector_name#card*-}
+    [ -n "$connector_name" ] || continue
+
+    LABWC_DETECTED_OUTPUTS="${LABWC_DETECTED_OUTPUTS:+$LABWC_DETECTED_OUTPUTS }$connector_name"
+    if desktop_is_internal_output "$connector_name"; then
+      LABWC_DETECTED_INTERNAL_OUTPUTS="${LABWC_DETECTED_INTERNAL_OUTPUTS:+$LABWC_DETECTED_INTERNAL_OUTPUTS }$connector_name"
+    else
+      LABWC_DETECTED_EXTERNAL_OUTPUTS="${LABWC_DETECTED_EXTERNAL_OUTPUTS:+$LABWC_DETECTED_EXTERNAL_OUTPUTS }$connector_name"
+    fi
+  done
+
+  LABWC_DETECTED_PRIMARY_OUTPUT=
+  if [ "${LABWC_OUTPUT_POLICY:-auto}" = auto ] &&
+     [ -n "$LABWC_DETECTED_INTERNAL_OUTPUTS" ]; then
+    for output_name in $LABWC_DETECTED_INTERNAL_OUTPUTS; do
+      LABWC_DETECTED_PRIMARY_OUTPUT=$output_name
+      break
+    done
+  fi
+  if [ -z "$LABWC_DETECTED_PRIMARY_OUTPUT" ]; then
+    for output_name in $LABWC_DETECTED_EXTERNAL_OUTPUTS; do
+      LABWC_DETECTED_PRIMARY_OUTPUT=$output_name
+      break
+    done
+  fi
+  if [ -z "$LABWC_DETECTED_PRIMARY_OUTPUT" ]; then
+    for output_name in $LABWC_DETECTED_INTERNAL_OUTPUTS; do
+      LABWC_DETECTED_PRIMARY_OUTPUT=$output_name
+      break
+    done
+  fi
+}
+
+desktop_resolve_greeter_user() {
+  LABWC_GREETER_USER=
+  for greeter_user in ${LABWC_GREETER_USER_CANDIDATES:-_greetd greeter greetd}; do
+    [ -n "$greeter_user" ] || continue
+    case "$greeter_user" in
+      *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]*)
+        desktop_fatal "unsafe greeter user candidate: ${greeter_user}"
+        ;;
+    esac
+    if grep -q "^${greeter_user}:" ${TARGET_ROOT}${DIR_ETC}/passwd 2>__INSTALLER_PATH_DIR_DEV__/null; then
+      LABWC_GREETER_USER=$greeter_user
+      break
+    fi
+  done
+  [ -n "$LABWC_GREETER_USER" ] || desktop_fatal "no target greetd greeter user found in candidates: ${LABWC_GREETER_USER_CANDIDATES:-_greetd greeter greetd}"
+}

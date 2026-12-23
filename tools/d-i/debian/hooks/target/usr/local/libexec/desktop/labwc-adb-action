@@ -1,0 +1,72 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""Replace the trusted launcher with the retained Perl ADB backend."""
+from __future__ import annotations
+
+import os
+import re
+import sys
+
+
+PERL = "__INSTALLER_PATH_DIR_USR__/bin/perl"
+MODULE_ROOT = "__INSTALLER_PATH_DIR_PERL5_SITE_PERL_LABWC_ADB__"
+PATH = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/bin:/bin"
+WAYLAND_DISPLAY = re.compile(r"[A-Za-z0-9._-]{1,128}\Z")
+TERM = re.compile(r"[A-Za-z0-9._+\-]{1,128}\Z")
+
+
+def _terminal_value() -> str:
+    value = os.environ.get("TERM", "dumb")
+    return value if TERM.fullmatch(value) else "dumb"
+
+
+def _environment() -> dict[str, str]:
+    home = os.environ.get("HOME")
+    if not home:
+        raise ValueError("HOME must be set")
+
+    environment = {
+        "HOME": home,
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "TERM": _terminal_value(),
+        "PATH": PATH,
+        "XDG_SESSION_TYPE": "wayland",
+    }
+    wayland_display = os.environ.get("WAYLAND_DISPLAY", "")
+    if wayland_display and WAYLAND_DISPLAY.fullmatch(wayland_display):
+        environment["WAYLAND_DISPLAY"] = wayland_display
+
+    # The menu sets exactly this value for actions whose terminal completion is
+    # part of the menu lifecycle.  All other values stay outside the backend.
+    if os.environ.get("LABWC_MENU_ACTION_WAIT") == "1":
+        environment["LABWC_MENU_ACTION_WAIT"] = "1"
+    return environment
+
+
+def main(argv: list[str]) -> int:
+    if os.getuid() == 0:
+        print("labwc-adb-action: must run as the logged-in desktop user", file=sys.stderr)
+        return 1
+    try:
+        environment = _environment()
+        os.execve(
+            PERL,
+            [
+                PERL,
+                f"-I{MODULE_ROOT}",
+                "-MAndroidADB::CLI",
+                "-e",
+                "exit AndroidADB::CLI->new()->run(@ARGV)",
+                "--",
+                *argv,
+            ],
+            environment,
+        )
+    except (OSError, ValueError):
+        print("labwc-adb-action: unable to start the managed backend", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,0 +1,2270 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/perl
+use strict;
+use warnings;
+
+package Labwc::Output::Invocation;
+
+use Moo;
+use MooX::StrictConstructor;
+use MooX::TypeTiny;
+use Types::Standard qw(Bool Enum);
+
+has action => (
+    is       => 'ro',
+    isa      => Enum[qw(watch refresh dpms-off dpms-on idle-topology-active restore-idle-topology wait-for-output wait-for-current-output menu-output)],
+    required => 1,
+);
+
+has skip_initial_refresh => (
+    is      => 'ro',
+    isa     => Bool,
+    default => sub { 0 },
+);
+
+has notify_ready => (
+    is      => 'ro',
+    isa     => Bool,
+    default => sub { 0 },
+);
+
+package Labwc::Output::Watcher;
+
+use Errno qw(EINTR);
+use Fcntl qw(F_SETFL O_NONBLOCK :mode);
+use IO::Select ();
+use Moo;
+use MooX::StrictConstructor;
+use MooX::TypeTiny;
+use POSIX ();
+use Time::HiRes qw(clock_gettime sleep usleep CLOCK_MONOTONIC);
+use Types::Standard qw(Bool CodeRef Int Maybe);
+
+has apply_policy => (
+    is       => 'ro',
+    isa      => CodeRef,
+    required => 1,
+);
+
+has settle => (
+    is       => 'ro',
+    isa      => CodeRef,
+    required => 1,
+);
+
+has debounce_seconds => (
+    is       => 'ro',
+    isa      => Int,
+    required => 1,
+);
+
+has skip_initial_refresh => (
+    is      => 'ro',
+    isa     => Bool,
+    default => sub { 0 },
+);
+
+has monitor_pid => (
+    is      => 'rw',
+    isa     => Maybe[Int],
+    default => sub { undef },
+);
+
+has monitor_cleanup_failed => (
+    is      => 'rw',
+    isa     => Bool,
+    default => sub { 0 },
+);
+
+has stop_requested => (
+    is      => 'rw',
+    isa     => Bool,
+    default => sub { 0 },
+);
+
+sub run {
+    my ($self) = @_;
+    # An inherited auto-reaper cannot own this watcher's private child PID.
+    local $SIG{CHLD} = 'DEFAULT';
+    pipe my $signal_reader, my $signal_writer
+        or die "cannot create output watcher signal pipe: $!\n";
+    fcntl($signal_writer, F_SETFL, O_NONBLOCK)
+        or die "cannot make output watcher signal pipe nonblocking: $!\n";
+    my $request_stop = sub {
+        $self->stop_requested(1);
+        syswrite($signal_writer, "x");
+    };
+    local $SIG{HUP} = $request_stop;
+    local $SIG{INT} = $request_stop;
+    local $SIG{TERM} = $request_stop;
+    my $monitor;
+    my $ok = eval {
+        # Subscribe before taking the first snapshot, so hotplug events racing
+        # with initial reconciliation remain queued on the monitor pipe.
+        $monitor = $self->_start_monitor($signal_reader);
+        defined($monitor) or die "cannot start udev monitor\n";
+        my $retry_pending = 0;
+        $retry_pending = $self->apply_policy()->()
+            if !$self->skip_initial_refresh() && !$self->stop_requested();
+        $self->_event_loop($monitor, $signal_reader, $retry_pending) if !$self->stop_requested();
+        1;
+    };
+    my $error = $@;
+    my $cleanup_ok = eval { $self->_stop_monitor(); 1; };
+    my $cleanup_error = $@;
+    close $monitor if defined $monitor;
+    close $signal_reader;
+    close $signal_writer;
+    if (!$cleanup_ok || $self->monitor_cleanup_failed()) {
+        my $detail = $cleanup_error || $error || "monitor termination outcome unknown\n";
+        warn "warning: Labwc output watcher cleanup failed: $detail";
+        return 1;
+    }
+    return 0 if $self->stop_requested();
+    if (!$ok) {
+        $error =~ s/\s+\z//;
+        warn "warning: Labwc output watcher failed: $error\n";
+        return 1;
+    }
+    return 0;
+}
+
+sub _native_monitor {
+    my ($self, $signal_reader) = @_;
+    my $path = '__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-output-monitor';
+    my @meta = lstat $path;
+    my @anchor = lstat '__INSTALLER_PATH_DIR_USR__';
+    return undef if !@meta || !@anchor || !S_ISREG($meta[2]) || !S_ISDIR($anchor[2])
+      || $meta[4] != $anchor[4] || $meta[5] != $anchor[5] || $meta[3] != 1
+      || ($meta[2] & 07777) != 0755 || ($anchor[2] & 0022);
+    pipe my $reader, my $writer or return undef;
+    my $pid = fork;
+    if (!defined $pid) {
+        close $reader;
+        close $writer;
+        return undef;
+    }
+    if ($pid == 0) {
+        $SIG{$_} = 'DEFAULT' for qw(HUP INT TERM PIPE);
+        close $reader;
+        open STDIN, '<', '__INSTALLER_PATH_DIR_DEV__/null' or POSIX::_exit(126);
+        open STDOUT, '>&', $writer or POSIX::_exit(126);
+        open STDERR, '>', '__INSTALLER_PATH_DIR_DEV__/null' or POSIX::_exit(126);
+        close $writer;
+        exec {$path} $path or POSIX::_exit(127);
+    }
+    close $writer;
+    $self->monitor_pid($pid);
+    # Require explicit subscription acknowledgement before the initial
+    # compositor snapshot. Read exactly the handshake, leaving queued DRM
+    # notifications intact for the ordinary debounced policy loop.
+    my $selector = IO::Select->new($reader, $signal_reader);
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+    my $ready = q{};
+    while (length($ready) < 6 && !$self->stop_requested()) {
+        my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+        last if $remaining <= 0;
+        my @readable = $selector->can_read($remaining);
+        last if grep { fileno($_) == fileno($signal_reader) } @readable;
+        next if !@readable;
+        my $count = sysread($reader, my $part, 6 - length($ready));
+        if (!defined $count) { next if $! == EINTR; last; }
+        last if $count == 0;
+        $ready .= $part;
+    }
+    return $reader if $ready eq "READY\n";
+    $self->_stop_monitor();
+    close $reader;
+    return undef;
+}
+
+sub _start_monitor {
+    my ($self, $signal_reader) = @_;
+    # Subscription and event framing have exactly one native implementation.
+    # A missing/failed monitor is a failed unit, not an alternative parser.
+    return $self->_native_monitor($signal_reader);
+}
+
+sub _stop_monitor {
+    my ($self) = @_;
+    my $pid = $self->monitor_pid();
+    return if !defined $pid;
+    # Transfer the PID once. An uncertain cleanup must never trigger either
+    # a duplicate signal attempt or a replacement monitor in this process.
+    $self->monitor_cleanup_failed(1);
+    $self->monitor_pid(undef);
+    Managed::Process::stop_direct_child($pid);
+    $self->monitor_cleanup_failed(0);
+    return;
+}
+
+sub _event_loop {
+    my ($self, $monitor, $signal_reader, $retry_pending) = @_;
+    my $selector = IO::Select->new($monitor, $signal_reader);
+    my ($buffer, %event) = (q{});
+    my ($refresh_at, $first_event);
+    my $retry_at = $retry_pending ? clock_gettime(CLOCK_MONOTONIC) + 3 : undef;
+    while (!$self->stop_requested()) {
+        my $now = clock_gettime(CLOCK_MONOTONIC);
+        if (defined($refresh_at) && $now >= $refresh_at) {
+            $self->settle()->();
+            last if $self->stop_requested();
+            $retry_pending = $self->apply_policy()->();
+            $retry_at = $retry_pending ? clock_gettime(CLOCK_MONOTONIC) + 15 : undef;
+            ($refresh_at, $first_event) = (undef, undef);
+            next;
+        }
+        # A compositor may advertise its first usable output after the DRM
+        # event. Retry only a deferred observation, never replay a rejected
+        # modeset. Healthy or intentionally sleeping sessions stay event-driven.
+        if (!defined($refresh_at) && defined($retry_at) && $now >= $retry_at) {
+            $retry_pending = $self->apply_policy()->();
+            $retry_at = $retry_pending ? clock_gettime(CLOCK_MONOTONIC) + 15 : undef;
+            next;
+        }
+        my $next = defined($refresh_at) ? $refresh_at : $retry_at;
+        my $timeout = defined($next) ? $next - $now : undef;
+        $timeout = 0 if defined($timeout) && $timeout < 0;
+        my @ready = $selector->can_read($timeout);
+        next if !@ready;
+        if (grep { fileno($_) == fileno($signal_reader) } @ready) {
+            sysread($signal_reader, my $ignored, 64);
+            last;
+        }
+        my $bytes_read = sysread $monitor, my $chunk, 4096;
+        if (!defined $bytes_read) {
+            next if $! == EINTR;
+            die "cannot read udev monitor output: $!\n";
+        }
+        die "udev monitor closed its output unexpectedly\n" if $bytes_read == 0 && !$self->stop_requested();
+        last if !$bytes_read;
+        $buffer .= $chunk;
+        die "udev monitor exceeded its line buffer limit\n" if length($buffer) > 65_536;
+        while ($buffer =~ s/\A([^\n]*)\n//) {
+            my $line = $1;
+            $line =~ s/\r\z//;
+            if ($line eq q{}) {
+                if ($self->_event_requires_refresh(\%event)) {
+                    my $event_time = clock_gettime(CLOCK_MONOTONIC);
+                    $first_event //= $event_time;
+                    $refresh_at = $event_time + $self->debounce_seconds();
+                    # Repeated hotplug noise cannot defer reconciliation forever.
+                    my $maximum = $first_event + $self->debounce_seconds() + 5;
+                    $refresh_at = $maximum if $refresh_at > $maximum;
+                }
+                %event = ();
+                next;
+            }
+            $self->_consume_event_line(\%event, $line);
+        }
+    }
+    return;
+}
+
+sub _consume_event_line {
+    my ($self, $event, $line) = @_;
+    return if length $line > 4096;
+    return if $line !~ /\A(ACTION|SUBSYSTEM|DEVTYPE|HOTPLUG)=(.*)\z/;
+    my ($key, $value) = ($1, $2);
+    return if length $value > 256 || $value =~ /[^\x20-\x7e]/;
+    $event->{$key} = $value;
+    return;
+}
+
+sub _event_requires_refresh {
+    my ($self, $event) = @_;
+    return 0 if ($event->{SUBSYSTEM} // q{}) ne 'drm';
+    return 1 if ($event->{HOTPLUG} // q{}) eq '1';
+    return 0 if ($event->{DEVTYPE} // q{}) ne 'drm_connector';
+    return ($event->{ACTION} // q{}) =~ /\A(?:add|remove)\z/ ? 1 : 0;
+}
+
+package main;
+
+use lib '__INSTALLER_PATH_DIR_PERL5_SITE_PERL__/runtime';
+use Managed::Process ();
+
+use Fcntl qw(:DEFAULT :flock F_SETFD FD_CLOEXEC F_SETFL O_NONBLOCK);
+use File::Basename qw(dirname);
+use File::Temp qw(tempfile);
+use IO::Handle;
+use File::Path qw(make_path);
+use Time::HiRes qw(clock_gettime sleep usleep CLOCK_MONOTONIC);
+
+my %defaults;
+my $dock_restore_requested = 0;
+my $output_transaction_sequence = 0;
+my $initial_refresh_context = 0;
+my $initial_dock_deferred = 0;
+my $refresh_snapshot = q{};
+my ($workspace_verified_source, $workspace_verified_count);
+
+sub refresh_outputs {
+    my ($mode) = @_;
+    return 0 if !session_is_active();
+
+    if ($mode eq '--idle-topology-active') {
+        return idle_topology_active() ? 1 : 0;
+    }
+
+    if ($mode eq '--restore-idle-topology') {
+        return 0 if !idle_topology_restore_requested();
+        my $wlr_randr = find_command('wlr-randr');
+        return 0 if !defined $wlr_randr;
+        return 0 if !prepare_dock_for_output_change(1);
+        return restore_idle_topology($wlr_randr);
+    }
+
+    if ($mode eq '--dpms-off') {
+        return 0 if idle_topology_active(); # Never overwrite the pre-idle snapshot.
+        return 0 if !prepare_dock_for_output_change(1);
+        my $wlr_randr = find_command('wlr-randr');
+        defined($wlr_randr) && capture_idle_topology($wlr_randr)
+            or die "cannot save the pre-idle output topology\n";
+        if (!run_optional('wlopm', '--off', '*')) {
+            # A partial power-off must not leave a permanent idle snapshot.
+            # Wake anything already switched off, then allow normal reconcile.
+            run_optional('wlopm', '--on', '*');
+            clear_idle_topology();
+            die "cannot power off outputs\n";
+        }
+        $dock_restore_requested = 0; # Deliberately keep the dock stopped while idle.
+        return 0;
+    }
+
+    if ($mode eq '--dpms-on') {
+        run_optional('wlopm', '--on', '*') or die "cannot power on outputs\n";
+        my $wlr_randr = find_command('wlr-randr');
+        if (idle_topology_active()) {
+            request_idle_topology_restore();
+            if (defined $wlr_randr && restore_idle_topology($wlr_randr)) {
+                return 300_000;
+            }
+            # Retain the restore request and keep chrome stopped until the
+            # compositor acknowledges the saved or replacement topology.
+            return 0 if idle_topology_active();
+        }
+        refresh_output_chrome_after_dpms();
+        return 0;
+    }
+
+    # Every ordinary reconcile (watcher, manual refresh, startup repair) must
+    # inspect idle state inside the same refresh lock as the eventual commit.
+    # A check in a separate locked invocation races the DPMS-off callback and
+    # can otherwise re-enable the outputs it just powered down.
+    if (idle_topology_active()) {
+        return refresh_outputs('--restore-idle-topology')
+            if idle_topology_restore_requested();
+        return 0;
+    }
+
+    my $wlr_randr = find_command('wlr-randr');
+    return 0 if !defined $wlr_randr;
+
+    my $state_before = capture_command($wlr_randr);
+    return 0 if $state_before eq q{};
+    my $previous_topology = load_saved_topology();
+    my @lines = split /\n/, $state_before;
+    my @outputs = connected_outputs(@lines);
+    return 0 if !@outputs;
+    return 0 if !session_is_active();
+
+    my ($output_plans, $outputs_to_disable) = selection_plan(\@lines, @outputs);
+    return 0 if !defined $output_plans || !@{$output_plans};
+    my %current_outputs = map { $_->{name} => $_ } parse_output_topology($state_before);
+    my $restart_delay_us = topology_restart_delay_us(
+        $output_plans->[0]->{name},
+        @{$outputs_to_disable},
+    );
+    my @output_plans_to_apply = grep {
+        !output_plan_is_current($current_outputs{ $_->{name} }, $_)
+    } @{$output_plans};
+    my @outputs_to_turn_off = grep {
+        !defined $current_outputs{$_}
+          || $current_outputs{$_}->{enabled} ne 'no'
+    } @{$outputs_to_disable};
+
+    if (!@output_plans_to_apply && !@outputs_to_turn_off) {
+        # Read-only convergence: no output request, dock stop, second snapshot
+        # or artificial delay when the live configuration is already current.
+        $refresh_snapshot = $state_before;
+        save_topology($state_before) if $previous_topology ne $state_before;
+        return topology_changed($previous_topology, $state_before) ? $restart_delay_us : 0;
+    }
+    die "dock is not ready for output reconciliation; transaction deferred\n"
+        if !prepare_dock_for_output_change(1);
+
+    # Stopping chrome can take time. A connector/compositor change in that
+    # interval invalidates this plan; do not replay it over a newer topology.
+    # The queued hotplug event or next periodic check takes a fresh snapshot.
+    my $state_ready = capture_command($wlr_randr);
+    return 0 if $state_ready eq q{} || !session_is_active();
+    if (topology_changed($state_before, $state_ready)) {
+        warn "warning: output topology changed while preparing; deferring stale transaction\n";
+        return 0;
+    }
+
+    # Submit one complete topology, not a train of overlapping per-head commits.
+    # A rejected transaction is not replayed against an obsolete snapshot.
+    my @transaction;
+    for my $plan (@output_plans_to_apply) {
+        push @transaction, output_plan_arguments($current_outputs{$plan->{name}}, $plan);
+    }
+    for my $name (@outputs_to_turn_off) {
+        output_name_safe($name) or die "unsafe output name\n";
+        push @transaction, '--output', $name, '--off';
+    }
+    die "output transaction rejected; reconciliation requires a fresh snapshot\n"
+        if @transaction && !apply_output_transaction($wlr_randr, @transaction);
+
+    return 0 if !session_is_active();
+    # A successful protocol request is not evidence that the final output
+    # geometry is already visible. Reobserve only; never replay the mutation.
+    my $state_after = observe_output_plan($wlr_randr, $output_plans, $outputs_to_disable);
+    return 0 if !session_is_active();
+    die "accepted output transaction did not converge; retaining previous topology\n"
+      if $state_after eq q{};
+    $refresh_snapshot = $state_after;
+    save_topology($state_after);
+
+    return topology_changed($state_before, $state_after)
+      || topology_changed($previous_topology, $state_after)
+      ? $restart_delay_us
+      : 0;
+}
+
+sub apply_output_transaction {
+    my ($wlr_randr, @args) = @_;
+    return 0 if !session_is_active();
+    return 1 if !@args;
+    my $command = substr(join(' ', $wlr_randr, @args), 0, 1024);
+    $command =~ s/[^\x20-\x7e]/?/g;
+    my $diagnostic = q{};
+    # Submit once under the refresh lock. Retrying an uncertain modeset with
+    # the same argv can replay an obsolete layout after connector replacement.
+    # The next DRM event/manual request must build a fresh selection plan.
+    my $transaction = $$ . '-' . ++$output_transaction_sequence;
+    my $started = clock_gettime(CLOCK_MONOTONIC);
+    printf STDERR "labwc-output-watch: transaction=%s phase=begin monotonic=%.6f command=%s\n",
+        $transaction, $started, $command;
+    my ($ok, $attempt_diagnostic) = run_command_capture_stderr($wlr_randr, @args);
+    $diagnostic = $attempt_diagnostic;
+    printf STDERR "labwc-output-watch: transaction=%s phase=end monotonic=%.6f result=%s\n",
+        $transaction, clock_gettime(CLOCK_MONOTONIC), $ok ? 'accepted' : 'rejected';
+    return 1 if $ok;
+    $diagnostic =~ s/[\x00-\x1f\x7f]+/ /g;
+    warn "warning: output transaction rejected; next reconciliation will take a fresh snapshot: $diagnostic\n";
+    return 0;
+}
+
+sub observed_output_plan_matches {
+    my ($snapshot, $plans, $disabled) = @_;
+    return 0 if !defined($snapshot) || $snapshot eq q{};
+    my %current = map { $_->{name} => $_ } parse_output_topology($snapshot);
+    for my $plan (@{$plans}) {
+        my $output = $current{$plan->{name}};
+        return 0 if !output_geometry_complete($output)
+          || !output_plan_is_current($output, $plan);
+    }
+    for my $name (@{$disabled}) {
+        return 0 if !defined($current{$name}) || $current{$name}->{enabled} ne 'no';
+    }
+    return 1;
+}
+
+sub observe_output_plan {
+    my ($wlr_randr, $plans, $disabled) = @_;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 2;
+    while (session_is_active()) {
+        my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+        last if $remaining <= 0;
+        my $snapshot = capture_command_with_timeout($remaining, $wlr_randr);
+        return $snapshot if observed_output_plan_matches($snapshot, $plans, $disabled);
+        usleep(100_000);
+    }
+    return q{};
+}
+
+sub transaction_targets_present {
+    my ($wlr_randr, @args) = @_;
+    return 1 if !grep { $_ eq '--output' } @args;
+    my $snapshot = capture_command($wlr_randr);
+    return 0 if $snapshot eq q{};
+    my %present = map { $_ => 1 } connected_outputs(split /\n/, $snapshot);
+    for (my $index = 0; $index < @args; $index++) {
+        next if $args[$index] ne '--output';
+        my $output_name = $args[++$index] // q{};
+        return 0 if !output_name_safe($output_name) || !$present{$output_name};
+    }
+    return 1;
+}
+
+# Load once in the resident transaction owner. The reference remains a
+# recovery path for unsupported snapshots or absent native artifacts.
+my ($topology_native, $topology_native_loaded);
+my ($native_snapshot_text, $native_snapshot_value);
+
+sub load_topology_native {
+    if (!$topology_native_loaded) {
+        $topology_native_loaded = 1;
+        eval {
+            require FFI::Platypus;
+            require JSON::PP;
+            my $path = '__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-output-topology.so';
+            my @meta = lstat($path);
+            die "unsafe topology library" if !@meta || !-f _ || -l _
+              || $meta[4] != 0 || $meta[5] != 0 || $meta[3] != 1
+              || ($meta[2] & 07777) != 0644 || $meta[7] > 16 * 1024 * 1024;
+            my $ffi = FFI::Platypus->new(api => 2, lib => [$path]);
+            die "topology ABI mismatch" if $ffi->function('output_topology_abi' => [] => 'int')->call() != 2;
+            $ffi->function('output_topology_init' => [] => 'void')->call();
+            $topology_native = [$ffi,
+                $ffi->function('output_topology_plan' => ['string','size_t'] => 'string'),
+                $ffi->function('output_topology_snapshot' => ['string','size_t'] => 'string')];
+            1;
+        } or die "required native output topology ABI unavailable\n";
+    }
+    defined($topology_native) or die "required native output topology ABI unavailable\n";
+    return $topology_native;
+}
+
+# Only the immediately preceding exact bounded snapshot is retained in memory.
+# Reject malformed native results instead of interpreting them as a partial
+# inventory. A missing ABI is fatal; reference routines are test-only.
+sub native_snapshot {
+    my ($state) = @_;
+    load_topology_native();
+    return {heads => []} if !defined($state) || length($state) > 1_048_576;
+    $state =~ s/\n+\z//;
+    return $native_snapshot_value
+      if defined($native_snapshot_text) && $native_snapshot_text eq $state;
+    my $value = eval {
+        my $wire = $topology_native->[2]->call($state, length($state));
+        die "invalid native snapshot" if !defined($wire) || length($wire) > 4 * 1024 * 1024;
+        my $result = JSON::PP->new->utf8->decode($wire);
+        die "invalid native inventory" if ref($result) ne 'HASH' || ref($result->{heads}) ne 'ARRAY'
+            || @{$result->{heads}} > 64;
+        my %seen;
+        for my $head (@{$result->{heads}}) {
+            die "invalid native head" if ref($head) ne 'HASH' || !output_name_safe($head->{name})
+              || $seen{$head->{name}}++ || ($head->{enabled} // q{}) !~ /\A(?:yes|no)\z/
+              || ref($head->{modes}) ne 'ARRAY' || @{$head->{modes}} > 512;
+            if (defined $head->{geometry}) {
+                die "invalid native geometry" if ref($head->{geometry}) ne 'HASH'
+                  || ($head->{geometry}{name} // q{}) ne $head->{name}
+                  || ($head->{geometry}{enabled} // q{}) ne $head->{enabled}
+                  || !output_geometry_complete($head->{geometry});
+            }
+            for my $mode (@{$head->{modes}}) {
+                die "invalid native mode" if ref($mode) ne 'HASH' || !valid_output_mode($mode->{value});
+            }
+        }
+        $result;
+    };
+    $native_snapshot_text = $state;
+    $native_snapshot_value = $value // {heads => []};
+    return $native_snapshot_value;
+}
+
+sub native_selection_plan {
+    my ($state_lines, @outputs) = @_;
+    load_topology_native();
+    return if @outputs > 64;
+    # The native snapshot is already cached by connected_outputs. Index it
+    # once rather than reconstructing and rescanning the text per connector.
+    my $snapshot = native_snapshot(join("\n", @{$state_lines}));
+    return [undef] if !defined($snapshot) || !@{$snapshot->{heads}};
+    my %inventory = map { $_->{name} => $_ } @{$snapshot->{heads}};
+    my @heads;
+    for my $name (@outputs) {
+        my $internal = is_internal_output($name) ? 1 : 0;
+        my $class = $internal ? 'INTERNAL' : 'EXTERNAL';
+        my $head = $inventory{$name};
+        return [undef] if !defined $head || ($head->{enabled} eq 'yes' && !defined $head->{geometry});
+        my $current = $head->{geometry} // {};
+        my @modes = @{$head->{modes}};
+        return [undef] if @modes > 512;
+        push @heads, {
+            name => $name, internal => $internal, hdmi => is_hdmi_output($name) ? 1 : 0,
+            wired => is_wired_external_output($name) ? 1 : 0,
+            scale => 0 + scale_for_output($name),
+            width => optional_uint($defaults{"LABWC_OUTPUT_${class}_PREFERRED_WIDTH"}),
+            height => optional_uint($defaults{"LABWC_OUTPUT_${class}_PREFERRED_HEIGHT"}),
+            refresh => optional_uint($defaults{"LABWC_OUTPUT_${class}_PREFERRED_REFRESH_HZ"}),
+            current => $current->{mode} // '',
+            transform => $current->{transform} // '',
+            modes => \@modes,
+        };
+    }
+    my $answer = eval {
+        my $json = JSON::PP->new->utf8->encode({
+            heads => \@heads, policy => $defaults{LABWC_OUTPUT_POLICY} // 'auto',
+            fallback => optional_uint($defaults{LABWC_OUTPUT_FALLBACK_REFRESH_HZ}),
+        });
+        return if length($json) > 2 * 1024 * 1024;
+        my $result = $topology_native->[1]->call($json, length($json));
+        return if !defined $result || length($result) > 128 * 1024;
+        [JSON::PP->new->utf8->decode($result)];
+    };
+    return if !defined($answer) || ref($answer) ne 'ARRAY';
+    return $answer;
+}
+
+sub selection_plan {
+    my ($state_lines, @outputs) = @_;
+    my $native = native_selection_plan($state_lines, @outputs);
+    if (defined $native) {
+        return if !defined $native->[0]; # Explicit safe layout deferral.
+        my $plan = $native->[0];
+        if (ref($plan) eq 'HASH' && ref($plan->{plans}) eq 'ARRAY'
+            && ref($plan->{disable}) eq 'ARRAY' && @{$plan->{plans}}) {
+            my %remaining = map { $_ => 1 } @outputs;
+            my $valid = 1;
+            for my $item (@{$plan->{plans}}) {
+                if (ref($item) ne 'HASH' || !defined($item->{name})
+                    || !delete($remaining{$item->{name}})
+                    || !valid_output_position($item->{position})
+                    || (defined($item->{mode}) && !valid_output_mode($item->{mode}))) {
+                    $valid = 0;
+                    last;
+                }
+            }
+            for my $name (@{$plan->{disable}}) {
+                $valid = 0 if !defined($name) || !delete($remaining{$name});
+            }
+            return ($plan->{plans}, $plan->{disable}) if $valid && !keys %remaining;
+        }
+    }
+    return; # Invalid native results defer; never run another planner.
+}
+
+sub reference_selection_plan {
+    my ($state_lines, @outputs) = @_;
+    my (@internal_outputs, @external_outputs, @wired_outputs);
+
+    # Keep the existing HDMI preference, with DisplayPort (including USB-C
+    # Alt Mode and MST connector names) as an equivalent external display.
+    # Stable connector ordering avoids changing the primary on every query.
+    for my $output_name (sort @outputs) {
+        if (is_internal_output($output_name)) {
+            push @internal_outputs, $output_name;
+        } else {
+            push @external_outputs, $output_name;
+            push @wired_outputs, $output_name if is_wired_external_output($output_name);
+        }
+    }
+
+    my @selected_outputs;
+    my $output_policy = $defaults{LABWC_OUTPUT_POLICY} // 'auto';
+    if (@wired_outputs) {
+        @selected_outputs = sort {
+            is_hdmi_output($b) <=> is_hdmi_output($a) || $a cmp $b
+        } @wired_outputs;
+    } elsif ($output_policy eq 'auto') {
+        push @selected_outputs, $internal_outputs[0] if @internal_outputs;
+        push @selected_outputs, @external_outputs;
+    } elsif (@external_outputs) {
+        @selected_outputs = @external_outputs;
+    } elsif (@internal_outputs) {
+        @selected_outputs = ($internal_outputs[0]);
+    }
+    return if !@selected_outputs;
+
+    my %current = map { $_->{name} => $_ } parse_output_topology(join("\n", @{$state_lines}));
+    my @output_plans;
+    my $position_x = 0;
+    for my $selected_output (@selected_outputs) {
+        my $selected_mode = mode_for_output($state_lines, $selected_output);
+        my $existing = $current{$selected_output} // {};
+        my $geometry_mode = $selected_mode // $existing->{mode};
+        my $width = logical_width_for_output($geometry_mode, $selected_output, $existing->{transform});
+        if (!$width) {
+            # Never overlap the next monitor or disable the last usable head
+            # when a just-connected connector has not yet advertised a mode.
+            warn "warning: output geometry unavailable for $selected_output; deferring layout\n";
+            return;
+        }
+        push @output_plans, {
+            mode     => $selected_mode,
+            name     => $selected_output,
+            position => $position_x . ',0',
+        };
+        $position_x += $width;
+    }
+
+    my %selected = map { $_ => 1 } @selected_outputs;
+    my @outputs_to_disable = grep { !$selected{$_} } @outputs;
+    return (\@output_plans, \@outputs_to_disable);
+}
+
+sub load_defaults {
+    my ($path) = @_;
+    my %values;
+
+    return %values if !defined $path;
+    sysopen my $fh, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK or return %values;
+    my @metadata = stat($fh);
+    return %values if !@metadata || !-f $fh || ($metadata[4] != 0 && $metadata[4] != $<)
+        || ($metadata[2] & 0022) || $metadata[7] > 65_536;
+    my $content = q{};
+    while (length($content) <= 65_536) {
+        my $remaining = 65_537 - length($content);
+        my $read = sysread($fh, my $chunk, $remaining > 16_384 ? 16_384 : $remaining);
+        if (!defined($read)) {
+            next if $!{EINTR};
+            return ();
+        }
+        last if $read == 0;
+        $content .= $chunk;
+    }
+    close $fh or return ();
+    return () if length($content) > 65_536;
+    for my $line (split /\n/, $content, -1) {
+        if (length $line > 4096) {
+            return ();
+        }
+        $line =~ s/^\s+//;
+        $line =~ s/\s+$//;
+        next if $line eq q{} || $line =~ /^#/;
+        next if $line !~ /^([A-Z0-9_]+)=(.*)$/;
+
+        my ($key, $value) = ($1, $2);
+        $value =~ s/^\s+//;
+        $value =~ s/\s+$//;
+        if ($value =~ /\A'(.*)'\z/s || $value =~ /\A"(.*)"\z/s) {
+            $value = $1;
+        }
+        next if length $value > 2048 || $value =~ /[\x00\r\n]/;
+        $values{$key} = $value;
+    }
+    return %values;
+}
+
+sub apply_env_overrides {
+    my ($values, @keys) = @_;
+
+    for my $key (@keys) {
+        next if !exists $ENV{$key};
+        $values->{$key} = $ENV{$key};
+    }
+    return;
+}
+
+sub with_refresh_lock {
+    my ($callback) = @_;
+    # All output writers, including the wlsunset controller, serialize on the
+    # user-runtime topology lock. Do not use the longer-lived state tree here:
+    # it would leave gamma/DPMS commits outside the compositor transaction.
+    my $state_dir = topology_state_dir();
+    defined($state_dir) or die "cannot open output state directory\n";
+    my $lock_path = "${state_dir}/output-refresh.lock";
+    sysopen my $lock_fh, $lock_path, O_RDWR | O_CREAT | O_NOFOLLOW, 0600
+        or die "cannot open output refresh lock: $!\n";
+    my @st = stat $lock_fh;
+    -f $lock_fh && $st[4] == $< && $st[3] == 1 && ($st[2] & 0077) == 0
+        or die "unsafe output refresh lock\n";
+    fcntl($lock_fh, F_SETFD, FD_CLOEXEC) or die "cannot protect output refresh lock: $!\n";
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 15;
+    while (!flock($lock_fh, LOCK_EX | LOCK_NB)) {
+        $!{EWOULDBLOCK} || $!{EAGAIN} or die "cannot lock output refresh: $!\n";
+        clock_gettime(CLOCK_MONOTONIC) < $deadline or die "output refresh is still busy\n";
+        sleep 0.1;
+    }
+    return $callback->(); # Lexical handle releases the lock on all exit paths.
+}
+
+sub private_state_dir {
+    my ($base, $leaf) = @_;
+    return undef
+      if !defined $base
+      || $base !~ m{\A/}
+      || $base =~ /[\x00\r\n]/
+      || $base =~ m{(?:\A|/)\.\.(?:/|\z)}
+      || !defined $leaf
+      || $leaf !~ /\A[A-Za-z0-9._-]+\z/;
+
+    my $dir = "${base}/${leaf}";
+    return undef if -l $dir;
+    eval {
+        make_path($dir, { mode => 0700 }) if !-d $dir;
+        1;
+    } or return undef;
+    return undef if -l $dir || !-d $dir;
+    my @stat = stat $dir;
+    return undef if !@stat || $stat[4] != $<;
+    chmod 0700, $dir if ($stat[2] & 0777) != 0700;
+    return $dir;
+}
+
+sub session_state_dir {
+    my $base = $ENV{XDG_STATE_HOME} // q{};
+    if ($base eq q{}) {
+        my $home = $ENV{HOME} // q{};
+        $base = $home ne q{} ? "${home}/.local/state" : "__INSTALLER_PATH_DIR_TMP__/labwc-$<";
+    }
+    return private_state_dir($base, 'labwc');
+}
+
+sub topology_state_dir {
+    my $base = $ENV{XDG_RUNTIME_DIR} // q{};
+    return session_state_dir() if $base eq q{};
+    return private_state_dir($base, 'labwc');
+}
+
+sub topology_state_path {
+    my $dir = topology_state_dir();
+    return undef if !defined $dir;
+    return "${dir}/output-topology.state";
+}
+
+sub read_bounded_file {
+    my ($path, $maximum_bytes) = @_;
+    return q{}
+      if !defined $path
+      || !defined $maximum_bytes
+      || $maximum_bytes < 1
+      || !-r $path
+      || -s $path > $maximum_bytes;
+
+    sysopen my $fh, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK or return q{};
+    my @st = stat $fh;
+    return q{} if !-f $fh || $st[4] != $< || $st[3] != 1 || ($st[2] & 0077) || $st[7] > $maximum_bytes;
+    my $content = q{};
+    while (1) {
+        my $chunk = q{};
+        my $bytes_read = sysread $fh, $chunk, 16_384;
+        if (!defined $bytes_read) {
+            next if $!{EINTR};
+            close $fh;
+            return q{};
+        }
+        last if $bytes_read == 0;
+        $content .= $chunk;
+        if (length $content > $maximum_bytes) {
+            close $fh;
+            return q{};
+        }
+    }
+    close $fh;
+    return $content;
+}
+
+sub write_atomic_file {
+    my ($path, $content) = @_;
+    return 0 if !defined($path) || !defined($content) || length($content) > 1_048_576 || -l $path;
+    my ($fh, $temporary) = tempfile('.output.XXXXXXXX', DIR => dirname($path), UNLINK => 1);
+    my $ok = eval {
+        print {$fh} $content or die "cannot write output state: $!\n";
+        $fh->flush && $fh->sync or die "cannot sync output state: $!\n";
+        close $fh or die "cannot close output state: $!\n";
+        rename $temporary, $path or die "cannot publish output state: $!\n";
+        1;
+    };
+    my $error = $@;
+    unlink $temporary if -e $temporary;
+    die $error if !$ok;
+    return 1;
+}
+
+sub load_saved_topology {
+    my $path = topology_state_path();
+    return q{} if !defined $path;
+    return read_bounded_file($path, 1_048_576);
+}
+
+sub save_topology {
+    my ($state) = @_;
+    return if !defined $state || $state eq q{} || !snapshot_has_current_output($state);
+
+    my $path = topology_state_path();
+    return if !defined $path;
+    write_atomic_file($path, $state);
+    return;
+}
+
+sub idle_topology_state_path {
+    my $dir = topology_state_dir();
+    return undef if !defined $dir;
+    return "${dir}/output-idle-topology.state";
+}
+
+sub idle_topology_restore_request_path {
+    my $dir = topology_state_dir();
+    return undef if !defined $dir;
+    return "${dir}/output-idle-topology.restore";
+}
+
+sub idle_topology_active {
+    my $path = idle_topology_state_path();
+    return defined $path && -s $path ? 1 : 0;
+}
+
+sub idle_topology_restore_requested {
+    my $path = idle_topology_restore_request_path();
+    return defined $path && -e $path ? 1 : 0;
+}
+
+sub request_idle_topology_restore {
+    return if !idle_topology_active();
+
+    my $path = idle_topology_restore_request_path();
+    return if !defined $path;
+    write_atomic_file($path, "restore\n") or die "cannot request output restore\n";
+    return;
+}
+
+sub clear_idle_topology {
+    for my $path (idle_topology_state_path(), idle_topology_restore_request_path()) {
+        unlink $path if defined $path && -e $path;
+    }
+    return;
+}
+
+sub capture_idle_topology {
+    my ($wlr_randr) = @_;
+    return 1 if idle_topology_active();
+    my $state = capture_command($wlr_randr);
+    return 0 if $state eq q{};
+    my @outputs = parse_output_topology($state);
+    return 0 if !@outputs || !grep { $_->{enabled} eq 'yes' } @outputs;
+    return 0 if grep { !output_geometry_complete($_) } @outputs;
+    my $path = idle_topology_state_path();
+    return 0 if !defined $path;
+    my $content = "v1\n";
+    for my $output (sort { $a->{name} cmp $b->{name} } @outputs) {
+        $content .= join("\t", $output->{name}, $output->{enabled},
+            map { $output->{$_} // '-' } qw(mode scale position transform logical_size)) . "\n";
+    }
+    return write_atomic_file($path, $content);
+}
+
+sub load_idle_topology {
+    my $path = idle_topology_state_path();
+    return () if !defined $path || !-r $path || -s $path > 65_536;
+
+    my $content = read_bounded_file($path, 65_536);
+    open my $fh, '<', \$content or return ();
+    my $header = <$fh> // q{};
+    chomp $header;
+    if ($header ne 'v1') {
+        close $fh;
+        return ();
+    }
+
+    my @outputs;
+    my %seen;
+    while (my $line = <$fh>) {
+        chomp $line;
+        my @fields = split /\t/, $line, -1;
+        if (@fields != 7) {
+            close $fh;
+            return ();
+        }
+
+        my ($name, $enabled, $mode, $scale, $position, $transform, $logical_size) = @fields;
+        if (!output_name_safe($name) || $seen{$name}++ || $enabled !~ /\A(?:yes|no)\z/) {
+            close $fh;
+            return ();
+        }
+
+        my $output = {
+            enabled      => $enabled,
+            logical_size => $logical_size,
+            mode         => $mode,
+            name         => $name,
+            position     => $position,
+            scale        => $scale,
+            transform    => $transform,
+        };
+        if (!output_geometry_complete($output)) {
+            close $fh;
+            return ();
+        }
+        push @outputs, $output;
+    }
+    close $fh;
+    return @outputs;
+}
+
+sub restore_idle_topology {
+    my ($wlr_randr) = @_;
+    return 0 if !idle_topology_restore_requested();
+
+    my @saved_outputs = load_idle_topology();
+    if (!@saved_outputs) {
+        clear_idle_topology();
+        die "saved idle topology is invalid; retaining the current outputs\n";
+    }
+    my @enabled_outputs = grep { $_->{enabled} eq 'yes' } @saved_outputs;
+    return 0 if !@enabled_outputs;
+
+    # A DPMS wake may make output objects visible before Labwc has committed
+    # their final geometry. Reapply the captured topology only after the
+    # expected objects exist, then wait for the compositor to report the exact
+    # mode, scale, transform, and logical size before refreshing session chrome.
+    if (!wait_for_idle_outputs($wlr_randr, \@enabled_outputs)) {
+        # An output unplugged while asleep cannot be restored. Abandon the old
+        # connector set and reconcile what is actually connected after wake.
+        my $current = capture_command($wlr_randr);
+        # An empty successful query is not evidence that a replacement
+        # connector is available. Preserve the wake request until one exists.
+        return 0 if !output_snapshot_has_output_head($current);
+        clear_idle_topology();
+        refresh_outputs(q{});
+        return 1;
+    }
+    return 0 if !apply_idle_topology($wlr_randr, \@enabled_outputs);
+    return 0 if !wait_for_idle_topology_commit($wlr_randr, \@enabled_outputs);
+
+    $refresh_snapshot = capture_command($wlr_randr);
+    save_topology($refresh_snapshot);
+    clear_idle_topology();
+    return 1;
+}
+
+sub wait_for_idle_outputs {
+    my ($wlr_randr, $expected_outputs) = @_;
+
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+    while (!session_closing()) {
+        my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+        last if $remaining <= 0;
+        my %current_outputs = map {
+            $_->{name} => $_
+        } parse_output_topology(capture_command_with_timeout($remaining, $wlr_randr));
+        return 1
+          if !grep { !exists $current_outputs{$_->{name}} } @{$expected_outputs};
+        usleep(100_000);
+    }
+
+    return 0;
+}
+
+sub apply_idle_topology {
+    my ($wlr_randr, $expected_outputs) = @_;
+    my %current = map { $_->{name} => $_ } parse_output_topology(capture_command($wlr_randr));
+    # DPMS often preserves the exact geometry. Do not request another modeset
+    # merely because the power-on callback and output-watch both observed wake.
+    my @transaction;
+    for my $output (@{$expected_outputs}) {
+        return 0 if !exists $current{$output->{name}};
+        next if same_idle_output_geometry($current{$output->{name}}, $output);
+        push @transaction, '--output', $output->{name}, '--on',
+            '--mode', $output->{mode}, '--scale', $output->{scale},
+            '--transform', $output->{transform}, '--pos', $output->{position};
+    }
+    return 1 if !@transaction;
+    return apply_output_transaction($wlr_randr, @transaction);
+}
+
+sub wait_for_idle_topology_commit {
+    my ($wlr_randr, $expected_outputs) = @_;
+
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+    while (!session_closing()) {
+        my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+        last if $remaining <= 0;
+        my %current_outputs = map {
+            $_->{name} => $_
+        } parse_output_topology(capture_command_with_timeout($remaining, $wlr_randr));
+        return 1 if idle_topology_matches(\%current_outputs, $expected_outputs);
+        usleep(100_000);
+    }
+
+    return 0;
+}
+
+sub idle_topology_matches {
+    my ($current_outputs, $expected_outputs) = @_;
+
+    for my $expected (@{$expected_outputs}) {
+        my $current = $current_outputs->{ $expected->{name} };
+        return 0 if !defined $current;
+        return 0 if !same_idle_output_geometry($current, $expected);
+    }
+
+    return 1;
+}
+
+sub same_idle_output_geometry {
+    my ($current, $expected) = @_;
+    return 0 if ($current->{enabled} // q{}) ne 'yes';
+    return 0 if !same_output_mode($current->{mode}, $expected->{mode});
+    return 0 if !defined($current->{scale}) || !defined($expected->{scale});
+    return 0 if abs($current->{scale} - $expected->{scale}) > 0.001;
+    return 0 if ($current->{transform} // q{}) ne ($expected->{transform} // q{});
+    return 0 if ($current->{position} // q{}) ne ($expected->{position} // q{});
+    return 0
+      if ($current->{logical_size} // q{}) ne ($expected->{logical_size} // q{});
+    return 1;
+}
+
+sub same_output_mode {
+    my ($left, $right) = @_;
+    return 0 if !valid_output_mode($left) || !valid_output_mode($right);
+
+    my ($left_width, $left_height, $left_hz) =
+      $left =~ /\A(\d+)x(\d+)\@([0-9]+(?:\.[0-9]+)?)Hz\z/;
+    my ($right_width, $right_height, $right_hz) =
+      $right =~ /\A(\d+)x(\d+)\@([0-9]+(?:\.[0-9]+)?)Hz\z/;
+
+    return $left_width == $right_width
+      && $left_height == $right_height
+      && abs($left_hz - $right_hz) < 0.01;
+}
+
+sub parse_output_topology {
+    my ($state) = @_;
+    return () if !defined $state || $state eq q{};
+    my $native = native_snapshot($state);
+    return map { +{%{$_->{geometry}}} } grep { defined $_->{geometry} } @{$native->{heads}}
+      if defined $native;
+    return ();
+}
+
+sub reference_parse_output_topology {
+    my ($state) = @_;
+    return () if !defined $state || $state eq q{};
+
+    my @outputs;
+    my $current;
+    my $finish_current = sub {
+        return if !defined $current;
+        if (
+            $current->{enabled} eq 'yes'
+            && !defined($current->{logical_size})
+        ) {
+            $current->{logical_size} = logical_size_for_output($current);
+        }
+        if (
+            output_name_safe($current->{name})
+            && (
+                $current->{enabled} eq 'no'
+                || output_geometry_complete($current)
+            )
+        ) {
+            push @outputs, $current if output_geometry_complete($current);
+        }
+        return;
+    };
+
+    for my $line (split /\n/, $state) {
+        if ($line =~ /\A([A-Za-z0-9._-]+)\b/) {
+            $finish_current->();
+            $current = {
+                enabled      => 'no',
+                logical_size => undef,
+                mode         => undef,
+                name         => $1,
+                position     => undef,
+                scale        => undef,
+                transform    => undef,
+            };
+            next;
+        }
+        next if !defined $current;
+
+        if ($line =~ /^\s+Enabled:\s+(yes|no)\s*$/i) {
+            $current->{enabled} = lc $1;
+        } elsif ($line =~ /^\s+Position:\s*(-?\d+),\s*(-?\d+)\s*$/) {
+            $current->{position} = "${1},${2}";
+        } elsif ($line =~ /^\s+Scale:\s+([0-9]+(?:\.[0-9]+)?)\s*$/) {
+            $current->{scale} = $1;
+        } elsif ($line =~ /^\s+Transform:\s+([A-Za-z0-9-]+)\s*$/) {
+            $current->{transform} = $1;
+        } elsif ($line =~ /^\s+Logical size:\s+(\d+)x(\d+)\s*$/) {
+            $current->{logical_size} = "${1}x${2}";
+        } elsif ($line =~ /^\s+(\d{1,5})x(\d{1,5})\s+px,\s+([0-9]+(?:\.[0-9]+)?)\s+Hz(?:\s+\(([^)]*)\))?/) {
+            my ($width, $height, $refresh_hz, $flags) = ($1, $2, $3, $4);
+            if (defined $flags && $flags =~ /\bcurrent\b/) {
+                $current->{mode} = sprintf('%sx%s@%sHz', $width, $height, $refresh_hz);
+            }
+        } elsif ($line =~ /^\s+Current mode:\s+(\d{1,5}x\d{1,5}\@[0-9]+(?:\.[0-9]+)?Hz)\s*$/) {
+            $current->{mode} = $1;
+        }
+    }
+    $finish_current->();
+    return @outputs;
+}
+
+sub menu_output {
+    my ($snapshot, $class) = @_;
+    $class //= q{};
+    $class =~ /\A(?:INTERNAL|EXTERNAL)?\z/ or die "invalid menu output class\n";
+    my @active = grep {
+        ($_->{enabled} // q{}) eq 'yes' && valid_output_mode($_->{mode})
+    } parse_output_topology($snapshot);
+    @active or die "no enabled menu output with a current mode\n";
+    if ($class ne q{}) {
+        @active = grep {
+            is_internal_output($_->{name}) == ($class eq 'INTERNAL' ? 1 : 0)
+        } @active;
+        @active or die "requested menu output class is not enabled\n";
+    }
+    # The topology's primary output is at 0,0. When a manual layout has no
+    # such output, use stable connector ordering, never a disabled connector
+    # or an installer-time inventory. Every picker is pinned to this result.
+    @active = sort {
+        (($b->{position} // q{}) eq '0,0') <=> (($a->{position} // q{}) eq '0,0')
+            || $a->{name} cmp $b->{name}
+    } @active;
+    return $active[0]->{name};
+}
+
+sub print_menu_output {
+    my $wlr_randr = find_command('wlr-randr');
+    defined($wlr_randr) or die "wlr-randr is unavailable for menu output selection\n";
+    my $result = run_command(3, 65_536, $wlr_randr);
+    $result->{status} == 0 or die "cannot read the menu output snapshot\n";
+    print menu_output($result->{stdout}, $ENV{LABWC_FUZZEL_OUTPUT_CLASS}) . "\n"
+        or die "cannot write menu output selection\n";
+    return 0;
+}
+
+sub output_geometry_complete {
+    my ($output) = @_;
+    return 0 if !defined $output || !defined $output->{enabled};
+    return 1 if $output->{enabled} eq 'no';
+    return 0 if $output->{enabled} ne 'yes';
+    return 0 if !valid_output_mode($output->{mode});
+    return 0 if !valid_output_scale($output->{scale});
+    return 0 if !valid_output_position($output->{position});
+    return 0 if !valid_output_transform($output->{transform});
+    return 0 if !valid_logical_size($output->{logical_size});
+    return 1;
+}
+
+sub valid_output_mode {
+    my ($mode) = @_;
+    return 0 if !defined $mode
+      || $mode !~ /\A(\d{1,5})x(\d{1,5})\@([0-9]+(?:\.[0-9]+)?)Hz\z/;
+    return $1 > 0 && $2 > 0 && $3 > 0 ? 1 : 0;
+}
+
+sub valid_output_scale {
+    my ($scale) = @_;
+    return 0 if !defined $scale || $scale !~ /\A\d+(?:\.\d+)?\z/;
+    return $scale > 0 && $scale <= 8 ? 1 : 0;
+}
+
+sub valid_output_position {
+    my ($position) = @_;
+    return defined $position
+      && $position =~ /\A-?\d+,-?\d+\z/;
+}
+
+sub valid_output_transform {
+    my ($transform) = @_;
+    return defined $transform
+      && $transform =~ /\A(?:normal|90|180|270|flipped|flipped-(?:90|180|270))\z/;
+}
+
+sub valid_logical_size {
+    my ($logical_size) = @_;
+    return 0 if !defined $logical_size || $logical_size !~ /\A(\d{1,5})x(\d{1,5})\z/;
+    return $1 > 0 && $2 > 0 ? 1 : 0;
+}
+
+sub logical_size_for_output {
+    my ($output) = @_;
+    return '-' if !defined $output || !valid_output_mode($output->{mode});
+    return '-' if !valid_output_scale($output->{scale});
+
+    my ($width, $height) = $output->{mode} =~ /\A(\d+)x(\d+)\@/;
+    if (($output->{transform} // q{}) =~ /\A(?:90|270|flipped-(?:90|270))\z/) {
+        ($width, $height) = ($height, $width);
+    }
+    return join 'x',
+      int(($width / $output->{scale}) + 0.5),
+      int(($height / $output->{scale}) + 0.5);
+}
+
+sub find_command {
+    my ($command_name) = @_;
+    return undef
+      if !defined $command_name
+      || $command_name !~ /\A[A-Za-z0-9._+-]+\z/;
+    my $path = $ENV{PATH}
+      // '__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__:__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin';
+    for my $dir (split /:/, $path) {
+        next
+          if $dir eq q{}
+          || $dir !~ m{\A/}
+          || $dir =~ /[\x00\r\n]/
+          || $dir =~ m{(?:\A|/)\.\.(?:/|\z)};
+        my $candidate = "${dir}/${command_name}";
+        return $candidate if -x $candidate && !-d $candidate;
+    }
+    return undef;
+}
+
+# A bounded, shell-free subprocess with its own process group. Pipes are plain
+# pipe/fork handles: closing them cannot unexpectedly waitpid like open '-|'.
+# Capture limits and wall-clock limits also cover descendants retaining pipes.
+sub run_command {
+    my ($seconds, $limit, @argv) = @_;
+    defined($seconds) && !ref($seconds) && $seconds =~ /\A[0-9]+(?:\.[0-9]+)?\z/
+        && $seconds > 0 && $seconds <= 3600
+        or die "invalid subprocess deadline\n";
+    return Managed::Process::capture_command(
+        argv => \@argv, timeout => $seconds, limit => $limit,
+    );
+}
+
+sub command_deadline {
+    my ($command, @args) = @_;
+    return 15 if $command =~ m{/systemctl\z} && grep { /\A(?:start|stop)\z/ } @args;
+    return 5;
+}
+
+sub capture_command {
+    my ($command, @args) = @_;
+    my $result = run_command(command_deadline($command, @args), 1_048_576, $command, @args);
+    return $result->{status} == 0 ? $result->{stdout} : q{};
+}
+
+sub run_command_capture_stderr {
+    my ($command, @args) = @_;
+    my $result = run_command(command_deadline($command, @args), 1_048_576, $command, @args);
+    return ($result->{status} == 0 ? 1 : 0,
+        substr($result->{stderr}, 0, 8192) . ($result->{error} || q{}));
+}
+
+sub run_quiet_command {
+    my ($command, @args) = @_;
+    my ($ok) = run_command_capture_stderr($command, @args);
+    return $ok;
+}
+
+sub run_optional {
+    my ($command_name, @args) = @_;
+    my $command = find_command($command_name);
+    return 0 if !defined $command;
+    # Power requests use the same bounded command path and transaction journal
+    # as geometry updates; callers already hold output-refresh.lock.
+    return apply_output_transaction($command, @args) if $command_name eq 'wlopm';
+    return run_quiet_command($command, @args);
+}
+
+sub connected_outputs {
+    my (@state_lines) = @_;
+    my $native = native_snapshot(join("\n", @state_lines));
+    return map { $_->{name} } @{$native->{heads}} if defined $native;
+    return ();
+}
+
+sub reference_connected_outputs {
+    my (@state_lines) = @_;
+    my @names;
+
+    for my $line (@state_lines) {
+        next if $line =~ /^\s*$/ || $line =~ /^[[:space:]]/;
+        my ($output_name) = split /[[:space:]]+/, $line, 2;
+        next if !output_name_safe($output_name);
+        push @names, $output_name;
+    }
+    return @names;
+}
+
+sub output_name_safe {
+    my ($output_name) = @_;
+    return defined $output_name && $output_name =~ /\A[A-Za-z0-9._-]+\z/;
+}
+
+sub is_internal_output {
+    my ($output_name) = @_;
+    my @prefixes = split /[[:space:]]+/, ($defaults{LABWC_OUTPUT_INTERNAL_PREFIXES} // 'eDP LVDS DSI');
+    for my $prefix (@prefixes) {
+        next if $prefix eq q{};
+        return 1 if $output_name =~ /\A\Q$prefix\E(?:-|[0-9])/;
+    }
+    return 0;
+}
+
+sub is_hdmi_output {
+    my ($output_name) = @_;
+    return defined $output_name && $output_name =~ /\AHDMI(?:-|[0-9])/;
+}
+
+sub is_wired_external_output {
+    my ($output_name) = @_;
+    return is_hdmi_output($output_name)
+      || (defined $output_name && $output_name =~ /\A(?:DP|DisplayPort)(?:-|[0-9])/);
+}
+
+sub output_modes {
+    my ($state_lines, $output_name) = @_;
+    my $native = native_snapshot(join("\n", @{$state_lines}));
+    if (defined $native) {
+        for my $head (@{$native->{heads}}) {
+            return map { +{%{$_}} } @{$head->{modes}} if $head->{name} eq $output_name;
+        }
+        return ();
+    }
+    return ();
+}
+
+sub reference_output_modes {
+    my ($state_lines, $output_name) = @_;
+    my @modes;
+    my $in_output = 0;
+
+    for my $line (@{$state_lines}) {
+        if ($line =~ /^\Q$output_name\E(?:[[:space:]]|\z)/) {
+            $in_output = 1;
+            next;
+        }
+        if ($line !~ /^[[:space:]]/ && $in_output) {
+            last;
+        }
+        next if !$in_output;
+        next if $line !~ /^\s+(\d+)x(\d+)\s+px,\s+([0-9.]+)\s+Hz\b(.*)$/;
+
+        my ($width, $height, $hz, $flags) = ($1, $2, $3, $4 // q{});
+        my $size = "${width}x${height}";
+        push @modes, {
+            area       => $width * $height,
+            flags      => $flags,
+            hz         => $hz + 0,
+            preferred  => ($flags =~ /preferred/) ? 1 : 0,
+            rounded_hz => int(($hz + 0) + 0.5),
+            size       => $size,
+            value      => sprintf('%s@%sHz', $size, $hz),
+        };
+    }
+
+    return @modes;
+}
+
+sub mode_for_output {
+    my ($state_lines, $output_name) = @_;
+    my @modes = output_modes($state_lines, $output_name);
+    return undef if !@modes;
+
+    my $output_class = is_internal_output($output_name) ? 'INTERNAL' : 'EXTERNAL';
+    my $preferred_width =
+      optional_uint($defaults{"LABWC_OUTPUT_${output_class}_PREFERRED_WIDTH"});
+    my $preferred_height =
+      optional_uint($defaults{"LABWC_OUTPUT_${output_class}_PREFERRED_HEIGHT"});
+    my $preferred_hz =
+      optional_uint($defaults{"LABWC_OUTPUT_${output_class}_PREFERRED_REFRESH_HZ"});
+    my $fallback_hz      = optional_uint($defaults{LABWC_OUTPUT_FALLBACK_REFRESH_HZ});
+
+    if (defined $preferred_width && defined $preferred_height) {
+        my $preferred_size = "${preferred_width}x${preferred_height}";
+        my @size_matches = grep { $_->{size} eq $preferred_size } @modes;
+        if (@size_matches) {
+            if (defined $preferred_hz) {
+                my ($exact_mode) = grep { $_->{rounded_hz} == $preferred_hz } @size_matches;
+                return $exact_mode->{value} if defined $exact_mode;
+            }
+
+            my ($preferred_mode) = grep { $_->{preferred} } @size_matches;
+            return $preferred_mode->{value} if defined $preferred_mode;
+
+            my $fallback_mode = best_mode(\@size_matches, $fallback_hz);
+            return $fallback_mode->{value} if defined $fallback_mode;
+        }
+    }
+
+    my ($connector_preferred_mode) = grep { $_->{preferred} } @modes;
+    if (defined $connector_preferred_mode) {
+        return $connector_preferred_mode->{value}
+          if !defined($fallback_hz) || $connector_preferred_mode->{rounded_hz} >= $fallback_hz;
+    }
+
+    if (defined $fallback_hz) {
+        my @refresh_capable_modes = grep { $_->{rounded_hz} >= $fallback_hz } @modes;
+        if (@refresh_capable_modes) {
+            my $largest_refresh_capable_area = 0;
+            for my $mode (@refresh_capable_modes) {
+                $largest_refresh_capable_area = $mode->{area}
+                  if $mode->{area} > $largest_refresh_capable_area;
+            }
+            my @largest_refresh_capable_modes = grep {
+                $_->{area} == $largest_refresh_capable_area
+            } @refresh_capable_modes;
+            my $refresh_capable_mode = best_mode(\@largest_refresh_capable_modes, $fallback_hz);
+            return $refresh_capable_mode->{value} if defined $refresh_capable_mode;
+        }
+    }
+
+    my $largest_area = 0;
+    for my $mode (@modes) {
+        $largest_area = $mode->{area} if $mode->{area} > $largest_area;
+    }
+    my @largest_modes = grep { $_->{area} == $largest_area } @modes;
+    my $largest_mode = best_mode(\@largest_modes, $fallback_hz);
+    return $largest_mode->{value} if defined $largest_mode;
+
+    return undef;
+}
+
+sub logical_width_for_output {
+    my ($output_mode, $output_name, $transform) = @_;
+    my $logical_size = logical_size_for_output({
+        mode      => $output_mode,
+        scale     => scale_for_output($output_name),
+        transform => $transform // 'normal',
+    });
+    return 0 if !valid_logical_size($logical_size);
+    my ($width) = split /x/, $logical_size;
+    return int($width);
+}
+
+sub optional_uint {
+    my ($value) = @_;
+    return undef if !defined $value || $value !~ /\A\d{1,6}\z/;
+    return int($value);
+}
+
+sub best_mode {
+    my ($modes, $preferred_hz) = @_;
+    return undef if !@{$modes};
+
+    my @sorted = sort {
+        mode_sort_key($a, $preferred_hz) <=> mode_sort_key($b, $preferred_hz)
+          ||
+        $b->{hz} <=> $a->{hz}
+    } @{$modes};
+
+    return $sorted[0];
+}
+
+sub mode_sort_key {
+    my ($mode, $preferred_hz) = @_;
+    return 0 if !defined $preferred_hz;
+    return abs($mode->{rounded_hz} - $preferred_hz);
+}
+
+sub scale_for_output {
+    my ($output_name) = @_;
+    my $scale_value;
+
+    if (is_internal_output($output_name)) {
+        $scale_value = $defaults{LABWC_OUTPUT_INTERNAL_SCALE} // $defaults{LABWC_OUTPUT_SCALE} // '1';
+    } else {
+        $scale_value = $defaults{LABWC_OUTPUT_EXTERNAL_SCALE} // $defaults{LABWC_OUTPUT_SCALE} // '1';
+    }
+
+    return '1'
+      if $scale_value !~ /\A\d+(?:\.\d+)?\z/
+      || $scale_value < 0.5
+      || $scale_value > 3;
+    return $scale_value;
+}
+
+sub output_change_is_transient {
+    my ($diagnostic) = @_;
+    return 0 if !defined $diagnostic || $diagnostic eq q{};
+    return $diagnostic =~ /
+      Atomic[ ]commit[ ]failed
+      |Device[ ]or[ ]resource[ ]busy
+      |Resource[ ]busy
+      |No[ ]such[ ]output
+      |not[ ]found
+      |disconnected
+      |output[ ]is[ ]not[ ]available
+    /ix ? 1 : 0;
+}
+
+sub output_is_present {
+    my ($wlr_randr, $output_name) = @_;
+    return 0 if !output_name_safe($output_name);
+    my $state = capture_command($wlr_randr);
+    return 0 if $state eq q{};
+    return grep { $_ eq $output_name } connected_outputs(split /\n/, $state);
+}
+
+sub apply_output_change {
+    my ($wlr_randr, $output_name, @args) = @_;
+
+    return 'stopping' if !session_is_active();
+    my ($ok, $diagnostic) = run_command_capture_stderr($wlr_randr, @args);
+    return 'applied' if $ok;
+    return 'gone' if !output_is_present($wlr_randr, $output_name);
+    return 'failed' if !output_change_is_transient($diagnostic);
+
+    # EBUSY means the KMS page-flip state changed while this request was in
+    # flight. Replaying the same argv can queue another nonblocking commit
+    # behind the pending i915 flip; the next event must take a fresh snapshot.
+    return 'transient';
+}
+
+# Send only changed fields for an already active connector. Position and scale
+# changes must not also request an unchanged mode or another enable operation.
+sub output_plan_arguments {
+    my ($current, $plan) = @_;
+    output_name_safe($plan->{name}) or die "unsafe output name\n";
+    my $active = defined($current) && ($current->{enabled} // q{}) eq 'yes';
+    my $scale = scale_for_output($plan->{name});
+    my @changes;
+    push @changes, '--on' if !$active;
+    push @changes, '--mode', $plan->{mode}
+        if defined($plan->{mode}) && $plan->{mode} ne q{}
+           && (!$active || !same_output_mode($current->{mode}, $plan->{mode}));
+    push @changes, '--scale', $scale
+        if !$active || !defined($current->{scale}) || abs($current->{scale} - $scale) > 0.001;
+    push @changes, '--pos', $plan->{position}
+        if !$active || ($current->{position} // q{}) ne ($plan->{position} // q{});
+    return @changes ? ('--output', $plan->{name}, @changes) : ();
+}
+
+sub output_plan_is_current {
+    my ($current, $plan) = @_;
+    return 0 if !defined $current || !defined $plan;
+    return 0 if ($current->{enabled} // q{}) ne 'yes';
+    # An unspecified mode is not a request to change the current mode.
+    # Treat it exactly like the commit builder, which omits --mode in this case.
+    return 0 if defined($plan->{mode}) && $plan->{mode} ne q{}
+        && !same_output_mode($current->{mode}, $plan->{mode});
+    return 0 if ($current->{position} // q{}) ne ($plan->{position} // q{});
+    my $wanted_scale = scale_for_output($plan->{name});
+    return 0 if !defined $current->{scale};
+    return abs($current->{scale} - $wanted_scale) <= 0.001 ? 1 : 0;
+}
+
+sub enable_output {
+    my ($wlr_randr, $output_name, $output_mode, $output_position) = @_;
+    return 0 if !output_name_safe($output_name);
+    return 0
+      if !defined $output_position
+      || $output_position !~ /\A-?\d+,-?\d+\z/;
+
+    my $output_scale = scale_for_output($output_name);
+    my @base_args =
+      ('--output', $output_name, '--on', '--scale', $output_scale, '--pos', $output_position);
+
+    if (defined $output_mode && $output_mode ne q{}) {
+        my $result = apply_output_change(
+            $wlr_randr,
+            $output_name,
+            @base_args[0 .. 2],
+            '--mode', $output_mode,
+            @base_args[3 .. $#base_args],
+        );
+        # A preferred connector can disappear between inventory and commit.
+        # Abort the whole plan so fallback outputs remain enabled; treating a
+        # vanished preferred output as success can otherwise turn eDP off and
+        # leave the session with no usable scanout.
+        return 1 if $result eq 'applied';
+        return 0 if $result eq 'gone';
+        return 0 if $result eq 'stopping' || $result eq 'transient';
+    }
+
+    my $result = apply_output_change($wlr_randr, $output_name, @base_args);
+    return 1 if $result eq 'applied';
+    return 0 if $result eq 'gone';
+    warn "warning: managed output activation failed for ${output_name}\n"
+      if $result eq 'failed';
+    return 0;
+}
+
+sub disable_output {
+    my ($wlr_randr, $output_name) = @_;
+    return if !output_name_safe($output_name);
+    my $result = apply_output_change(
+        $wlr_randr,
+        $output_name,
+        '--output', $output_name, '--off',
+    );
+    warn "warning: managed output deactivation failed for ${output_name}\n"
+      if $result eq 'failed';
+    return;
+}
+
+sub topology_changed {
+    my ($state_before, $state_after) = @_;
+    return 0 if $state_before eq q{} || $state_after eq q{};
+    return normalized_state($state_before) ne normalized_state($state_after) ? 1 : 0;
+}
+
+sub normalized_state {
+    my ($state) = @_;
+    my @lines = map {
+        my $line = $_;
+        $line =~ s/\s+$//;
+        $line;
+    } split /\n/, $state;
+    return join "\n", @lines;
+}
+
+sub refresh_output_chrome {
+    my ($delay_us) = @_;
+    return if !session_is_active();
+    return if !session_is_wayland_active();
+    $delay_us = 300_000 if !defined $delay_us || $delay_us !~ /\A\d+\z/;
+    usleep($delay_us);
+    return if !session_is_active();
+    # Systemd owns these chrome PIDs and serializes each replacement, so this
+    # helper never needs to signal a compositor or application process.
+    refresh_waybar();
+    refresh_dock();
+    return;
+}
+
+sub refresh_output_chrome_after_dpms {
+    return if !session_is_active();
+    return if !session_is_wayland_active();
+    usleep(300_000);
+    return if !session_is_active();
+    refresh_waybar();
+    refresh_dock();
+    return;
+}
+
+sub topology_restart_delay_us {
+    my ($selected_output, @outputs_to_disable) = @_;
+    my $delay_us = 300_000;
+
+    return $delay_us if !defined $selected_output || !is_internal_output($selected_output);
+    return $delay_us if !grep { !is_internal_output($_) } @outputs_to_disable;
+
+    my $extra_delay_seconds = optional_uint($defaults{LABWC_OUTPUT_INTERNAL_REFRESH_DELAY_SECONDS});
+    $extra_delay_seconds = 1 if !defined $extra_delay_seconds;
+    $extra_delay_seconds = 5 if $extra_delay_seconds > 5;
+    return $delay_us + ($extra_delay_seconds * 1_000_000);
+}
+
+sub session_is_wayland_active {
+    return 0 if !session_is_active();
+    return 1 if defined $ENV{WAYLAND_DISPLAY} && $ENV{WAYLAND_DISPLAY} ne q{};
+    return 1 if defined $ENV{SWAYSOCK} && $ENV{SWAYSOCK} ne q{};
+    return (($ENV{XDG_SESSION_TYPE} // q{}) eq 'wayland') ? 1 : 0;
+}
+
+sub session_closing {
+    my $runtime = $ENV{XDG_RUNTIME_DIR} // q{};
+    # All managed clients use the validated user runtime directory. Never
+    # issue display or service mutations with an absent/unsafe runtime.
+    return 1 if $runtime !~ m{\A/} || $runtime =~ /[\x00\r\n]/
+        || $runtime =~ m{(?:\A|/)\.\.(?:/|\z)};
+    my $marker = "$runtime/labwc-session-closing";
+    return (-e $marker || -l $marker) ? 1 : 0;
+}
+
+sub session_is_active {
+    return 0 if session_closing();
+    my $systemctl = find_command('systemctl');
+    return 0 if !defined $systemctl;
+    return run_quiet_command(
+        $systemctl,
+        '--user', '--quiet', 'is-active', 'labwc-session.target',
+    ) ? 1 : 0;
+}
+
+sub enabled_setting {
+    my ($value) = @_;
+    return 1 if !defined $value;
+    return $value =~ /\A(?:true|yes|1|on)\z/i ? 1 : 0;
+}
+
+sub refresh_waybar {
+    return if !session_is_active();
+    return if !enabled_setting($defaults{LABWC_ENABLE_WAYBAR});
+
+    my $systemctl = find_command('systemctl');
+    return if !defined $systemctl;
+
+    # Waybar owns output hotplug. Starting an active unit is idempotent;
+    # never tear down every bar when a connector changes.
+    run_quiet_command(
+        $systemctl,
+        '--user', '--no-block', 'start', 'waybar.service',
+    );
+    return;
+}
+
+sub dock_active_state {
+    my ($systemctl) = @_;
+    return undef if !defined $systemctl;
+
+    my $dock_state = capture_command(
+        $systemctl,
+        '--user', 'show', '--property=ActiveState', '--value', 'crystal-dock.service',
+    );
+    $dock_state =~ s/\s+\z//;
+    return $dock_state =~ /\A(?:active|activating|deactivating|failed|inactive|reloading)\z/
+      ? $dock_state
+      : undef;
+}
+
+sub prepare_dock_for_output_change {
+    my ($restore_after_change) = @_;
+    return 0 if !session_is_active();
+
+    my $systemctl = find_command('systemctl');
+    return 0 if !defined $systemctl;
+    my $dock_state = dock_active_state($systemctl);
+    return 0 if !defined $dock_state;
+
+    # Attach to an existing start or stop job instead of replacing it. A
+    # restart issued while ExecStartPre is still activating would terminate
+    # that control process and can leave the unit with result=signal.
+    if ($dock_state eq 'activating') {
+        # At session startup the dock's start job is ordered after our READY.
+        # Joining that job here would wait for our own readiness notification.
+        if ($initial_refresh_context) {
+            # READY releases the dependent dock job. Schedule exactly one
+            # fresh reconciliation afterwards; never replay the old argv.
+            $initial_dock_deferred = 1;
+            return 0;
+        }
+        run_quiet_command(
+            $systemctl,
+            '--user', 'start', 'crystal-dock.service',
+        );
+        $dock_state = dock_active_state($systemctl);
+    } elsif ($dock_state eq 'deactivating') {
+        run_quiet_command(
+            $systemctl,
+            '--user', 'stop', 'crystal-dock.service',
+        );
+        $dock_state = dock_active_state($systemctl);
+    }
+    return 0 if !defined $dock_state;
+
+    if ($dock_state eq 'active') {
+        $dock_restore_requested = 1 if $restore_after_change;
+        return 0 if !run_quiet_command(
+            $systemctl,
+            '--user', 'stop', 'crystal-dock.service',
+        );
+        $dock_restore_requested = 1 if $restore_after_change;
+        return 1;
+    }
+    if ($dock_state eq 'inactive' || $dock_state eq 'failed') {
+        $dock_restore_requested = 1 if $restore_after_change;
+        return 1;
+    }
+
+    return 0;
+}
+
+sub refresh_dock {
+    my ($only_if_missing) = @_;
+    return if !session_is_active();
+    my $systemctl = find_command('systemctl');
+    return if !defined $systemctl;
+
+    my $dock_state = dock_active_state($systemctl);
+    return if !defined $dock_state;
+
+    # Output handling is deliberately limited to these independent chrome
+    # units. Destructive output transitions synchronously stop an active dock
+    # first; this post-change request only restores or intentionally refreshes
+    # a stable service.
+    my $verb;
+    if ($dock_state eq 'active') {
+        return if $only_if_missing;
+        $verb = 'restart';
+    } elsif ($dock_state eq 'inactive' || $dock_state eq 'failed') {
+        $verb = 'start';
+    } else {
+        return;
+    }
+
+    run_quiet_command(
+        $systemctl,
+        '--user', '--no-block', $verb, 'crystal-dock.service',
+    );
+    return;
+}
+
+sub run_refresh_action {
+    my ($requested_mode) = @_;
+    $requested_mode //= q{};
+    return $requested_mode eq '--idle-topology-active' ? 1 : 0 if !session_is_active();
+    return with_refresh_lock(sub {
+        $dock_restore_requested = 0;
+        $refresh_snapshot = q{};
+        my $result;
+        my $ok = eval {
+            $result = refresh_outputs($requested_mode);
+            if (($requested_mode eq q{} || $requested_mode eq '--dpms-on'
+                    || $requested_mode eq '--restore-idle-topology') && !idle_topology_active()) {
+                # Never drive workspace policy from a stale saved snapshot.
+                reconcile_workspace_policy($refresh_snapshot);
+            }
+            1;
+        };
+        my $error = $@;
+        if (!$ok) {
+            # Restore chrome even when a mode commit or state write fails;
+            # never start it back up during session teardown.
+            eval {
+                refresh_dock() if $dock_restore_requested && session_is_active()
+                    && !idle_topology_active();
+                1;
+            };
+            die $error;
+        }
+        return $result ? 0 : 1 if $requested_mode eq '--idle-topology-active';
+        if (($result || $dock_restore_requested) && !idle_topology_active()) {
+            refresh_output_chrome($result > 1 ? $result : 300_000);
+        } elsif (!$initial_refresh_context && !idle_topology_active()
+                && snapshot_has_current_output($refresh_snapshot)) {
+            # Recover a dock skipped by its startup output condition, without
+            # restarting a running dock or issuing another modeset.
+            refresh_dock(1);
+        }
+        return $requested_mode eq '--restore-idle-topology' && !$result ? 1 : 0;
+    });
+}
+
+sub sync_workspace_directory {
+    my ($directory) = @_;
+    sysopen my $fh, $directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW
+        or die "cannot open workspace configuration directory\n";
+    $fh->sync or die "cannot sync workspace configuration directory\n";
+    close $fh or die "cannot close workspace configuration directory\n";
+}
+
+sub snapshot_has_current_output {
+    my ($snapshot) = @_;
+    return scalar grep { ($_->{enabled} // q{}) eq 'yes' && valid_output_mode($_->{mode}) }
+        parse_output_topology($snapshot);
+}
+
+sub reconcile_workspace_policy {
+    my ($snapshot) = @_;
+    return if !defined($snapshot) || $snapshot eq q{};
+    my @active = grep { ($_->{enabled} // q{}) eq 'yes' && valid_output_mode($_->{mode}) }
+        parse_output_topology($snapshot);
+    return if !@active; # Never reinterpret DPMS or missing topology as undocking.
+    my $external = grep { !is_internal_output($_->{name}) } @active;
+    my $key = $external ? 'LABWC_WORKSPACE_COUNT_EXTERNAL' : 'LABWC_WORKSPACE_COUNT_INTERNAL';
+    my $count = $defaults{$key} // q{};
+    $count =~ /\A(?:[1-9]|1[0-2])\z/ or die "invalid $key workspace policy\n";
+
+    # Labwc's documented per-user rc.xml is a package interface. Workspaces
+    # span all outputs; external-enabled topology selects one native count.
+    my $home = $ENV{HOME} // q{};
+    $home =~ m{\A/[^\x00\r\n]+\z} && $home !~ m{(?:\A|/)\.\.?(?:/|\z)}
+        or die "unsafe desktop account home for workspace policy\n";
+    my $directory = "$home/.config/labwc";
+    for my $parent ($home, "$home/.config", $directory) {
+        my @meta = lstat($parent);
+        @meta && -d _ && !-l _ && $meta[4] == $< && !($meta[2] & 0022)
+            or die "unsafe workspace configuration ancestry\n";
+    }
+    my $path = "$directory/rc.xml";
+    my $recovery = "$directory/.workspace-policy.previous.xml";
+    !-e $recovery && !-l $recovery
+        or die "workspace outcome unknown; inspect retained recovery at $recovery before retry\n";
+    sysopen my $fh, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK
+        or die "cannot open workspace configuration\n";
+    my @before = stat($fh);
+    @before && -f $fh && $before[4] == $< && $before[3] == 1
+        && !($before[2] & 0022) && $before[7] <= 1_048_576
+        or die "unsafe workspace configuration metadata\n";
+    my $source = q{};
+    while (length($source) <= 1_048_576) {
+        my $read = sysread($fh, my $chunk, 16_384);
+        if (!defined $read) { next if $!{EINTR}; die "cannot read workspace configuration\n"; }
+        last if !$read;
+        $source .= $chunk;
+    }
+    my @after = stat($fh);
+    close $fh or die "cannot close workspace configuration\n";
+    length($source) <= 1_048_576 && $source !~ /\x00|<!\s*(?:DOCTYPE|ENTITY)\b/i
+        && join(':', @before[0,1,7,9,10]) eq join(':', @after[0,1,7,9,10])
+        or die "workspace configuration is oversized, indirect or changed during read\n";
+    # Only reuse a fully checked, byte-identical XML generation and count.
+    # An edited file, a changed desired count or retained recovery state still
+    # follows the complete validation and publication path.
+    return if defined($workspace_verified_source) && $source eq $workspace_verified_source
+        && $count eq $workspace_verified_count;
+    require XML::LibXML;
+    my $parser = XML::LibXML->new(no_network => 1, load_ext_dtd => 0, expand_entities => 0);
+    my $document = $parser->load_xml(string => $source);
+    my @numbers = $document->findnodes('/labwc_config/desktops/number');
+    my @names = $document->findnodes('/labwc_config/desktops/names');
+    @numbers == 1 && @names == 1 or die "ambiguous native workspace configuration\n";
+    my $current = $numbers[0]->textContent();
+    $current =~ /\A(?:[1-9]|1[0-2])\z/ or die "invalid native workspace count\n";
+    if ($current == $count) {
+        ($workspace_verified_source, $workspace_verified_count) = ($source, $count);
+        return;
+    }
+    my @old_names = $names[0]->findnodes('./name');
+    @old_names == $current or die "workspace names differ from the managed numeric policy\n";
+    for my $index (0 .. $#old_names) {
+        $old_names[$index]->textContent() eq '' . ($index + 1)
+            or die "custom workspace names require an explicit operator policy\n";
+    }
+    $numbers[0]->removeChildNodes();
+    $numbers[0]->appendText($count);
+    $names[0]->removeChildNodes();
+    for my $index (1 .. $count) {
+        my $name = $document->createElement('name');
+        $name->appendText($index);
+        $names[0]->appendChild($name);
+    }
+    my @identity = lstat($path);
+    @identity && !-l _ && join(':', @before[0,1,7,9,10]) eq join(':', @identity[0,1,7,9,10])
+        or die "workspace configuration identity changed before publication\n";
+    my $labwc = '__INSTALLER_PATH_DIR_USR_BIN__/labwc';
+    -x $labwc or die "native Labwc reconfiguration command is unavailable\n";
+    write_atomic_file($recovery, $source) or die "cannot retain previous workspace configuration\n";
+    sync_workspace_directory($directory);
+    my $published = $document->toString();
+    write_atomic_file($path, $published) or die "cannot publish workspace configuration\n";
+    sync_workspace_directory($directory);
+    my $result = run_command(5, 65_536, $labwc, '--reconfigure');
+    $result->{status} == 0
+        or die "workspace reload outcome unknown; retain $recovery and do not retry automatically\n";
+    unlink $recovery or die "cannot retire acknowledged workspace recovery file\n";
+    sync_workspace_directory($directory);
+    ($workspace_verified_source, $workspace_verified_count) = ($published, $count);
+    return;
+}
+
+sub apply_output_policy {
+    # Idle gating/restoration belongs to refresh_outputs under ONE lock, not a
+    # probe followed by a second independently locked action.
+    # A rejected policy transaction leaves the subscribed owner alive.
+    # If there is still a working display, wait for a new event; otherwise
+    # defer recovery through the existing slow observation timer. Every retry
+    # obtains a fresh snapshot; never replay an uncertain modeset.
+    my $ok = eval { run_refresh_action(q{}); 1 };
+    if (!$ok) {
+        warn "warning: output reconciliation failed: $@";
+        return 0 if !session_is_active() || idle_topology_active();
+        my $wayland_info = find_command('wayland-info');
+        return 0 if !defined $wayland_info;
+        return wayland_snapshot_has_current_output(
+            capture_command_with_timeout(2, $wayland_info)) ? 0 : 1;
+    }
+    return session_is_active() && !idle_topology_active()
+        && !snapshot_has_current_output($refresh_snapshot) ? 1 : 0;
+}
+
+sub wayland_snapshot_has_current_output {
+    my ($snapshot) = @_;
+    return 0 if !defined $snapshot || length $snapshot > 1_048_576;
+
+    my $in_wayland_output = 0;
+    for my $line (split /\n/, $snapshot) {
+        $line =~ s/^\s+//;
+        $line =~ s/\s+$//;
+        if ($line =~ /\Ainterface:\s+'wl_output',/) {
+            $in_wayland_output = 1;
+            next;
+        }
+        if ($line =~ /\Ainterface:/) {
+            $in_wayland_output = 0;
+            next;
+        }
+        next if !$in_wayland_output || $line !~ /\Aflags:\s*(.*)\z/;
+        return 1 if $1 =~ /(?:\A|\s)current(?:\s|\z)/;
+    }
+    return 0;
+}
+
+sub output_snapshot_has_output_head {
+    my ($snapshot) = @_;
+    return 0 if !defined $snapshot || length $snapshot > 1_048_576;
+    for my $line (split /\n/, $snapshot) {
+        next if $line eq q{} || $line =~ /^\s/;
+        return 1 if $line =~ /\A[A-Za-z0-9._-]+(?:\s|\z)/;
+    }
+    return 0;
+}
+
+sub capture_command_with_timeout {
+    my ($seconds, $command, @args) = @_;
+    return q{} if !defined($seconds) || $seconds <= 0 || !defined($command);
+    my $result = run_command($seconds, 1_048_576, $command, @args);
+    return $result->{status} == 0 ? $result->{stdout} : q{};
+}
+
+sub wait_for_wayland_output {
+    my ($repair_output_policy, $refresh_current) = @_;
+    my $wayland_info = find_command('wayland-info');
+    return 1 if !defined $wayland_info;
+
+    my $wlr_randr;
+    if ($repair_output_policy) {
+        $wlr_randr = find_command('wlr-randr');
+        return 1 if !defined $wlr_randr;
+    }
+
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 10;
+    my $output_policy_applied = 0;
+    while (!session_closing()) {
+        my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+        last if $remaining <= 0;
+
+        my $wayland_snapshot = capture_command_with_timeout(
+            $remaining,
+            $wayland_info,
+        );
+        if (wayland_snapshot_has_current_output($wayland_snapshot)) {
+            # Initial watcher startup owns the first reconciliation even if
+            # Labwc already has a current head. Do not repeat a repair that
+            # was needed earlier in this same readiness transaction.
+            run_refresh_action(q{}) if $refresh_current && !$output_policy_applied;
+            return 0;
+        }
+
+        $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+        last if $remaining <= 0;
+        if (
+            $repair_output_policy
+            && !$output_policy_applied
+            && output_snapshot_has_output_head(
+                capture_command_with_timeout($remaining, $wlr_randr)
+            )
+        ) {
+            $output_policy_applied = 1;
+            run_refresh_action(q{});
+            next;
+        }
+
+        my $sleep_seconds = $remaining < 0.1 ? $remaining : 0.1;
+        sleep($sleep_seconds) if $sleep_seconds > 0;
+    }
+
+    return 1 if session_closing();
+    my $severity = $refresh_current ? 'warning' : 'fatal';
+    print STDERR
+      "$severity: Labwc did not expose a client-visible Wayland output with a current mode within 10 seconds\n";
+    return 1;
+}
+
+sub debounce_seconds {
+    my $value = $defaults{LABWC_OUTPUT_HOTPLUG_DEBOUNCE_SECONDS} // '2';
+    return 2 if $value !~ /\A\d+\z/ || $value > 30;
+    return int($value);
+}
+
+sub usage {
+    print STDERR <<'USAGE';
+usage: labwc-output-watch [--session-watch|--skip-initial-refresh|--refresh|--dpms-off|--dpms-on|--idle-topology-active|--restore-idle-topology|--wait-for-output|--wait-for-current-output|--menu-output]
+USAGE
+    return 64;
+}
+
+sub parse_invocation {
+    my (@args) = @_;
+    return Labwc::Output::Invocation->new(action => 'watch') if !@args;
+    return undef if @args != 1;
+
+    my %actions = (
+        '--dpms-off'                 => 'dpms-off',
+        '--dpms-on'                  => 'dpms-on',
+        '--idle-topology-active'     => 'idle-topology-active',
+        '--refresh'                  => 'refresh',
+        '--restore-idle-topology'    => 'restore-idle-topology',
+        '--wait-for-current-output'  => 'wait-for-current-output',
+        '--wait-for-output'          => 'wait-for-output',
+        '--menu-output'              => 'menu-output',
+    );
+    if ($args[0] eq '--skip-initial-refresh') {
+        return Labwc::Output::Invocation->new(
+            action               => 'watch',
+            skip_initial_refresh => 1,
+        );
+    }
+    if ($args[0] eq '--session-watch') {
+        return Labwc::Output::Invocation->new(action => 'watch', notify_ready => 1);
+    }
+    return undef if !exists $actions{$args[0]};
+    return Labwc::Output::Invocation->new(action => $actions{$args[0]});
+}
+
+sub main {
+    my (@args) = @_;
+    if (@args == 1 && ($args[0] eq '--help' || $args[0] eq '-h')) {
+        usage();
+        return 0;
+    }
+    my $invocation = parse_invocation(@args);
+    return usage() if !defined $invocation;
+
+    %defaults = load_defaults('__INSTALLER_PATH_DIR_ETC__/labwc/desktop.conf');
+    apply_env_overrides(
+        \%defaults,
+        qw(
+          LABWC_ENABLE_WAYBAR
+          LABWC_OUTPUT_EXTERNAL_PREFERRED_HEIGHT
+          LABWC_OUTPUT_EXTERNAL_PREFERRED_REFRESH_HZ
+          LABWC_OUTPUT_EXTERNAL_PREFERRED_WIDTH
+          LABWC_OUTPUT_EXTERNAL_SCALE
+          LABWC_OUTPUT_FALLBACK_REFRESH_HZ
+          LABWC_OUTPUT_HOTPLUG_DEBOUNCE_SECONDS
+          LABWC_OUTPUT_INTERNAL_PREFERRED_HEIGHT
+          LABWC_OUTPUT_INTERNAL_PREFERRED_REFRESH_HZ
+          LABWC_OUTPUT_INTERNAL_PREFERRED_WIDTH
+          LABWC_OUTPUT_INTERNAL_PREFIXES
+          LABWC_OUTPUT_INTERNAL_REFRESH_DELAY_SECONDS
+          LABWC_OUTPUT_INTERNAL_SCALE
+          LABWC_OUTPUT_POLICY
+          LABWC_OUTPUT_SCALE
+        )
+    );
+
+    my $action = $invocation->action();
+    return print_menu_output() if $action eq 'menu-output';
+    return run_refresh_action(q{}) if $action eq 'refresh';
+    return run_refresh_action('--dpms-off') if $action eq 'dpms-off';
+    return run_refresh_action('--dpms-on') if $action eq 'dpms-on';
+    return run_refresh_action('--idle-topology-active')
+      if $action eq 'idle-topology-active';
+    return run_refresh_action('--restore-idle-topology')
+      if $action eq 'restore-idle-topology';
+    return wait_for_wayland_output(1) if $action eq 'wait-for-output';
+    return wait_for_wayland_output(0) if $action eq 'wait-for-current-output';
+
+    my $udevadm = find_command('udevadm');
+    my $notify_pending = $invocation->notify_ready();
+    return Labwc::Output::Watcher->new(
+        apply_policy         => sub {
+            if ($notify_pending) {
+                # Watcher::run has subscribed before entering this callback.
+                # Keep the same event owner through initial reconciliation and
+                # readiness, so queued hotplug events cannot slip between them.
+                $initial_refresh_context = 1;
+                my $output_status;
+                my $ok = eval {
+                    # Repair once if output heads exist but none have a
+                    # client-visible current mode. Ordinary startup also
+                    # converges the layout once before clients connect.
+                    $output_status = wait_for_wayland_output(1, 1);
+                    1;
+                };
+                warn "warning: initial output reconciliation deferred: $@" if !$ok;
+                $initial_refresh_context = 0;
+                my $notify = find_command('systemd-notify');
+                my $status = $ok && defined($output_status) && $output_status == 0
+                    ? 'Monitoring DRM; initial Wayland output observed'
+                    : 'Monitoring DRM; current output deferred';
+                defined($notify) && run_quiet_command($notify, '--ready', "--status=$status")
+                    or die "cannot notify output watcher readiness\n";
+                $notify_pending = 0;
+                if ($initial_dock_deferred) {
+                    $initial_dock_deferred = 0;
+                    return 1 if session_is_active() && !idle_topology_active();
+                }
+                # One follow-up after dependent start jobs have been released,
+                # including a dock whose initial ExecCondition was skipped.
+                return session_is_active() && !idle_topology_active() ? 1 : 0;
+            }
+            return apply_output_policy();
+        },
+        debounce_seconds     => debounce_seconds(),
+        settle               => sub {
+            run_quiet_command($udevadm, 'settle', '--timeout=5')
+              if defined $udevadm;
+        },
+        skip_initial_refresh => $invocation->skip_initial_refresh(),
+    )->run();
+}
+
+unless (caller) {
+    umask 0077;
+    my $result = eval { main(@ARGV) };
+    if ($@) { warn "labwc-output-watch: $@"; exit 1; }
+    exit $result;
+}
+1;

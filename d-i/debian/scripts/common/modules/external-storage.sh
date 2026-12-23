@@ -1841,7 +1841,8 @@ installer_ai_cache_run() (
   }
   status=0
   if [ "$mode" = offline ]; then
-    set -- "$DIR_USR_BIN/unshare" --net -- "$@"
+    ai_unshare=$(target_real_unshare_command) || exit $?
+    set -- "$ai_unshare" --net -- "$@"
   fi
   (run_in_target "$label" "$DIR_USR_BIN/env" AI_CACHE_MODE="$mode" AI_CACHE_STAGE="$stage" "$@") || status=$?
   # A stopped/uncertain helper can still own the stage. Never publish from it.

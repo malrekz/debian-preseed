@@ -1,0 +1,2679 @@
+#!/bin/sh
+set -eu
+
+target_root=${1:-${TARGET_ROOT}}
+
+software_fatal_status() {
+  software_exit_status=$1
+  shift
+  software_message=$(printf '%s' "$*" | tr '\r\n\t' '   ')
+  if command -v installer_fatal_status >/dev/null 2>&1; then
+    installer_fatal_status "$software_exit_status" "managed software: ${software_message}"
+  fi
+  printf '[late:software] fatal: %s\n' "$software_message" >&2
+  if [ -c /dev/tty4 ] && [ -w /dev/tty4 ]; then
+    printf '[late:software] fatal: %s\n' "$software_message" >/dev/tty4 || :
+  fi
+  if [ -c /dev/console ] && [ -w /dev/console ]; then
+    printf '[late:software] fatal: %s\n' "$software_message" >/dev/console || :
+  fi
+  if command -v logger >/dev/null 2>&1; then
+    logger -t preseed-software "fatal: $software_message" 2>/dev/null || :
+  fi
+  exit "$software_exit_status"
+}
+
+software_fatal() {
+  software_fatal_status 1 "$@"
+}
+
+software_info() {
+  if command -v installer_info >/dev/null 2>&1; then
+    installer_info "$*"
+  else
+    printf '[late:software] %s\n' "$*" >&2
+  fi
+}
+
+software_warn() {
+  if command -v installer_warn >/dev/null 2>&1; then
+    installer_warn "$*"
+  else
+    printf '[late:software] warning: %s\n' "$*" >&2
+  fi
+}
+
+software_validate_abs_path() (
+  label=$1
+  value=$2
+
+  case "$value" in
+    /*) ;;
+    *) software_fatal "$label must be an absolute path: ${value:-unset}" ;;
+  esac
+  case "$value" in
+    /|*..*|*//*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/@%:+,-]*)
+      software_fatal "$label contains unsupported path syntax: $value"
+      ;;
+  esac
+)
+
+software_validate_release_version() {
+  label=$1
+  value=$2
+
+  printf '%s\n' "$value" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
+    software_fatal "$label must contain three numeric components: ${value:-unset}"
+  [ "${#value}" -le 32 ] ||
+    software_fatal "$label exceeds 32 characters"
+}
+
+software_validate_sha256() {
+  label=$1
+  value=$2
+
+  [ "${#value}" -eq 64 ] ||
+    software_fatal "$label must contain 64 lowercase hexadecimal characters"
+  case "$value" in
+    *[!0123456789abcdef]*)
+      software_fatal "$label must contain 64 lowercase hexadecimal characters"
+      ;;
+  esac
+}
+
+software_validate_bounded_bytes() {
+  label=$1
+  value=$2
+  maximum=$3
+
+  case "$value:$maximum" in
+    *[!0123456789:]*|:|*:)
+      software_fatal "$label must be a positive integer"
+      ;;
+  esac
+  [ "$value" -gt 0 ] && [ "$value" -le "$maximum" ] ||
+    software_fatal "$label is outside the approved range: $value"
+}
+
+software_validate_abs_path "target root" "$target_root"
+[ -d "$target_root" ] || exit 0
+
+runtime_dir=${INSTALLER_RUNTIME_DIR:-/tmp/install-runtime}
+bootstrap_lib=${INSTALLER_BOOTSTRAP_LIB:-${runtime_dir}/bootstrap/bootstrap.sh}
+
+[ -s "$bootstrap_lib" ] || software_fatal "installer bootstrap library is unavailable: ${bootstrap_lib}"
+# shellcheck disable=SC1090,SC1091
+. "$bootstrap_lib"
+bootstrap_source_common_lib "" || software_fatal "failed to source installer common library"
+[ -n "${BOOTSTRAP_PREPARED_SOURCE_ROOT:-}" ] ||
+  software_fatal 'managed software requires the completed base-stage target payload'
+# Load di.env through the common bootstrap before deriving d-i state paths.
+tmp_env_dir=${INSTALLER_LATE_TMP_ENV_DIR:-${DIR_INSTALLER_LATE_ENV}/software}
+if command -v installer_operation_context >/dev/null 2>&1; then
+  installer_operation_context_repo scripts/late/software.sh.tmpl 113 software
+fi
+seed_base=$(installer_current_seed_base 2>__INSTALLER_PATH_DIR_DEV__/null || installer_seed_base "")
+bootstrap_source_common_support_libs "$seed_base" "$tmp_env_dir" fetch hook target || {
+  software_fatal "failed to source installer late support libraries"
+}
+installer_ensure_context_loaded "$seed_base"
+INSTALLER_LOG_CONTEXT=desktop.software
+export INSTALLER_LOG_CONTEXT
+
+scx_contract="${tmp_env_dir}/scx-scheds.sh"
+[ -r "$scx_contract" ] ||
+  fetch_hook_file "$(installer_repo_file_value scripts/common/scx-scheds.sh)" "$scx_contract"
+# shellcheck disable=SC1090,SC1091
+. "$scx_contract"
+
+[ "${INSTALLER_HOST_VARIANT:-}" = desktop ] ||
+  software_fatal "managed software provisioning is restricted to the desktop role"
+
+account_env=${INSTALLER_LATE_ACCOUNT_ENV:-${DIR_INSTALLER_LATE_ENV}/account.env}
+host_env=${INSTALLER_LATE_HOST_ENV:-${DIR_INSTALLER_LATE_ENV}/host.env}
+runtime_common=${DIR_INSTALLER_LATE_ENV}/runtime-common.sh
+account_runtime=${DIR_INSTALLER_LATE_ENV}/account-runtime.sh
+[ -r "$account_env" ] || installer_prepare_late_account_env "$seed_base" "$account_env"
+[ -r "$host_env" ] ||
+  installer_fetch_host_env "$seed_base" "$(installer_resolve_host_profile "")" "$host_env" 0600
+[ -r "$runtime_common" ] ||
+  fetch_hook_file "$(installer_repo_file_value scripts/runtime/common.sh)" "$runtime_common"
+[ -r "$account_runtime" ] ||
+  fetch_hook_file "$(installer_repo_file_value scripts/runtime/account.sh)" "$account_runtime"
+# shellcheck disable=SC1090,SC1091
+unset ACCOUNT_USERNAME ACCOUNT_HOME
+installer_load_data_env "$account_env"
+# shellcheck disable=SC1090,SC1091
+installer_load_data_env "$host_env"
+
+case "${HARDWARE_CPU_SCHEDULER_SCX_ENABLE:-false}" in
+  true|false) ;;
+  *) software_fatal "HARDWARE_CPU_SCHEDULER_SCX_ENABLE must be true or false" ;;
+esac
+case "${HARDWARE_CPU_SCHEDULER_SCX_MODE:-on-demand}" in
+  direct|on-demand) ;;
+  *) software_fatal "HARDWARE_CPU_SCHEDULER_SCX_MODE must be direct or on-demand" ;;
+esac
+installer_desktop_class_selected || exit 0
+software_scx_only=false
+chatgpt_enabled=false
+if installer_tools_class_selected 2>__INSTALLER_PATH_DIR_DEV__/null; then
+  chatgpt_enabled=true
+fi
+desktop_detect="${tmp_env_dir}/desktop-detect.sh"
+[ -r "$desktop_detect" ] ||
+  fetch_hook_file "$(installer_repo_file_value scripts/desktop/detect.sh.tmpl)" "$desktop_detect"
+# shellcheck disable=SC1090,SC1091
+. "$desktop_detect"
+desktop_resolve_acceleration_availability
+RUNTIME_COMMON_LIB=$runtime_common
+export RUNTIME_COMMON_LIB
+# shellcheck disable=SC1090,SC1091
+. "$account_runtime"
+runtime_apply_account_from_credentials
+: "${ACCOUNT_USERNAME:?ACCOUNT_USERNAME must be set before managed software account integration}"
+
+target_arch=$(chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/dpkg --print-architecture 2>__INSTALLER_PATH_DIR_DEV__/null || true)
+case "$target_arch" in
+  amd64) ;;
+  *)
+    software_fatal "unsupported target architecture for managed desktop downloads: ${target_arch:-unset}"
+    ;;
+esac
+
+work_dir=__INSTALLER_PATH_DIR_TMP__/installer-software
+bitwarden_deb="${work_dir}/bitwarden-latest.deb"
+obsidian_version=${SOFTWARE_OBSIDIAN_VERSION:?SOFTWARE_OBSIDIAN_VERSION must be set by the host profile}
+obsidian_url=${SOFTWARE_OBSIDIAN_URL:?SOFTWARE_OBSIDIAN_URL must be set by the host profile}
+obsidian_sha256=${SOFTWARE_OBSIDIAN_SHA256:?SOFTWARE_OBSIDIAN_SHA256 must be set by the host profile}
+software_validate_release_version SOFTWARE_OBSIDIAN_VERSION "$obsidian_version"
+software_validate_sha256 SOFTWARE_OBSIDIAN_SHA256 "$obsidian_sha256"
+case "$obsidian_url" in
+  https://*/*) ;;
+  *) software_fatal "SOFTWARE_OBSIDIAN_URL does not match the configured release" ;;
+esac
+obsidian_deb="${work_dir}/obsidian_${obsidian_version}_amd64.deb"
+postman_url=${SOFTWARE_POSTMAN_URL:?SOFTWARE_POSTMAN_URL must be set}
+postman_archive="${work_dir}/postman-linux64.tar.gz"
+postman_member_list="${work_dir}/postman-members.txt"
+postman_verbose_list="${work_dir}/postman-members.verbose.txt"
+postman_install_dir=__INSTALLER_PATH_DIR_OPT_POSTMAN__
+postman_desktop_file=__INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/labwc-app/desktop-sources/postman.desktop
+postman_icon_file="${postman_install_dir}/app/resources/app/assets/icon.png"
+menu_icon_dir=__INSTALLER_PATH_DIR_USR_SHARE_ICONS_HICOLOR_512_APPS__
+sleek_version=${SOFTWARE_SLEEK_VERSION:?SOFTWARE_SLEEK_VERSION must be set by the host profile}
+sleek_url=${SOFTWARE_SLEEK_URL:?SOFTWARE_SLEEK_URL must be set by the host profile}
+sleek_sha256=${SOFTWARE_SLEEK_SHA256:?SOFTWARE_SLEEK_SHA256 must be set by the host profile}
+software_validate_release_version SOFTWARE_SLEEK_VERSION "$sleek_version"
+software_validate_sha256 SOFTWARE_SLEEK_SHA256 "$sleek_sha256"
+case "$sleek_url" in
+  https://*/*) ;;
+  *) software_fatal "SOFTWARE_SLEEK_URL does not match the configured release" ;;
+esac
+sleek_deb="${work_dir}/sleek-${sleek_version}-linux-amd64.deb"
+tomat_deb="${work_dir}/tomat.deb"
+filen_deb="${work_dir}/filen-latest.deb"
+tuta_appimage="${work_dir}/tutanota-desktop-linux.AppImage"
+tuta_signature="${work_dir}/linux-sig.bin"
+tuta_public_key=__INSTALLER_PATH_DIR_USR_LOCAL_SHARE_SOFTWARE_TUTA__/tutao-pub.pem
+tuta_install_dir=__INSTALLER_PATH_DIR_OPT_TUTA_MAIL__
+tuta_desktop_file=__INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/labwc-app/desktop-sources/tutanota-desktop.desktop
+tuta_icon_file=__INSTALLER_PATH_DIR_USR_SHARE_ICONS_HICOLOR_512_APPS__/tuta-mail.png
+ledger_requested_latest_url=${SOFTWARE_LEDGER_REQUESTED_LATEST_URL:?SOFTWARE_LEDGER_REQUESTED_LATEST_URL must be set}
+ledger_metadata_url=${SOFTWARE_LEDGER_METADATA_URL:?SOFTWARE_LEDGER_METADATA_URL must be set}
+ledger_metadata="${work_dir}/ledger-latest-linux.yml"
+ledger_appimage="${work_dir}/ledger-live-linux-x86_64.AppImage"
+ledger_checksums="${work_dir}/ledger-live.sha512sum"
+ledger_checksums_signature="${work_dir}/ledger-live.sha512sum.sig"
+ledger_public_key=__INSTALLER_PATH_DIR_USR_LOCAL_SHARE_SOFTWARE_LEDGER__/ledgerlive.pem
+ledger_install_dir=__INSTALLER_PATH_DIR_OPT_LEDGER_LIVE__
+ledger_result_file="${work_dir}/ledger-result"
+ledger_desktop_file=__INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/labwc-app/desktop-sources/ledger-live.desktop
+ledger_icon_file=__INSTALLER_PATH_DIR_USR_SHARE_ICONS_HICOLOR_512_APPS__/ledger-live-desktop.png
+ledger_udev_rules=__INSTALLER_PATH_DIR_UDEV_RULES__/53-ledger-wallet.rules
+software_state_dir=__INSTALLER_PATH_DIR_VAR_LIB_SOFTWARE__
+software_event_dir="${software_state_dir}/events"
+software_deb_archive_dir="${software_state_dir}/repo"
+software_artifact_dir="${software_state_dir}/artifacts"
+software_vendor_dir="${software_state_dir}/vendor"
+software_postman_artifact_dir="${software_artifact_dir}/postman"
+software_tuta_artifact_dir="${software_artifact_dir}/tuta"
+software_ledger_artifact_dir="${software_artifact_dir}/ledger"
+software_metadata_dir="${software_state_dir}/state"
+chatgpt_enable_file="${software_metadata_dir}/chatgpt.enabled"
+chatgpt_canonical_dir=__INSTALLER_PATH_DIR_USR_LOCAL_SHARE_SOFTWARE_CHATGPT__
+chatgpt_canonical_default="${chatgpt_canonical_dir}/default"
+chatgpt_canonical_desktop="${chatgpt_canonical_dir}/chatgpt.desktop"
+chatgpt_canonical_apparmor="${chatgpt_canonical_dir}/apparmor.profile"
+chatgpt_canonical_icon="${chatgpt_canonical_dir}/chatgpt.png"
+chatgpt_launcher=__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/chatgpt
+chatgpt_log_runner=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-chatgpt-log-runner
+chatgpt_log_socket_helper=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/rsyslog-openai-socket
+chatgpt_default=__INSTALLER_PATH_DIR_ETC_CHATGPT__/package-policy.conf
+chatgpt_desktop=__INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/labwc-app/desktop-sources/chatgpt.desktop
+chatgpt_apparmor=__INSTALLER_PATH_DIR_APPARMOR__/chatgpt
+chatgpt_icon=__INSTALLER_PATH_DIR_USR_SHARE_PIXMAPS__/chatgpt.png
+chatgpt_rsyslog_config=__INSTALLER_PATH_DIR_RSYSLOG_D__/38-openai-chatgpt.conf
+chatgpt_rsyslog_dropin=__INSTALLER_PATH_DIR_SYSTEMD_SYSTEM_RSYSLOG_DROPIN__/35-openai-chatgpt-socket.conf
+chatgpt_tmpfiles=__INSTALLER_PATH_DIR_TMPFILES_D__/61-openai-chatgpt.conf
+chatgpt_logrotate=__INSTALLER_PATH_DIR_LOGROTATE_D__/chatgpt
+chatgpt_runtime_logrotate=__INSTALLER_PATH_DIR_LOGROTATE_D__/chatgpt-runtime
+chatgpt_vendor_source=__INSTALLER_PATH_DIR_APT_SOURCES_LIST_D__/chatgpt.sources
+chatgpt_vendor_legacy_source=__INSTALLER_PATH_DIR_APT_SOURCES_LIST_D__/chatgpt.list
+chatgpt_vendor_keyring=__INSTALLER_PATH_DIR_USR_SHARE_KEYRINGS__/chatgpt-archive-keyring.gpg
+software_deb_repository_release="${software_deb_archive_dir}/Release"
+software_deb_repository_inrelease="${software_deb_archive_dir}/InRelease"
+software_deb_repository_release_gpg="${software_deb_archive_dir}/Release.gpg"
+software_deb_repository_signing_home="${software_state_dir}/repository-signing"
+software_deb_repository_apt_tmp="${software_state_dir}/apt-tmp"
+software_deb_repository_keyring=__INSTALLER_PATH_DIR_APT_KEYRINGS__/apt-repo-local.gpg
+software_deb_repository_source=__INSTALLER_PATH_DIR_APT_SOURCES_LIST_D__/apt-repo-local.sources
+postman_state_file="${software_metadata_dir}/postman.installed"
+tuta_hash_file="${software_metadata_dir}/tuta.installed.sha256"
+ledger_hash_file="${software_metadata_dir}/ledger.installed.sha512"
+ledger_version_file="${software_metadata_dir}/ledger.installed.version"
+software_update_helper=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local-software-update
+software_notify_helper=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local-software-notify
+software_download_service=__INSTALLER_PATH_DIR_SYSTEMD_SYSTEM__/apt-repo-local-software-download.service
+software_download_timer=__INSTALLER_PATH_DIR_SYSTEMD_SYSTEM__/apt-repo-local-software-download.timer
+software_update_service=__INSTALLER_PATH_DIR_SYSTEMD_SYSTEM__/apt-repo-local-software-update.service
+software_update_timer=__INSTALLER_PATH_DIR_SYSTEMD_SYSTEM__/apt-repo-local-software-update.timer
+software_notify_service=__INSTALLER_PATH_DIR_SYSTEMD_USER__/apt-repo-local-software-notify.service
+software_notify_path=__INSTALLER_PATH_DIR_SYSTEMD_USER__/apt-repo-local-software-notify.path
+temporary_unshare_hook=$(installer_pre_pkgsel_stage_path installer.namespace) ||
+  software_fatal "temporary unshare stage destination is invalid"
+temporary_unshare_path=__INSTALLER_PATH_DIR_USR_BIN__/unshare
+temporary_unshare_divert_path=__INSTALLER_PATH_DIR_USR_BIN__/unshare.installer-real
+temporary_unshare_state_path=__INSTALLER_PATH_DIR_VAR_LIB_INSTALLER_STATE__/temporary-unshare-shim
+temporary_unshare_marker=INSTALLER_TEMPORARY_FAKE_UNSHARE_V1
+: "${SOFTWARE_BITWARDEN_URL:?SOFTWARE_BITWARDEN_URL must be set by the shared host environment}"
+: "${SOFTWARE_FILEN_DESKTOP_URL:?SOFTWARE_FILEN_DESKTOP_URL must be set by the shared host environment}"
+: "${SOFTWARE_CHATGPT_URL:?SOFTWARE_CHATGPT_URL must be set by the shared host environment}"
+: "${SOFTWARE_OBSIDIAN_DISCOVERY_URL:?SOFTWARE_OBSIDIAN_DISCOVERY_URL must be set by the shared host environment}"
+: "${SOFTWARE_POSTMAN_URL:?SOFTWARE_POSTMAN_URL must be set by the shared host environment}"
+: "${SOFTWARE_SLEEK_DISCOVERY_URL:?SOFTWARE_SLEEK_DISCOVERY_URL must be set by the shared host environment}"
+: "${SOFTWARE_TOMAT_DISCOVERY_URL:?SOFTWARE_TOMAT_DISCOVERY_URL must be set by the shared host environment}"
+: "${SOFTWARE_TUTA_APPIMAGE_URL:?SOFTWARE_TUTA_APPIMAGE_URL must be set by the shared host environment}"
+: "${SOFTWARE_TUTA_SIGNATURE_URL:?SOFTWARE_TUTA_SIGNATURE_URL must be set by the shared host environment}"
+: "${SOFTWARE_RELEASE_METADATA_MAXIMUM_BYTES:?SOFTWARE_RELEASE_METADATA_MAXIMUM_BYTES must be set by the shared host environment}"
+: "${SOFTWARE_APT_REPO_LOCAL_DEB_MAXIMUM_BYTES:?SOFTWARE_APT_REPO_LOCAL_DEB_MAXIMUM_BYTES must be set by the shared host environment}"
+: "${SOFTWARE_APT_REPO_LOCAL_ARCHIVE_MAXIMUM_BYTES:?SOFTWARE_APT_REPO_LOCAL_ARCHIVE_MAXIMUM_BYTES must be set by the shared host environment}"
+: "${SOFTWARE_APT_REPO_LOCAL_EXTRACTED_MAXIMUM_BYTES:?SOFTWARE_APT_REPO_LOCAL_EXTRACTED_MAXIMUM_BYTES must be set by the shared host environment}"
+: "${SOFTWARE_APT_REPO_LOCAL_CONTROL_MAXIMUM_BYTES:?SOFTWARE_APT_REPO_LOCAL_CONTROL_MAXIMUM_BYTES must be set by the shared host environment}"
+: "${SOFTWARE_APT_REPO_LOCAL_HEADERS_MAXIMUM_BYTES:?SOFTWARE_APT_REPO_LOCAL_HEADERS_MAXIMUM_BYTES must be set by the shared host environment}"
+: "${SOFTWARE_APT_REPO_LOCAL_METADATA_MAXIMUM_BYTES:?SOFTWARE_APT_REPO_LOCAL_METADATA_MAXIMUM_BYTES must be set by the shared host environment}"
+for managed_generic_url in \
+  "$SOFTWARE_BITWARDEN_URL" \
+  "$SOFTWARE_FILEN_DESKTOP_URL"
+do
+  case "$managed_generic_url" in
+    https://*/*) ;;
+    *) software_fatal "managed generic application URL is not a supported HTTPS URL" ;;
+  esac
+  case "$managed_generic_url" in
+    *'"'*|*'\\'*)
+      software_fatal "managed generic application URL contains unsupported JSON characters"
+      ;;
+  esac
+done
+for managed_service_url in \
+  "$SOFTWARE_CHATGPT_URL" \
+  "$SOFTWARE_QOREDB_DISCOVERY_URL" \
+  "$SOFTWARE_OBSIDIAN_DISCOVERY_URL" \
+  "$SOFTWARE_POSTMAN_URL" \
+  "$SOFTWARE_SLEEK_DISCOVERY_URL" \
+  "$SOFTWARE_TOMAT_DISCOVERY_URL" \
+  "$SOFTWARE_TUTA_APPIMAGE_URL" \
+  "$SOFTWARE_TUTA_SIGNATURE_URL"
+do
+  case "$managed_service_url" in
+    https://*/*) ;;
+    *) software_fatal "managed software service URL is not a supported HTTPS URL" ;;
+  esac
+done
+software_validate_bounded_bytes \
+  SOFTWARE_APT_REPO_LOCAL_DEB_MAXIMUM_BYTES \
+  "$SOFTWARE_APT_REPO_LOCAL_DEB_MAXIMUM_BYTES" \
+  "$SOFTWARE_APT_REPO_LOCAL_ARCHIVE_MAXIMUM_BYTES"
+software_validate_bounded_bytes \
+  SOFTWARE_APT_REPO_LOCAL_ARCHIVE_MAXIMUM_BYTES \
+  "$SOFTWARE_APT_REPO_LOCAL_ARCHIVE_MAXIMUM_BYTES" \
+  "$SOFTWARE_APT_REPO_LOCAL_EXTRACTED_MAXIMUM_BYTES"
+software_validate_bounded_bytes \
+  SOFTWARE_APT_REPO_LOCAL_CONTROL_MAXIMUM_BYTES \
+  "$SOFTWARE_APT_REPO_LOCAL_CONTROL_MAXIMUM_BYTES" \
+  "$SOFTWARE_APT_REPO_LOCAL_EXTRACTED_MAXIMUM_BYTES"
+software_validate_bounded_bytes \
+  SOFTWARE_APT_REPO_LOCAL_HEADERS_MAXIMUM_BYTES \
+  "$SOFTWARE_APT_REPO_LOCAL_HEADERS_MAXIMUM_BYTES" \
+  "$SOFTWARE_APT_REPO_LOCAL_CONTROL_MAXIMUM_BYTES"
+software_validate_bounded_bytes \
+  SOFTWARE_APT_REPO_LOCAL_METADATA_MAXIMUM_BYTES \
+  "$SOFTWARE_APT_REPO_LOCAL_METADATA_MAXIMUM_BYTES" \
+  "$SOFTWARE_APT_REPO_LOCAL_EXTRACTED_MAXIMUM_BYTES"
+unset managed_generic_url managed_generic_maximum managed_service_url
+
+# These are profile data, not inherited defaults or a mutable latest release.
+: "${SOFTWARE_TOMAT_TAG:?SOFTWARE_TOMAT_TAG must be set by every desktop host profile}"
+: "${SOFTWARE_TOMAT_URL:?SOFTWARE_TOMAT_URL must be set by every desktop host profile}"
+: "${SOFTWARE_TOMAT_SHA256:?SOFTWARE_TOMAT_SHA256 must be set by every desktop host profile}"
+
+: "${SOFTWARE_QOREDB_VERSION:?SOFTWARE_QOREDB_VERSION must be set by every desktop host profile}"
+: "${SOFTWARE_QOREDB_URL:?SOFTWARE_QOREDB_URL must be set by every desktop host profile}"
+: "${SOFTWARE_QOREDB_SHA256:?SOFTWARE_QOREDB_SHA256 must be set by every desktop host profile}"
+: "${SOFTWARE_QOREDB_DISCOVERY_URL:?SOFTWARE_QOREDB_DISCOVERY_URL must be set by the shared host environment}"
+software_validate_release_version SOFTWARE_QOREDB_VERSION "$SOFTWARE_QOREDB_VERSION"
+software_validate_sha256 SOFTWARE_QOREDB_SHA256 "$SOFTWARE_QOREDB_SHA256"
+case "$SOFTWARE_QOREDB_URL" in
+  https://*/*) ;;
+  *) software_fatal "SOFTWARE_QOREDB_URL does not match the configured release" ;;
+esac
+case "$SOFTWARE_QOREDB_DISCOVERY_URL" in
+  https://*/*) ;;
+  *) software_fatal "SOFTWARE_QOREDB_DISCOVERY_URL is not a supported HTTPS URL" ;;
+esac
+qoredb_deb="${work_dir}/QoreDB_${SOFTWARE_QOREDB_VERSION}_amd64.deb"
+
+
+for managed_path in \
+  "$work_dir" \
+  "$bitwarden_deb" \
+  "$qoredb_deb" \
+  "$obsidian_deb" \
+  "$postman_archive" \
+  "$postman_member_list" \
+  "$postman_verbose_list" \
+  "$postman_install_dir" \
+  "$postman_desktop_file" \
+  "$postman_icon_file" \
+  "$sleek_deb" \
+  "$tomat_deb" \
+  "$filen_deb" \
+  "$tuta_appimage" \
+  "$tuta_signature" \
+  "$tuta_public_key" \
+  "$tuta_install_dir" \
+  "$tuta_desktop_file" \
+  "$tuta_icon_file" \
+  "$ledger_metadata" \
+  "$ledger_appimage" \
+  "$ledger_checksums" \
+  "$ledger_checksums_signature" \
+  "$ledger_public_key" \
+  "$ledger_install_dir" \
+  "$ledger_result_file" \
+  "$ledger_desktop_file" \
+  "$ledger_icon_file" \
+  "$ledger_udev_rules" \
+  "$software_state_dir" \
+  "$software_event_dir" \
+  "$software_deb_archive_dir" \
+  "$software_artifact_dir" \
+  "$software_vendor_dir" \
+  "$software_postman_artifact_dir" \
+  "$software_tuta_artifact_dir" \
+  "$software_ledger_artifact_dir" \
+  "$software_metadata_dir" \
+  "$chatgpt_enable_file" \
+  "$chatgpt_canonical_dir" \
+  "$chatgpt_canonical_default" \
+  "$chatgpt_canonical_desktop" \
+  "$chatgpt_canonical_apparmor" \
+  "$chatgpt_canonical_icon" \
+  "$chatgpt_launcher" \
+  "$chatgpt_log_runner" \
+  "${chatgpt_log_runner}-diagnostic" \
+  "$chatgpt_log_socket_helper" \
+  "$chatgpt_default" \
+  "$chatgpt_desktop" \
+  "$chatgpt_apparmor" \
+  "$chatgpt_icon" \
+  "$chatgpt_rsyslog_config" \
+  "$chatgpt_rsyslog_dropin" \
+  "$chatgpt_tmpfiles" \
+  "$chatgpt_logrotate" \
+  "$chatgpt_runtime_logrotate" \
+  "$chatgpt_vendor_source" \
+  "$chatgpt_vendor_legacy_source" \
+  "$chatgpt_vendor_keyring" \
+  "$software_deb_repository_release" \
+  "$software_deb_repository_inrelease" \
+  "$software_deb_repository_release_gpg" \
+  "$software_deb_repository_signing_home" \
+  "$software_deb_repository_apt_tmp" \
+  "$software_deb_repository_keyring" \
+  "$software_deb_repository_source" \
+  "$postman_state_file" \
+  "$tuta_hash_file" \
+  "$ledger_hash_file" \
+  "$ledger_version_file" \
+  "$software_update_helper" \
+  "$software_notify_helper" \
+  "$software_download_service" \
+  "$software_download_timer" \
+  "$software_update_service" \
+  "$software_update_timer" \
+  "$software_notify_service" \
+  "$software_notify_path"
+do
+  software_validate_abs_path "managed software path" "$managed_path"
+done
+unset managed_path
+
+software_render_theme_asset() {
+  theme_asset=$1
+  theme_repo_path=$2
+  theme_token_prefix='__''THEME_'
+  case "$theme_repo_path" in
+    *.png|*.jpg|*.jpeg|*.webp|*.gif|*.ico|*.ttf|*.otf|*.woff|*.woff2|*.gz|*.xz|*.bz2|*.zip|*.deb)
+      return 0 ;;
+  esac
+  if LC_ALL=C grep -Fq "$theme_token_prefix" "$theme_asset"; then
+    if ! command -v installer_theme_render_file >__INSTALLER_PATH_DIR_DEV__/null 2>&1; then
+      TMP_ENV_DIR=$tmp_env_dir
+      theme_library="${tmp_env_dir}/themes.sh"
+      bootstrap_fetch_seed_file "$seed_base" \
+        "$(installer_repo_file_value scripts/late/themes.sh)" \
+        "$theme_library" 0600 "software theme renderer" ||
+        software_fatal "failed to fetch software theme renderer"
+      # shellcheck disable=SC1090,SC1091
+      . "$theme_library"
+    fi
+    installer_load_themes || software_fatal "failed to validate software theme catalog"
+    installer_theme_render_file "$theme_asset" "$theme_repo_path" ||
+      software_fatal "failed to render software theme asset: $theme_repo_path"
+    if LC_ALL=C grep -Fq "$theme_token_prefix" "$theme_asset"; then
+      software_fatal "unresolved software theme placeholder: $theme_repo_path"
+    else
+      theme_probe_status=$?
+      [ "$theme_probe_status" -eq 1 ] ||
+        software_fatal "failed to inspect rendered software theme asset: $theme_repo_path"
+    fi
+  else
+    theme_probe_status=$?
+    [ "$theme_probe_status" -eq 1 ] ||
+      software_fatal "failed to inspect software theme asset: $theme_repo_path"
+  fi
+}
+
+software_stage_seed_asset() {
+  repo_path=$1
+  target_path=$2
+  mode=$3
+  if bootstrap_prepared_asset_published "$repo_path" "$target_path" "$mode"; then
+    return 0
+  fi
+  tmp_asset="${tmp_env_dir}/$(basename "$target_path").$$"
+  target_host_path="${target_root}${target_path}"
+
+  software_validate_abs_path "target asset path" "$target_path"
+  bootstrap_fetch_seed_file "$seed_base" "$repo_path" "$tmp_asset" 0600 "software asset ${repo_path}"
+  tmp_paths_rendered="${tmp_asset}.paths"
+  installer_apply_scalar_placeholders "$tmp_asset" "$tmp_paths_rendered"
+  mv -f "$tmp_paths_rendered" "$tmp_asset"
+  installer_assert_no_unresolved_installer_placeholders "$tmp_asset" "software asset ${repo_path}"
+  software_render_theme_asset "$tmp_asset" "$repo_path"
+  install -d -m 0755 "${target_root}$(dirname "$target_path")"
+  install -m "$mode" "$tmp_asset" "$target_host_path"
+  chmod "$mode" "$target_host_path"
+  rm -f "$tmp_asset"
+}
+
+software_render_seed_asset() {
+  repo_path=$1
+  target_path=$2
+  mode=$3
+  shift 3
+  tmp_asset="${tmp_env_dir}/$(basename "$target_path").$$.src"
+  tmp_rendered="${tmp_env_dir}/$(basename "$target_path").$$.rendered"
+  target_host_path="${target_root}${target_path}"
+
+  software_validate_abs_path "target rendered asset path" "$target_path"
+  [ $(( $# % 2 )) -eq 0 ] ||
+    software_fatal "rendered software asset placeholders must be name/value pairs: ${repo_path}"
+  bootstrap_fetch_seed_file "$seed_base" "$repo_path" "$tmp_asset" 0600 "software template ${repo_path}"
+  software_render_theme_asset "$tmp_asset" "$repo_path"
+  installer_apply_scalar_placeholders "$tmp_asset" "$tmp_rendered" "$@" || {
+    rm -f "$tmp_asset" "$tmp_rendered"
+    software_fatal "failed to render software template: ${repo_path}"
+  }
+  if ! installer_assert_no_unresolved_installer_placeholders \
+      "$tmp_rendered" "rendered software template ${repo_path}"; then
+    rm -f "$tmp_asset" "$tmp_rendered"
+    return 1
+  fi
+  install -d -m 0755 "${target_root}$(dirname "$target_path")"
+  install -m "$mode" "$tmp_rendered" "$target_host_path"
+  chmod "$mode" "$target_host_path"
+  rm -f "$tmp_asset" "$tmp_rendered"
+}
+
+software_stage_menu_icon() {
+  menu_icon_source=$1
+  menu_icon_name=$2
+  menu_icon_destination="${menu_icon_dir}/${menu_icon_name}.png"
+  case "$menu_icon_name" in
+    chatgpt|postman|sleek) ;;
+    *) software_fatal "unsupported managed menu icon: $menu_icon_name" ;;
+  esac
+  [ -f "${target_root}${menu_icon_source}" ] &&
+    [ ! -L "${target_root}${menu_icon_source}" ] &&
+    [ -r "${target_root}${menu_icon_source}" ] &&
+    [ "$(chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/file --brief --mime-type "$menu_icon_source")" = image/png ] ||
+    software_fatal "managed menu icon is missing or invalid: $menu_icon_source"
+  if [ "$menu_icon_source" != "$menu_icon_destination" ]; then
+    install -D -m 0644 "${target_root}${menu_icon_source}" "${target_root}${menu_icon_destination}"
+  fi
+  chown root:root "${target_root}${menu_icon_destination}"
+  chmod 0644 "${target_root}${menu_icon_destination}"
+}
+
+software_managed_external_cpu_quota() {
+  managed_external_online_cpus=$(
+    chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/getconf _NPROCESSORS_ONLN
+  ) || software_fatal "managed external software CPU count is unavailable"
+  case "$managed_external_online_cpus" in
+    ''|*[!0-9]*) software_fatal "managed external software CPU count is invalid" ;;
+  esac
+  [ "$managed_external_online_cpus" -ge 1 ] ||
+    software_fatal "managed external software CPU count must be positive"
+
+  managed_external_quota_cpus=$((managed_external_online_cpus / 2))
+  [ "$managed_external_quota_cpus" -ge 1 ] || managed_external_quota_cpus=1
+  printf '%s00%%\n' "$managed_external_quota_cpus"
+}
+
+software_normalize_system_perl_module_parents() {
+  perl_root=${DIR_PERL5_SITE_PERL%/site_perl}
+  for module_parent in \
+    "$perl_root" \
+    "$DIR_PERL5_SITE_PERL" \
+    "$DIR_PERL5_SITE_PERL/apt-repo-local" \
+    "$DIR_PERL5_SITE_PERL/apt-repo-local/APTRepoLocal" \
+    "$DIR_PERL5_SITE_PERL/apt-repo-local/APTRepoLocal/Servicing"
+  do
+    module_parent_host="${target_root}${module_parent}"
+    [ ! -L "$module_parent_host" ] ||
+      software_fatal "system Perl module parent is a symlink: ${module_parent}"
+    install -d -m 0755 "$module_parent_host"
+    chown root:root "$module_parent_host"
+    chmod 0755 "$module_parent_host"
+  done
+}
+
+software_perl_modules() {
+  cat <<'EOF'
+APTRepoLocal/Servicing/Atomic.pm
+APTRepoLocal/Servicing/Bitwarden.pm
+APTRepoLocal/Servicing/ChatGPT.pm
+APTRepoLocal/Servicing/CLI.pm
+APTRepoLocal/Servicing/Deb.pm
+APTRepoLocal/Servicing/Event.pm
+APTRepoLocal/Servicing/HTTP.pm
+APTRepoLocal/Servicing/Ledger.pm
+APTRepoLocal/Servicing/Logger.pm
+APTRepoLocal/Servicing/Notifier.pm
+APTRepoLocal/Servicing/Obsidian.pm
+APTRepoLocal/Servicing/Postman.pm
+APTRepoLocal/Servicing/Process.pm
+APTRepoLocal/Servicing/Repository.pm
+APTRepoLocal/Servicing/Sleek.pm
+APTRepoLocal/Servicing/Tomat.pm
+APTRepoLocal/Servicing/State.pm
+APTRepoLocal/Servicing/Tuta.pm
+EOF
+}
+
+software_stage_perl_modules() {
+  software_normalize_system_perl_module_parents
+  software_render_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/lib/common/perl5/site_perl/apt-repo-local/APTRepoLocal/Servicing/ArtifactLimits.pm.tmpl)" \
+    "${DIR_PERL5_SITE_PERL}/apt-repo-local/APTRepoLocal/Servicing/ArtifactLimits.pm" \
+    0644 \
+    SOFTWARE_APT_REPO_LOCAL_DEB_MAXIMUM_BYTES "$SOFTWARE_APT_REPO_LOCAL_DEB_MAXIMUM_BYTES"
+  software_perl_modules | while IFS= read -r software_module; do
+    [ -n "$software_module" ] || continue
+    software_stage_seed_asset \
+      "$(installer_repo_asset_path DIR_TARGET_PERL_APT_REPO_LOCAL "${software_module}")" \
+      "${DIR_PERL5_SITE_PERL}/apt-repo-local/${software_module}" \
+      0644
+  done
+}
+
+software_stage_external_servicing_runtime() {
+  software_stage_perl_modules
+  # This extractor is also used by installed servicing. Stage its locked
+  # parser identity once before any application archive is handled.
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/libexec/desktop/tuta-extract)" \
+    __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/tuta-extract 0755
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/lib/sysusers.d/tuta-extract.conf)" \
+    __INSTALLER_PATH_DIR_USR_LIB_SYSUSERS_D__/tuta-extract.conf 0644
+  chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/systemd-sysusers \
+    __INSTALLER_PATH_DIR_USR_LIB_SYSUSERS_D__/tuta-extract.conf
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/libexec/desktop/apt-repo-local-software-update)" \
+    "$software_update_helper" \
+    0755
+  software_render_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/libexec/common/apt-repo-local.tmpl)" \
+    __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local \
+    0755 \
+    SOFTWARE_APT_REPO_LOCAL_DEB_MAXIMUM_BYTES "$SOFTWARE_APT_REPO_LOCAL_DEB_MAXIMUM_BYTES" \
+    SOFTWARE_APT_REPO_LOCAL_ARCHIVE_MAXIMUM_BYTES "$SOFTWARE_APT_REPO_LOCAL_ARCHIVE_MAXIMUM_BYTES" \
+    SOFTWARE_APT_REPO_LOCAL_EXTRACTED_MAXIMUM_BYTES "$SOFTWARE_APT_REPO_LOCAL_EXTRACTED_MAXIMUM_BYTES" \
+    SOFTWARE_APT_REPO_LOCAL_CONTROL_MAXIMUM_BYTES "$SOFTWARE_APT_REPO_LOCAL_CONTROL_MAXIMUM_BYTES" \
+    SOFTWARE_APT_REPO_LOCAL_HEADERS_MAXIMUM_BYTES "$SOFTWARE_APT_REPO_LOCAL_HEADERS_MAXIMUM_BYTES" \
+    SOFTWARE_APT_REPO_LOCAL_METADATA_MAXIMUM_BYTES "$SOFTWARE_APT_REPO_LOCAL_METADATA_MAXIMUM_BYTES"
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/libexec/desktop/apt-repo-local-vendor)" \
+    __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local-vendor 0755
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/bin/common/apt-repo-init)" \
+    __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/apt-repo-init 0755
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/share/desktop/software/package-policies.json)" \
+    __INSTALLER_PATH_DIR_USR_LOCAL_SHARE_SOFTWARE__/package-policies.json 0644
+  software_render_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/share/desktop/software/software-release-policy.json.tmpl)" \
+    "$FILE_SOFTWARE_RELEASE_POLICY" \
+    0644 \
+    SOFTWARE_BITWARDEN_URL "$SOFTWARE_BITWARDEN_URL" \
+    SOFTWARE_FILEN_DESKTOP_URL "$SOFTWARE_FILEN_DESKTOP_URL" \
+    SOFTWARE_CHATGPT_URL "$SOFTWARE_CHATGPT_URL" \
+    SOFTWARE_QOREDB_DISCOVERY_URL "$SOFTWARE_QOREDB_DISCOVERY_URL" \
+    SOFTWARE_OBSIDIAN_DISCOVERY_URL "$SOFTWARE_OBSIDIAN_DISCOVERY_URL" \
+    SOFTWARE_POSTMAN_URL "$SOFTWARE_POSTMAN_URL" \
+    SOFTWARE_POSTMAN_MAXIMUM_EXTRACTED_BYTES "$SOFTWARE_POSTMAN_MAXIMUM_EXTRACTED_BYTES" \
+    SOFTWARE_POSTMAN_MAXIMUM_MEMBERS "$SOFTWARE_POSTMAN_MAXIMUM_MEMBERS" \
+    SOFTWARE_POSTMAN_METADATA_MAXIMUM_BYTES "$SOFTWARE_POSTMAN_METADATA_MAXIMUM_BYTES" \
+    SOFTWARE_SLEEK_DISCOVERY_URL "$SOFTWARE_SLEEK_DISCOVERY_URL" \
+    SOFTWARE_TOMAT_DISCOVERY_URL "$SOFTWARE_TOMAT_DISCOVERY_URL" \
+    SOFTWARE_TUTA_APPIMAGE_URL "$SOFTWARE_TUTA_APPIMAGE_URL" \
+    SOFTWARE_TUTA_SIGNATURE_URL "$SOFTWARE_TUTA_SIGNATURE_URL" \
+    SOFTWARE_RELEASE_METADATA_MAXIMUM_BYTES "$SOFTWARE_RELEASE_METADATA_MAXIMUM_BYTES" \
+    SOFTWARE_LEDGER_REQUESTED_LATEST_URL "$SOFTWARE_LEDGER_REQUESTED_LATEST_URL" \
+    SOFTWARE_LEDGER_METADATA_URL "$SOFTWARE_LEDGER_METADATA_URL" \
+    SOFTWARE_LEDGER_CHECKSUMS_BASE_URL "$SOFTWARE_LEDGER_CHECKSUMS_BASE_URL" \
+    SOFTWARE_LEDGER_PUBLIC_KEY_SHA256 "$SOFTWARE_LEDGER_PUBLIC_KEY_SHA256" \
+    SOFTWARE_LEDGER_APPIMAGE_MAXIMUM_EXTRACTED_BYTES "$SOFTWARE_LEDGER_APPIMAGE_MAXIMUM_EXTRACTED_BYTES" \
+    SOFTWARE_LEDGER_APPIMAGE_MAXIMUM_MEMBERS "$SOFTWARE_LEDGER_APPIMAGE_MAXIMUM_MEMBERS"
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/share/desktop/software/apt-repo-local.sources.in.tmpl)" \
+    __INSTALLER_PATH_DIR_USR_LOCAL_SHARE_SOFTWARE__/apt-repo-local.sources.in 0644
+  chroot "$target_root" __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local init ||
+    software_fatal "local APT repository initialization failed"
+}
+
+software_enable_chatgpt_integration() {
+  [ "$chatgpt_enabled" = true ] || return 0
+
+  install -d -m 0755 \
+    "${target_root}${software_state_dir}" \
+    "${target_root}${software_deb_archive_dir}" \
+    "${target_root}${software_metadata_dir}" \
+    "${target_root}${software_vendor_dir}" \
+    "${target_root}${chatgpt_canonical_dir}"
+  chown root:root \
+    "${target_root}${software_state_dir}" \
+    "${target_root}${software_deb_archive_dir}" \
+    "${target_root}${software_metadata_dir}" \
+    "${target_root}${software_vendor_dir}" \
+    "${target_root}${chatgpt_canonical_dir}"
+
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/etc/chatgpt/package-policy.conf)" \
+    "$chatgpt_canonical_default" \
+    0644
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/share/desktop/applications/chatgpt.desktop.tmpl)" \
+    "$chatgpt_canonical_desktop" \
+    0644
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/etc/apparmor.d/desktop/chatgpt)" \
+    "$chatgpt_canonical_apparmor" \
+    0644
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/share/pixmaps/chatgpt.png)" \
+    "$chatgpt_canonical_icon" \
+    0644
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/bin/desktop/chatgpt)" \
+    "$chatgpt_launcher" \
+    0755
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/libexec/desktop/labwc-chatgpt-log-runner.tmpl)" \
+    "${chatgpt_log_runner}-diagnostic" \
+    0755
+  installer_compile_native_helper chatgpt-capture || return $?
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/libexec/desktop/rsyslog-openai-socket.tmpl)" \
+    "$chatgpt_log_socket_helper" \
+    0755
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/etc/rsyslog.d/38-openai-chatgpt.conf.tmpl)" \
+    "$chatgpt_rsyslog_config" \
+    0644
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/etc/systemd/desktop/system/rsyslog.service.d/35-openai-chatgpt-socket.conf)" \
+    "$chatgpt_rsyslog_dropin" \
+    0644
+  software_render_seed_asset \
+    "$(installer_repo_file_value hooks/target/etc/tmpfiles.d/desktop/61-openai-chatgpt.conf.tmpl)" \
+    "$chatgpt_tmpfiles" \
+    0644 \
+    ACCOUNT_USERNAME "$ACCOUNT_USERNAME"
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/etc/logrotate.d/chatgpt.tmpl)" \
+    "$chatgpt_logrotate" \
+    0644
+  software_render_seed_asset \
+    "$(installer_repo_file_value hooks/target/etc/logrotate.d/chatgpt-runtime.tmpl)" \
+    "$chatgpt_runtime_logrotate" \
+    0644 \
+    ACCOUNT_USERNAME "$ACCOUNT_USERNAME"
+
+  # shellcheck disable=SC2016
+  run_in_target "configure managed ChatGPT log transport access" __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
+account_user=$1
+writer_group=openailogger
+
+for command_name in getent groupadd id usermod; do
+  command -v "$command_name" >__INSTALLER_PATH_DIR_DEV__/null 2>&1 || {
+    printf "fatal: required ChatGPT logging command is missing: %s\n" "$command_name" >&2
+    exit 1
+  }
+done
+
+getent passwd "$account_user" >__INSTALLER_PATH_DIR_DEV__/null
+getent group "$writer_group" >__INSTALLER_PATH_DIR_DEV__/null 2>&1 ||
+  groupadd --system "$writer_group"
+usermod -a -G "$writer_group" "$account_user"
+case " $(id -nG "$account_user") " in
+  *" $writer_group "*) ;;
+  *)
+    printf "fatal: ChatGPT account was not added to %s: %s\n" "$writer_group" "$account_user" >&2
+    exit 1
+    ;;
+esac
+' sh "$ACCOUNT_USERNAME"
+
+  run_in_target "preflight shared logging paths before ChatGPT tmpfiles" \
+    __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/log-layout --preflight || return $?
+  run_in_target \
+    "create protected managed ChatGPT log paths" \
+    __INSTALLER_PATH_DIR_USR_BIN__/systemd-tmpfiles \
+    --create \
+    __INSTALLER_PATH_DIR_TMPFILES_D__/59-log-layout.conf \
+    __INSTALLER_PATH_DIR_TMPFILES_D__/65-audit-syslog.conf \
+    "$chatgpt_tmpfiles" || return $?
+  chatgpt_enable_tmp="${target_root}${chatgpt_enable_file}.tmp.$$"
+  [ ! -L "${target_root}${chatgpt_enable_file}" ] ||
+    software_fatal "ChatGPT enable marker must not be a symlink"
+  printf 'role/%s\n' "$INSTALLER_DESKTOP_ROLE" >"$chatgpt_enable_tmp"
+  chown root:root "$chatgpt_enable_tmp"
+  chmod 0644 "$chatgpt_enable_tmp"
+  mv -f -- "$chatgpt_enable_tmp" "${target_root}${chatgpt_enable_file}"
+
+  # HTTP owns transfer retries. Import, APT and policy recovery are mutations;
+  # repeating the entire bootstrap cannot safely repair a failed transaction.
+  # Keep its stage-specific diagnostic and original status in the installer log.
+  run_in_target \
+    "bootstrap the managed ChatGPT/Codex desktop package" \
+    "$software_update_helper" \
+    --bootstrap-chatgpt
+
+  software_stage_menu_icon "$chatgpt_icon" chatgpt
+  software_info "installed managed ChatGPT/Codex desktop through the signed local repository"
+}
+
+software_restore_managed_apparmor_profiles() {
+  for profile_name in \
+    opt.Bitwarden.bitwarden \
+    usr.bin.qoredb \
+    obsidian \
+    opt.postman.app.Postman \
+    sleek \
+    opt.Filen.Filen \
+    opt.ledger-live.AppRun \
+    opt.tuta-mail.AppRun
+  do
+    software_stage_seed_asset \
+      "$(installer_repo_asset_path DIR_TARGET_AA "${profile_name}")" \
+      "__INSTALLER_PATH_DIR_APPARMOR__/${profile_name}" \
+      0644
+  done
+  unset profile_name
+}
+
+software_https_url_host() {
+  url=$1
+
+  case "$url" in
+    https://*) authority=${url#https://} ;;
+    *) return 1 ;;
+  esac
+  authority=${authority%%/*}
+  case "$authority" in
+    ''|*@*|*\?*|*\#*|*\[*|*\]*) return 1 ;;
+  esac
+
+  host=${authority%%:*}
+  if [ "$authority" != "$host" ]; then
+    port=${authority#*:}
+    [ "$port" = 443 ] || return 1
+  fi
+  host=$(printf '%s' "$host" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')
+  case "$host" in
+    ''|.*|*.|*..*|*[!abcdefghijklmnopqrstuvwxyz0123456789.-]*) return 1 ;;
+  esac
+  printf '%s\n' "$host"
+}
+
+software_require_https_url() {
+  label=$1
+  url=$2
+
+  url_host=$(software_https_url_host "$url" 2>__INSTALLER_PATH_DIR_DEV__/null || true)
+  [ -n "$url_host" ] ||
+    software_fatal "$label URL is not a supported HTTPS URL"
+}
+
+software_download_curl() {
+  partial_destination=$1
+  url=$2
+  content_policy=$3
+  # The shared HTTP implementation validates each redirect before requesting
+  # it. Its single 900-second deadline includes streaming, retries and waits.
+  chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/env -i \
+    HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C \
+    PATH=__INSTALLER_PATH_DIR_USR_SBIN__:__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_SBIN__:__INSTALLER_PATH_DIR_BIN__ \
+    __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/installer-artifact-fetch \
+      "$url" "$partial_destination" "$content_policy"
+}
+
+software_download() {
+  label=$1
+  url=$2
+  destination=$3
+  content_policy=${4:-artifact}
+  transport_policy=${5:-fatal}
+  download_pin=${6:-}
+  prefer_independent=${7:-false}
+  case "$prefer_independent" in true|false) ;; *) software_fatal 'invalid cache preference' ;; esac
+  # Optional cache ceiling; native transport and importer limits are unchanged.
+  download_cache_limit=1073741824
+  partial_destination="${destination}.part"
+  destination_host_path="${target_root}${destination}"
+  partial_host_path="${target_root}${partial_destination}"
+
+  case "$content_policy" in
+    artifact|metadata|signature) ;;
+    *) software_fatal "$label content policy is unsupported: $content_policy" ;;
+  esac
+  case "$transport_policy" in
+    fatal|defer|retry|skip) ;;
+    *) software_fatal "$label transport policy is unsupported: $transport_policy" ;;
+  esac
+  software_require_https_url "$label" "$url"
+  software_validate_abs_path "$label destination" "$destination"
+  software_validate_abs_path "$label partial destination" "$partial_destination"
+  rm -f -- "$destination_host_path" "$partial_host_path"
+  # In strict replay there is no per-download fallback or optional skip.
+  # Consumers continue their existing package/signature/format validation.
+  download_mode=online
+  if command -v source_installation_mode_effective >/dev/null 2>&1; then
+    download_mode=$(source_installation_mode_effective) ||
+      software_fatal 'invalid installation mode state'
+    if [ "$download_mode" = offline ]; then
+      if [ "$content_policy" = artifact ] && [ -n "$download_pin" ] &&
+         installer_artifact_restore "$download_pin" "$destination_host_path" "$download_cache_limit"; then
+        software_info "reused verified pinned offline artifact: $label mode=$download_mode source=cache"
+        return 0
+      fi
+      installer_offline_restore_public "$content_policy" "$url" "$destination_host_path" "$download_pin" ||
+        software_fatal "$label missing or corrupt in the selected offline receipt"
+      software_info "replayed snapshot input: $label mode=$download_mode source=cache"
+      return 0
+    fi
+  fi
+  if [ -n "$download_pin" ]; then
+    [ "$content_policy" = artifact ] || software_fatal 'only artifact bytes may have a pinned cache input'
+    software_validate_sha256 "$label cache pin" "$download_pin"
+    if command -v installer_artifact_restore_wait >/dev/null 2>&1 &&
+       installer_artifact_restore_wait "$download_pin" "$destination_host_path" "$download_cache_limit" "$url"; then
+      software_info "reused verified pinned artifact: $label mode=$download_mode source=cache"
+      return 0
+    fi
+  fi
+
+  if [ "$prefer_independent" = true ] &&
+     [ "$content_policy" = artifact ] &&
+     command -v installer_prefer_cached_public >/dev/null 2>&1 &&
+     installer_prefer_cached_public "$content_policy" "$url" "$destination_host_path" "$download_pin"; then
+    software_info "reused cached public artifact: $label mode=$download_mode source=cache"
+    return 0
+  fi
+  # Report a download only after all permitted cache routes missed or
+  # were ineligible. Signed metadata and keys may need fresh network bytes.
+  software_info "downloading ${label}; mode=$download_mode source=network cache=not-reused; transfer, redirects and retries share a bounded operation deadline"
+  if ! transfer_metadata=$(
+    software_download_curl "$partial_destination" "$url" "$content_policy"
+  ); then
+    rm -f -- "$partial_host_path"
+    case "$transport_policy" in
+      defer)
+        software_warn "$label download failed; deferring this application to the managed post-boot updater"
+        return 1
+        ;;
+      retry)
+        return 1
+        ;;
+      skip)
+        software_warn "$label download failed after the three-retry budget; skipping this application"
+        return 75
+        ;;
+      fatal)
+        software_fatal "$label download failed"
+        ;;
+    esac
+  fi
+
+  http_status=$(printf '%s\n' "$transfer_metadata" | sed -n '1p')
+  effective_url=$(printf '%s\n' "$transfer_metadata" | sed -n '2p')
+  content_type=$(printf '%s\n' "$transfer_metadata" | sed -n '3p')
+  case "$http_status" in
+    200|206) ;;
+    *) software_fatal "$label download returned unexpected HTTP status: ${http_status:-unset}" ;;
+  esac
+  case "$effective_url" in
+    https://*) ;;
+    *) software_fatal "$label download resolved to a non-HTTPS URL" ;;
+  esac
+  software_require_https_url "$label effective" "$effective_url"
+  normalized_content_type=$(printf '%s' "$content_type" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')
+  normalized_content_type=${normalized_content_type%%;*}
+  case "$content_policy:$normalized_content_type" in
+    artifact:text/html|artifact:text/plain|artifact:text/xml|artifact:application/json|artifact:application/xml)
+      software_fatal "$label download returned a non-artifact content type: $normalized_content_type"
+      ;;
+    metadata:|metadata:application/octet-stream|metadata:binary/octet-stream|metadata:text/plain|metadata:application/yaml|metadata:application/x-yaml|metadata:text/yaml|metadata:text/x-yaml)
+      ;;
+    metadata:*)
+      software_fatal "$label download returned an unsupported metadata content type: $normalized_content_type"
+      ;;
+    signature:application/pgp-keys|signature:application/pgp-signature|signature:application/octet-stream|signature:text/plain)
+      ;;
+    signature:*)
+      software_fatal "$label download returned an unsupported signature content type: $normalized_content_type"
+      ;;
+  esac
+
+  [ -f "$partial_host_path" ] && [ ! -L "$partial_host_path" ] ||
+    software_fatal "$label download is not a regular file"
+  destination_size=$(wc -c <"$partial_host_path" | awk '{print $1}')
+  case "$destination_size" in
+    ''|*[!0-9]*) software_fatal "$label download size is invalid: ${destination_size:-unset}" ;;
+  esac
+  download_cache_recorded=false
+  if [ -n "$download_pin" ]; then
+    download_sum=$(sha256sum "$partial_host_path") ||
+      software_fatal "$label archive hash failed"
+    [ "${download_sum%% *}" = "$download_pin" ] ||
+      software_fatal "$label archive does not match the trusted digest"
+    if command -v installer_artifact_publish_verified >/dev/null 2>&1 &&
+       installer_artifact_publish_verified "$download_pin" "$partial_host_path" "$download_cache_limit" "$url"; then
+      download_cache_recorded=true
+    fi
+  fi
+  mv -f -- "$partial_host_path" "$destination_host_path"
+  # Record the exact native HTTPS acquisition even when the vendor publishes
+  # no digest. The locally computed hash identifies the captured bytes; it
+  # does not replace the consumer's package/signature/format validation.
+  if [ "$download_cache_recorded" = false ] &&
+     command -v installer_offline_record_public >/dev/null 2>&1; then
+    installer_offline_record_public "$content_policy" "$url" "$destination_host_path" "$download_pin" ||
+      software_warn "$label offline receipt capture unavailable"
+  fi
+  # Redirect queries may carry signed credentials. Report only the authority,
+  # with any userinfo, query and fragment removed; preserve the transport URL.
+  download_log_host=${effective_url#https://}
+  download_log_host=${download_log_host%%/*}
+  download_log_host=${download_log_host%%[\?\#]*}
+  download_log_host=${download_log_host##*@}
+  software_info "resolved ${label} download effective_host=${download_log_host} http_status=${http_status} content_type=${normalized_content_type:-unset} bytes=${destination_size}"
+}
+
+software_parse_ledger_metadata() {
+  metadata_host_path="${target_root}${ledger_metadata}"
+
+  [ "$(grep -c '^version: ' "$metadata_host_path")" -eq 1 ] ||
+    software_fatal "Ledger release metadata must contain exactly one version"
+  [ "$(grep -c '^path: ' "$metadata_host_path")" -eq 1 ] ||
+    software_fatal "Ledger release metadata must contain exactly one release path"
+  [ "$(grep -c '^sha512: ' "$metadata_host_path")" -eq 1 ] ||
+    software_fatal "Ledger release metadata must contain exactly one release SHA-512"
+  [ "$(grep -c '^    size: ' "$metadata_host_path")" -eq 1 ] ||
+    software_fatal "Ledger release metadata must contain exactly one release size"
+
+  ledger_version=$(sed -n 's/^version: //p' "$metadata_host_path")
+  ledger_filename=$(sed -n 's/^path: //p' "$metadata_host_path")
+  ledger_metadata_sha512=$(sed -n 's/^sha512: //p' "$metadata_host_path")
+  ledger_metadata_size=$(sed -n 's/^    size: //p' "$metadata_host_path")
+
+  case "$ledger_version" in
+    ''|.*|*.|*..*|*[!0123456789.]*)
+      software_fatal "Ledger release metadata has an invalid version: ${ledger_version:-unset}"
+      ;;
+  esac
+  [ "${#ledger_version}" -le 32 ] ||
+    software_fatal "Ledger release metadata version is too long"
+  [ "$ledger_filename" = "ledger-live-desktop-${ledger_version}-linux-x86_64.AppImage" ] ||
+    software_fatal "Ledger release metadata has an unexpected AppImage path: ${ledger_filename:-unset}"
+  case "$ledger_metadata_sha512" in
+    ''|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=]*)
+      software_fatal "Ledger release metadata SHA-512 is invalid"
+      ;;
+  esac
+  [ "${#ledger_metadata_sha512}" -eq 88 ] ||
+    software_fatal "Ledger release metadata SHA-512 has an unexpected length"
+  ledger_metadata_digest_bytes=$(
+    printf '%s' "$ledger_metadata_sha512" |
+      chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/openssl base64 -d -A 2>__INSTALLER_PATH_DIR_DEV__/null |
+      wc -c |
+      awk '{print $1}'
+  )
+  [ "$ledger_metadata_digest_bytes" = 64 ] ||
+    software_fatal "Ledger release metadata SHA-512 does not decode to 64 bytes"
+  case "$ledger_metadata_size" in
+    ''|*[!0-9]*) software_fatal "Ledger release metadata size is invalid" ;;
+  esac
+  ledger_checksums_url="${SOFTWARE_LEDGER_CHECKSUMS_BASE_URL}${ledger_version}.sha512sum"
+  ledger_checksums_signature_url="${ledger_checksums_url}.sig"
+}
+
+software_ledger_signed_sha512() {
+  checksums_host_path="${target_root}${ledger_checksums}"
+
+  awk -v wanted="$ledger_filename" '
+    $2 == wanted {
+      count += 1
+      hash = $1
+    }
+    END {
+      if (count != 1 || length(hash) != 128 || hash !~ /^[0-9a-f]+$/) {
+        exit 1
+      }
+      print hash
+    }
+  ' "$checksums_host_path"
+}
+
+# Package identity, required members and pinned hashes are checked together by
+# the repository owner on its private snapshot. These adapters only describe
+# the selected inputs and the explicit APT dependency barrier.
+software_begin_deb_batch() {
+  case "$1" in scx|desktop) software_batch_name=$1 ;; *) software_fatal 'invalid package batch' ;; esac
+  software_deb_plan="${work_dir}/deb-${software_batch_name}.tsv"
+  software_deb_receipt="${work_dir}/deb-${software_batch_name}.json"
+  software_deb_paths="${work_dir}/deb-${software_batch_name}.paths"
+  [ ! -e "${target_root}${work_dir}/.deb-batch-active" ] &&
+    [ ! -L "${target_root}${work_dir}/.deb-batch-active" ] ||
+    software_fatal "unfinished package transaction retained at ${work_dir}; inspect before retrying"
+  for software_batch_file in "$software_deb_plan" "$software_deb_receipt" "$software_deb_paths"; do
+    [ ! -L "${target_root}${software_batch_file}" ] ||
+      software_fatal "package batch state must not be a symlink"
+    rm -f -- "${target_root}${software_batch_file}"
+  done
+  (umask 077; set -C; printf 'installer-deb-plan-v1\n' >"${target_root}${software_deb_plan}") ||
+    software_fatal 'cannot create private package batch plan'
+}
+
+software_queue_deb() {
+  label=$1
+  deb_path=$2
+  expected_packages=$3
+  expected_architecture=$4
+  expected_executable=$5
+  expected_desktop_file=${6:--}
+  expected_runtime_library=${7:--}
+  expected_sha256=${8:--}
+  expected_version=${9:--}
+  [ -n "$expected_desktop_file" ] || expected_desktop_file=-
+  [ -n "$expected_runtime_library" ] || expected_runtime_library=-
+  software_validate_abs_path "$label package path" "$deb_path"
+  software_validate_abs_path "$label executable path" "$expected_executable"
+  for software_member in "$expected_desktop_file" "$expected_runtime_library"; do
+    [ "$software_member" = - ] || software_validate_abs_path "$label required member" "$software_member"
+  done
+  [ -n "$expected_packages" ] || software_fatal "$label expected package names are empty"
+  for expected_package in $expected_packages; do
+    case "$expected_package" in
+      *[!abcdefghijklmnopqrstuvwxyz0123456789+.-]*) software_fatal "$label expected package name is invalid" ;;
+    esac
+  done
+  case "$expected_architecture" in
+    amd64) ;; *) software_fatal "$label expected architecture is unsupported" ;;
+  esac
+  [ "$expected_sha256" = - ] || software_validate_sha256 "$label expected SHA-256" "$expected_sha256"
+  case "$expected_version" in
+    ''|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.+:~-]*)
+      software_fatal "$label expected version is malformed" ;;
+  esac
+  # The importer rejects malformed/duplicate rows and owns the bounded plan
+  # schema. Empty optional fields use '-' because POSIX IFS collapses tabs.
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$deb_path" "$expected_packages" "$expected_architecture" "$expected_executable" \
+    "$expected_desktop_file" "$expected_runtime_library" "$expected_sha256" \
+    "$expected_version" "$label" >>"${target_root}${software_deb_plan}"
+}
+
+software_store_managed_artifact() {
+  label=$1
+  source_path=$2
+  artifact_directory=$3
+  artifact_name=$4
+  artifact_path="${artifact_directory}/${artifact_name}"
+  source_host_path="${target_root}${source_path}"
+  artifact_host_path="${target_root}${artifact_path}"
+  artifact_tmp="${artifact_host_path}.tmp.$$"
+
+  software_validate_abs_path "$label source artifact" "$source_path"
+  software_validate_abs_path "$label artifact directory" "$artifact_directory"
+  case "$artifact_name" in
+    ''|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:+~-]*)
+      software_fatal "$label artifact filename is unsafe: ${artifact_name:-unset}"
+      ;;
+  esac
+  software_validate_abs_path "$label retained artifact" "$artifact_path"
+  [ -f "$source_host_path" ] && [ ! -L "$source_host_path" ] ||
+    software_fatal "$label source artifact is unavailable for retention"
+
+  install -d -m 0755 "${target_root}${artifact_directory}"
+  if [ -e "$artifact_host_path" ] || [ -L "$artifact_host_path" ]; then
+    [ -f "$artifact_host_path" ] && [ ! -L "$artifact_host_path" ] ||
+      software_fatal "$label retained artifact path is not a regular file: $artifact_path"
+    # Compare an existing name once. Hashing both files adds two target
+    # processes and does not establish any additional publisher identity.
+    cmp -s -- "$source_host_path" "$artifact_host_path" ||
+      software_fatal "$label retained artifact conflicts with the verified download: $artifact_path"
+    return 0
+  fi
+
+  install -m 0644 "$source_host_path" "$artifact_tmp"
+  chown root:root "$artifact_tmp"
+  # install reports read/write failures. Do not rehash a successful private
+  # copy of an already verified download before its atomic rename.
+  chmod 0644 "$artifact_tmp"
+  mv -f -- "$artifact_tmp" "$artifact_host_path"
+}
+
+software_prepare_managed_deb_repository_apt_tmp() {
+  apt_tmp_path=$software_deb_repository_apt_tmp
+  apt_tmp_host_path="${target_root}${apt_tmp_path}"
+
+  # APT drops its clear-signature verifier to _apt and creates apt.sig/apt.data
+  # files under TMPDIR. Keep that work isolated from the installer-wide /tmp.
+  software_validate_abs_path "managed repository APT temporary directory" "$apt_tmp_path"
+  [ ! -L "$apt_tmp_host_path" ] ||
+    software_fatal "managed repository APT temporary directory must not be a symlink"
+  if [ -e "$apt_tmp_host_path" ]; then
+    [ -d "$apt_tmp_host_path" ] ||
+      software_fatal "managed repository APT temporary path is not a directory"
+  fi
+
+  apt_uid=$(chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/id -u _apt 2>__INSTALLER_PATH_DIR_DEV__/null) ||
+    software_fatal "managed repository APT sandbox account is unavailable"
+  root_gid=$(chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/id -g root 2>__INSTALLER_PATH_DIR_DEV__/null) ||
+    software_fatal "managed repository root group is unavailable"
+  case "$apt_uid" in
+    ''|*[!0123456789]*)
+      software_fatal "managed repository APT temporary directory ownership is invalid"
+      ;;
+  esac
+  case "$root_gid" in
+    ''|*[!0123456789]*)
+      software_fatal "managed repository APT temporary directory group is invalid"
+      ;;
+  esac
+
+  chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/install \
+    -d \
+    -m 0700 \
+    -o "$apt_uid" \
+    -g "$root_gid" \
+    -- "$apt_tmp_path" ||
+    software_fatal "managed repository APT temporary directory preparation failed"
+  apt_tmp_metadata=$(
+    chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/find -P "$apt_tmp_path" \
+      -maxdepth 0 -printf '%U:%G:%m' 2>__INSTALLER_PATH_DIR_DEV__/null
+  ) ||
+    software_fatal "managed repository APT temporary directory metadata is unavailable"
+  [ "$apt_tmp_metadata" = "${apt_uid}:${root_gid}:700" ] ||
+    software_fatal "managed repository APT temporary directory ownership or mode is unsafe"
+}
+
+software_refresh_managed_deb_repository() {
+  # Every repository mutation publishes its indexes before returning. Never
+  # force a second rebuild of the identical input set here. This marker is an
+  # APT freshness hint for this private installer run, not content verification.
+  software_repository_generation=$(readlink "${target_root}${software_deb_archive_dir}/current") ||
+    software_fatal 'local repository generation is unavailable'
+  case "$software_repository_generation" in
+    .snapshots/*) ;;
+    *) software_fatal 'local repository generation is malformed' ;;
+  esac
+  software_repository_generation_id=${software_repository_generation#.snapshots/}
+  case "$software_repository_generation_id" in
+    ''|*[!0123456789abcdef]*) software_fatal 'local repository generation identity is malformed' ;;
+  esac
+  [ "${#software_repository_generation_id}" -eq 32 ] ||
+    software_fatal 'local repository generation identity has an invalid length'
+  [ -r "${target_root}${software_deb_repository_source}" ] &&
+    [ ! -L "${target_root}${software_deb_repository_source}" ] ||
+    software_fatal "managed package repository source is missing or unsafe: $software_deb_repository_source"
+  software_repository_stamp="${target_root}${work_dir}/apt-generation"
+  [ ! -L "$software_repository_stamp" ] || software_fatal 'unsafe APT generation marker'
+  if [ -f "$software_repository_stamp" ] &&
+      [ "$(cat "$software_repository_stamp")" = "$software_repository_generation" ]; then
+    return 0
+  fi
+  software_prepare_managed_deb_repository_apt_tmp
+  software_sourceparts_dir=$(mktemp -d "${target_root}${software_deb_repository_apt_tmp}/sourceparts.XXXXXX") ||
+    software_fatal "managed package repository temporary sourceparts creation failed"
+  chmod 0755 "$software_sourceparts_dir" || {
+    rmdir "$software_sourceparts_dir" 2>__INSTALLER_PATH_DIR_DEV__/null || true
+    software_fatal "managed package repository temporary sourceparts mode failed"
+  }
+  software_sourceparts_rel=${software_sourceparts_dir#"$target_root"}
+
+  if ! chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/env -i \
+    DEBIAN_FRONTEND=noninteractive \
+    HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ \
+    LC_ALL=C.UTF-8 \
+    TMPDIR="$software_deb_repository_apt_tmp" \
+    PATH=__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__:__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:__INSTALLER_PATH_DIR_SBIN__:__INSTALLER_PATH_DIR_BIN__ \
+    __INSTALLER_PATH_DIR_USR_BIN__/apt-get \
+      -o Dir::Etc::sourcelist="sources.list.d/apt-repo-local.sources" \
+      -o Dir::Etc::sourceparts="$software_sourceparts_rel" \
+      -o APT::Get::List-Cleanup=false \
+      update
+  then
+    rmdir "$software_sourceparts_dir" 2>__INSTALLER_PATH_DIR_DEV__/null || true
+    software_fatal "managed package repository APT index refresh failed"
+  fi
+  rmdir "$software_sourceparts_dir" 2>__INSTALLER_PATH_DIR_DEV__/null || true
+  (umask 077; printf '%s\n' "$software_repository_generation" >"$software_repository_stamp")
+}
+
+software_ensure_temporary_unshare() {
+  target_unshare="${target_root}${temporary_unshare_path}"
+  target_unshare_divert="${target_root}${temporary_unshare_divert_path}"
+  target_unshare_state="${target_root}${temporary_unshare_state_path}"
+
+  [ -f "$temporary_unshare_hook" ] && [ ! -L "$temporary_unshare_hook" ] &&
+    [ -x "$temporary_unshare_hook" ] ||
+    software_fatal "temporary unshare installer hook is unavailable: $temporary_unshare_hook"
+  INSTALLER_TARGET_DIR="$target_root" "$temporary_unshare_hook" ||
+    software_fatal "failed to activate the temporary unshare installer shim"
+
+  [ -f "$target_unshare" ] &&
+    grep -Fqx "# ${temporary_unshare_marker}" "$target_unshare" ||
+    software_fatal "temporary unshare installer shim is not active"
+  [ -x "$target_unshare_divert" ] ||
+    software_fatal "diverted real unshare executable is unavailable"
+  [ -f "$target_unshare_state" ] &&
+    [ "$(cat "$target_unshare_state" 2>__INSTALLER_PATH_DIR_DEV__/null || true)" = "$temporary_unshare_marker" ] ||
+    software_fatal "temporary unshare installer state marker is unavailable"
+
+  software_info "verified temporary unshare installer shim before vendor package installation"
+}
+
+# Repacked public artifacts are optional candidates indexed by the pinned
+# upstream digest; the authenticated record must match the complete recipe.
+# The same cache works without changing APT or the local signing key.
+software_cached_repo_operation() (
+  operation=$1
+  case "$operation" in import-plan|adopt-vendors) ;; *) exit 2 ;; esac
+  set --
+  repack_stage=; repack_root=; repack_dir=
+  # Record intent before any repository worker can access the scratch.
+  # A nonzero exit can follow a partial repository mutation; never delete
+  # its evidence or automatically retry, even without external cache media.
+  repository_pending="$target_root$work_dir/.repository-operation-active"
+  [ ! -e "$repository_pending" ] && [ ! -L "$repository_pending" ] || exit 76
+  (umask 077; set -C; printf '%s\n' "$operation" >"$repository_pending") || exit 76
+  trap '
+    rc=$?
+    trap - 0
+    trap "" HUP INT TERM
+    if [ "$rc" -eq 0 ]; then
+      if [ -n "$repack_stage" ]; then rm -rf -- "$repack_stage" || exit 76; fi
+      rm -f -- "$repository_pending" || exit 76
+    else
+      software_warn "repository operation incomplete; retain $work_dir for operator recovery" || :
+    fi
+    exit "$rc"
+  ' 0
+  trap 'exit 76' HUP INT TERM
+  if [ "${EXTERNAL_CACHE_ARTIFACTS:-true}" != false ] &&
+      command -v external_cache_mount_root >/dev/null 2>&1 &&
+      repack_root=$(external_cache_mount_root) &&
+      external_private_directory "$repack_root/artifacts"; then
+    repack_secret=$(external_cache_auth_key "$repack_root") || repack_secret=
+    if [ -n "$repack_secret" ]; then
+      repack_stage=$(umask 077; mktemp -d "$target_root$work_dir/.repack-cache.XXXXXX") || repack_stage=
+      if [ -n "$repack_stage" ] &&
+          external_copy_secret "$repack_secret" "$repack_stage/cache.secret" 65 &&
+          mkdir -m 0700 "$repack_stage/incoming" "$repack_stage/outgoing"; then
+        repack_dir="$repack_root/artifacts/repacked"
+        # Discovery indices select candidates only; the repository owner
+        # validates the full identity and authentication before using bytes.
+        if external_private_directory "$repack_dir" && (
+          case "$operation" in
+            import-plan) awk -F '\t' 'NR > 1 {print $7}' "$target_root$software_deb_plan" ;;
+            adopt-vendors) chroot "$target_root" __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local vendor-cache-keys ;;
+          esac
+        ) >"$repack_stage/keys"; then
+          budget=2147483648
+          count=0
+          while IFS= read -r key; do
+            count=$((count+1))
+            [ "$count" -le 32 ] || break
+            external_digest_valid "$key" || continue
+            candidate="$repack_stage/incoming/$key"
+            # Identical upstream slots may occur more than once in a plan.
+            # Do not recopy them or charge the aggregate byte budget twice.
+            [ ! -e "$candidate" ] && [ ! -L "$candidate" ] || continue
+            record="$repack_dir/$key"
+            external_private_file "$record" || continue
+            size=$(external_regular_size "$record") || continue
+            [ "$size" -gt 0 ] && [ "$size" -le 1073742080 ] && [ "$size" -le "$budget" ] || continue
+            if (umask 077; head -c "$((size+1))" "$record" >"$candidate") &&
+                [ "$(external_regular_size "$candidate")" = "$size" ]; then
+              budget=$((budget-size))
+            else
+              rm -f -- "$candidate"
+            fi
+          done <"$repack_stage/keys"
+        fi
+        if source_network_acquisition_allowed; then
+          (umask 077; : >"$repack_stage/export") || :
+        fi
+        set -- --repack-cache "$work_dir/$(basename "$repack_stage")"
+      fi
+    fi
+  fi
+  case "$operation" in
+    import-plan)
+      chroot "$target_root" __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local \
+        import-plan --receipt "$software_deb_receipt" "$@" -- "$software_deb_plan" || exit $? ;;
+    adopt-vendors)
+      chroot "$target_root" __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local \
+        adopt-vendors "$@" || exit $? ;;
+  esac
+  # Only authenticated records produced by this successful import are exported.
+  if [ -n "$repack_dir" ] && source_network_acquisition_allowed &&
+      [ "$(external_cache_mount_root)" = "$repack_root" ]; then
+    if [ ! -e "$repack_dir" ] && [ ! -L "$repack_dir" ]; then
+      (umask 077; mkdir -m 0700 "$repack_dir") || exit 0
+    fi
+    external_private_directory "$repack_dir" || exit 0
+    for record in "$repack_stage/outgoing/"*; do
+      external_private_file "$record" || continue
+      key=${record##*/}
+      case "$key" in
+        *.hit)
+          key=${key%.hit}
+          external_digest_valid "$key" &&
+            [ "$(external_regular_size "$record")" = 65 ] &&
+            [ "$(cat "$record")" = "$key" ] &&
+            external_private_file "$repack_stage/incoming/$key" &&
+            external_private_file "$repack_dir/$key" || continue
+          # Advisory retention only, after the owning repository operation
+          # authenticated the staged record and completed successfully.
+          touch -m -c "$repack_dir/$key" 2>/dev/null || :
+          continue ;;
+      esac
+      external_digest_valid "$key" || continue
+      size=$(external_regular_size "$record") || continue
+      external_cache_space_allows "$repack_root" "$size" || continue
+      [ ! -L "$repack_dir/$key" ] &&
+        { [ ! -e "$repack_dir/$key" ] || external_private_file "$repack_dir/$key"; } || continue
+      (
+        umask 077
+        incoming=$(mktemp "$repack_dir/.repack.XXXXXX") || exit 1
+        trap 'rm -f -- "$incoming"' 0
+        trap 'exit 1' HUP INT TERM
+        cp -- "$record" "$incoming" && chmod 0600 "$incoming" &&
+          mv -f -- "$incoming" "$repack_dir/$key"
+      ) || software_warn 'optional external repack cache export unavailable' || :
+    done
+  fi
+  exit 0
+)
+
+software_flush_deb_batch() {
+  # The marker survives a failed/uncertain import or APT operation. A later
+  # invocation must not replay a package mutation automatically.
+  (umask 077; set -C; printf '%s\n' "$software_deb_plan" >"${target_root}${work_dir}/.deb-batch-active") ||
+    software_fatal 'cannot acquire the installer package batch marker'
+  software_cached_repo_operation import-plan >"${target_root}${software_deb_paths}" ||
+    software_fatal_status "$?" "package batch import failed; retained plan=${software_deb_plan}"
+  software_batch_archives=$(cat "${target_root}${software_deb_paths}")
+  set --
+  for managed_archive_path in $software_batch_archives; do
+    case "$managed_archive_path" in
+      __INSTALLER_PATH_DIR_VAR_LIB_SOFTWARE_REPO_POOL__/*.deb) ;;
+      *) software_fatal 'local repository returned an invalid package path' ;;
+    esac
+    case "$managed_archive_path" in
+      *[!A-Za-z0-9_./+:%~-]*) software_fatal 'unsafe imported package filename' ;;
+    esac
+    set -- "$@" "$managed_archive_path"
+  done
+  [ "$#" -gt 0 ] || software_fatal 'local repository returned an empty package batch'
+  if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
+    installer_deployment_late_requests_record desktop-archives "$@" || exit 1
+  fi
+  software_refresh_managed_deb_repository
+  if command -v purge_target_cdrom_apt_sources >__INSTALLER_PATH_DIR_DEV__/null 2>&1; then
+    purge_target_cdrom_apt_sources
+  fi
+  # One serialized APT transaction owns dependency resolution, maintainer
+  # scripts and triggers for this compatible batch. Application post-install
+  # work runs after APT successfully completes this transaction.
+  chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/env -i \
+    DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
+    NEEDRESTART_SUSPEND=1 HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C.UTF-8 \
+    PATH=__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__:__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:__INSTALLER_PATH_DIR_SBIN__:__INSTALLER_PATH_DIR_BIN__ \
+    __INSTALLER_PATH_DIR_USR_BIN__/apt-get -y \
+      -o DPkg::Lock::Timeout=60 -o DPkg::Use-Pty=0 \
+      --no-install-recommends --no-install-suggests install "$@" ||
+    software_fatal 'package batch installation failed inside the d-i target'
+  rm -f -- "${target_root}${work_dir}/.deb-batch-active"
+  software_info "completed ${software_batch_name} package batch; receipt=${software_deb_receipt}"
+}
+
+software_prepare_scx_scheduler() {
+  case "${HARDWARE_CPU_SCHEDULER_SCX_ENABLE:-false}" in
+    false)
+      software_info "scx-scheds disabled by host profile; no scheduler packages downloaded or installed"
+      return 0
+      ;;
+    true) ;;
+    *)
+      software_fatal "HARDWARE_CPU_SCHEDULER_SCX_ENABLE must be true or false"
+      ;;
+  esac
+
+  scx_url=${HARDWARE_CPU_SCHEDULER_SCX_PACKAGE_URL:?HARDWARE_CPU_SCHEDULER_SCX_PACKAGE_URL must be set when scx-scheds is enabled}
+  scx_sha256=${HARDWARE_CPU_SCHEDULER_SCX_PACKAGE_SHA256:?HARDWARE_CPU_SCHEDULER_SCX_PACKAGE_SHA256 must be set when scx-scheds is enabled}
+  scx_loader_url=${HARDWARE_CPU_SCHEDULER_SCX_LOADER_PACKAGE_URL:?HARDWARE_CPU_SCHEDULER_SCX_LOADER_PACKAGE_URL must be set when scx-scheds is enabled}
+  scx_loader_sha256=${HARDWARE_CPU_SCHEDULER_SCX_LOADER_PACKAGE_SHA256:?HARDWARE_CPU_SCHEDULER_SCX_LOADER_PACKAGE_SHA256 must be set when scx-scheds is enabled}
+  software_validate_sha256 HARDWARE_CPU_SCHEDULER_SCX_PACKAGE_SHA256 "$scx_sha256"
+  software_validate_sha256 HARDWARE_CPU_SCHEDULER_SCX_LOADER_PACKAGE_SHA256 "$scx_loader_sha256"
+  software_https_url_host "$scx_url" >__INSTALLER_PATH_DIR_DEV__/null 2>&1 ||
+    software_fatal "SCX package URL is not a supported HTTPS URL"
+  software_https_url_host "$scx_loader_url" >__INSTALLER_PATH_DIR_DEV__/null 2>&1 ||
+    software_fatal "scx-loader package URL is not a supported HTTPS URL"
+
+  # Keep the destination names fixed and generic. The profile controls the
+  # release URL and digest; no URL basename or .deb filename is trusted.
+  scx_deb="${work_dir}/scx.deb"
+  scx_loader_deb="${work_dir}/scx-loader.deb"
+  software_download \
+    "scx scheduler" \
+    "$scx_url" \
+    "$scx_deb" \
+    artifact \
+    fatal \
+    "$scx_sha256"
+  software_download \
+    "scx-loader" \
+    "$scx_loader_url" \
+    "$scx_loader_deb" \
+    artifact \
+    fatal \
+    "$scx_loader_sha256"
+
+  software_queue_deb \
+    "scx scheduler" "$scx_deb" scx "$target_arch" \
+    __INSTALLER_PATH_DIR_USR_BIN__/scx_rusty "" "" "$scx_sha256"
+  software_queue_deb \
+    "scx-loader" "$scx_loader_deb" scx-loader "$target_arch" \
+    __INSTALLER_PATH_DIR_USR_BIN__/scx_loader "" "" "$scx_loader_sha256"
+}
+
+software_verify_scx_scheduler() {
+  [ "${HARDWARE_CPU_SCHEDULER_SCX_ENABLE:-false}" = true ] || return 0
+  # The shared SCX contract owns the complete package inventory. This stage
+  # checks only the selected normal/performance workers before activation.
+  profile_validate_scx_scheduler_policy
+  for scx_worker in "$profile_scx_worker_normal" "$profile_scx_worker_performance"; do
+    chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/test -x "__INSTALLER_PATH_DIR_USR_BIN__/${scx_worker}" ||
+      software_fatal "selected scx scheduler package asset is missing: __INSTALLER_PATH_DIR_USR_BIN__/${scx_worker}"
+  done
+  software_info "installed profile-controlled scx packages through signed local APT repository; automatic release tracking disabled"
+}
+
+software_configure_chromium_sandbox() {
+  label=$1
+  sandbox_path=$2
+  presence=${3:-required}
+
+  software_validate_abs_path "$label Chromium sandbox path" "$sandbox_path"
+  sandbox_host_path="${target_root}${sandbox_path}"
+  if [ ! -e "$sandbox_host_path" ]; then
+    [ "$presence" = optional ] && return 0
+    software_fatal "$label Chromium sandbox is missing: $sandbox_path"
+  fi
+  [ -f "$sandbox_host_path" ] && [ ! -L "$sandbox_host_path" ] ||
+    software_fatal "$label Chromium sandbox must be a regular non-symlink file: $sandbox_path"
+  chown root:root "$sandbox_host_path"
+  chmod 4755 "$sandbox_host_path"
+  # Keep GNU metadata formatting in the installed target, not the initrd.
+  # Inspect the normalized file with the target system's findutils.
+  sandbox_metadata=$(
+    chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/find -P "$sandbox_path" -maxdepth 0 -printf '%U:%G:%m' 2>__INSTALLER_PATH_DIR_DEV__/null || true
+  )
+  [ "$sandbox_metadata" = 0:0:4755 ] ||
+    software_fatal "$label Chromium sandbox has invalid ownership or mode: ${sandbox_metadata:-unreadable}"
+}
+
+software_install_postman() {
+  postman_member_list_host="${target_root}${postman_member_list}"
+
+  chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/tar -tzf "$postman_archive" >"$postman_member_list_host" ||
+    software_fatal "Postman download is not a readable gzip-compressed tar archive"
+  if ! awk '
+    !NF { bad = 1 }
+    /[[:space:]]/ { bad = 1 }
+    /^\// { bad = 1 }
+    /\\/ { bad = 1 }
+    /(^|\/)\.\.($|\/)/ { bad = 1 }
+    $0 !~ /^Postman\// { bad = 1 }
+    seen[$0]++ { bad = 1 }
+    END { exit bad ? 1 : 0 }
+  ' "$postman_member_list_host"
+  then
+    software_fatal "Postman archive contains an unsafe or unexpected member path"
+  fi
+
+  postman_verbose_list_host="${target_root}${postman_verbose_list}"
+  chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/env LC_ALL=C \
+    __INSTALLER_PATH_DIR_USR_BIN__/tar --numeric-owner -tvzf "$postman_archive" >"$postman_verbose_list_host" ||
+    software_fatal "Postman archive member metadata could not be inspected"
+  if ! awk '
+    substr($1, 1, 1) !~ /^[-dl]$/ { bad = 1 }
+    substr($1, 1, 1) == "l" {
+      symlinks++
+      if (NF != 8 || $6 != "Postman/Postman" || $7 != "->" || $8 != "app/Postman") {
+        bad = 1
+      }
+      next
+    }
+    NF != 6 { bad = 1 }
+    END {
+      if (symlinks != 1) {
+        bad = 1
+      }
+      exit bad ? 1 : 0
+    }
+  ' "$postman_verbose_list_host"
+  then
+    software_fatal "Postman archive contains an unsupported node or symlink"
+  fi
+
+  postman_member_count=$(
+    awk 'NF { count++ } END { print count + 0 }' "$postman_member_list_host"
+  )
+  case "$postman_member_count" in
+    ''|*[!0-9]*) software_fatal "Postman archive member count is invalid" ;;
+  esac
+  [ "$postman_member_count" -le "$SOFTWARE_POSTMAN_MAXIMUM_MEMBERS" ] ||
+    software_fatal "Postman archive contains too many members: $postman_member_count"
+
+  for postman_required_member in \
+    Postman/Postman \
+    Postman/app/Postman \
+    Postman/app/chrome-sandbox \
+    Postman/app/libffmpeg.so \
+    Postman/app/resources/app/assets/icon.png \
+    Postman/app/resources/app/package.json
+  do
+    grep -Fqx "$postman_required_member" "$postman_member_list_host" ||
+      software_fatal "Postman archive is missing ${postman_required_member}"
+  done
+  unset postman_required_member
+
+  postman_install_metadata=$(
+    chroot "$target_root" __INSTALLER_PATH_DIR_BIN__/sh -eu -s -- \
+      "$postman_archive" \
+      "$postman_install_dir" \
+      "$postman_url" \
+      "$SOFTWARE_POSTMAN_MAXIMUM_MEMBERS" \
+      "$SOFTWARE_POSTMAN_MAXIMUM_EXTRACTED_BYTES" \
+      "$SOFTWARE_POSTMAN_METADATA_MAXIMUM_BYTES" <<'POSTMAN_INSTALL_SH'
+archive=$1
+install_dir=$2
+url=$3
+maximum_members=$4
+maximum_extracted_bytes=$5
+metadata_maximum_bytes=$6
+new_dir=__INSTALLER_PATH_DIR_OPT__/.postman.new
+backup_dir=__INSTALLER_PATH_DIR_OPT__/.postman.previous
+
+rollback() {
+  rm -rf "$new_dir"
+  if [ -d "$backup_dir" ]; then
+    rm -rf "$install_dir"
+    mv "$backup_dir" "$install_dir"
+  fi
+}
+trap rollback EXIT HUP INT TERM
+
+rm -rf "$new_dir" "$backup_dir"
+[ ! -L "$install_dir" ]
+install -d -m 0700 "$new_dir"
+tar \
+  --extract \
+  --gzip \
+  --file "$archive" \
+  --directory "$new_dir" \
+  --strip-components=1 \
+  --no-same-owner \
+  --no-same-permissions
+
+unsupported_node=$(
+  find "$new_dir" \
+    -mindepth 1 \
+    ! -type f \
+    ! -type d \
+    ! -type l \
+    -print |
+    sed -n "1p"
+)
+[ -z "$unsupported_node" ]
+symlink_count=$(find "$new_dir" -xdev -type l -printf . | wc -c | awk "{print \$1}")
+[ "$symlink_count" = 1 ]
+[ -L "$new_dir/Postman" ]
+[ "$(readlink "$new_dir/Postman")" = app/Postman ]
+
+extracted_file_count=$(find "$new_dir" -xdev -printf . | wc -c | awk "{print \$1}")
+extracted_kib=$(du -sk "$new_dir" | awk "{print \$1}")
+case "$extracted_file_count:$extracted_kib" in
+  *[!0-9:]*|:|*:) exit 1 ;;
+esac
+  [ "$extracted_file_count" -le "$maximum_members" ]
+  [ "$extracted_kib" -le "$((maximum_extracted_bytes / 1024))" ]
+
+[ -f "$new_dir/app/Postman" ] && [ ! -L "$new_dir/app/Postman" ] && [ -x "$new_dir/app/Postman" ]
+[ -f "$new_dir/app/postman" ] && [ ! -L "$new_dir/app/postman" ] && [ -x "$new_dir/app/postman" ]
+[ -f "$new_dir/app/chrome-sandbox" ] && [ ! -L "$new_dir/app/chrome-sandbox" ]
+[ -f "$new_dir/app/libffmpeg.so" ] && [ ! -L "$new_dir/app/libffmpeg.so" ] && [ -r "$new_dir/app/libffmpeg.so" ]
+[ -f "$new_dir/app/resources/app/assets/icon.png" ] && [ ! -L "$new_dir/app/resources/app/assets/icon.png" ]
+[ -f "$new_dir/app/resources/app/package.json" ] && [ ! -L "$new_dir/app/resources/app/package.json" ]
+file -b "$new_dir/app/Postman" | grep -q "ELF 64-bit.*x86-64"
+
+version=$(
+  python3 - "$new_dir/app/resources/app/package.json" "$metadata_maximum_bytes" <<'PY'
+import json
+import os
+import re
+import sys
+
+package_path = sys.argv[1]
+metadata_maximum_bytes = int(sys.argv[2])
+if os.path.getsize(package_path) > metadata_maximum_bytes:
+    raise SystemExit(1)
+with open(package_path, "r", encoding="utf-8") as stream:
+    package = json.load(stream)
+version = package.get("version")
+if not isinstance(version, str):
+    raise SystemExit(1)
+if re.fullmatch(r"[0-9]+(?:[.][0-9]+)*", version) is None:
+    raise SystemExit(1)
+print(version)
+PY
+)
+[ "$(printf "%s\n" "$version" | awk "NF { count++ } END { print count + 0 }")" -eq 1 ]
+case "$version" in
+  *[!0-9.]*|.*|*.|*..*) exit 1 ;;
+esac
+
+archive_sha256=$(sha256sum "$archive" | awk "{print \$1}")
+case "$archive_sha256" in
+  *[!0-9a-f]*|'') exit 1 ;;
+esac
+[ "${#archive_sha256}" -eq 64 ]
+
+chown -R root:root "$new_dir"
+find "$new_dir" -xdev -type d -exec chmod 0755 {} +
+find "$new_dir" -xdev -type f -exec chmod a-s,go-w {} +
+chown -h root:root "$new_dir/Postman"
+chmod 0755 "$new_dir/app/Postman" "$new_dir/app/postman"
+chmod 4755 "$new_dir/app/chrome-sandbox"
+[ -u "$new_dir/app/chrome-sandbox" ] && [ -x "$new_dir/app/chrome-sandbox" ]
+
+cat >"$new_dir/.release" <<EOF
+version=${version}
+url=${url}
+archive_sha256=${archive_sha256}
+architecture=amd64
+EOF
+chmod 0644 "$new_dir/.release"
+
+if [ -e "$install_dir" ]; then
+  mv "$install_dir" "$backup_dir"
+fi
+mv "$new_dir" "$install_dir"
+[ -x "$install_dir/app/Postman" ]
+[ -u "$install_dir/app/chrome-sandbox" ]
+[ -r "$install_dir/app/libffmpeg.so" ]
+[ -r "$install_dir/app/resources/app/assets/icon.png" ]
+rm -rf "$backup_dir"
+trap - EXIT HUP INT TERM
+printf "%s|%s\n" "$version" "$archive_sha256"
+POSTMAN_INSTALL_SH
+  ) || software_fatal "Postman archive validation or atomic publication failed"
+
+  case "$postman_install_metadata" in
+    *'|'*) ;;
+    *) software_fatal "Postman installation metadata is invalid" ;;
+  esac
+  postman_version=${postman_install_metadata%%|*}
+  postman_sha256=${postman_install_metadata#*|}
+  case "$postman_version" in
+    *[!0-9.]*|.*|*.|*..*|'') software_fatal "Postman version is invalid: ${postman_version:-unset}" ;;
+  esac
+  case "$postman_sha256" in
+    *[!0-9a-f]*|'') software_fatal "Postman archive SHA-256 is invalid" ;;
+  esac
+  [ "${#postman_sha256}" -eq 64 ] ||
+    software_fatal "Postman archive SHA-256 has an invalid length"
+
+  software_render_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/share/desktop/applications/postman.desktop.tmpl)" \
+    "$postman_desktop_file" \
+    0644
+  software_stage_menu_icon "$postman_icon_file" postman
+
+  software_info "installed verified Postman archive version=${postman_version} sha256=${postman_sha256}"
+}
+
+software_ledger_digest_record() (
+  chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/python3 -I -B -c '
+import base64
+import hashlib
+import os
+import stat
+import sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+with os.fdopen(fd, "rb") as stream:
+    before = os.fstat(stream.fileno())
+    if (not stat.S_ISREG(before.st_mode) or before.st_uid != 0
+            or before.st_nlink != 1 or before.st_mode & 0o022):
+        raise SystemExit("unsafe Ledger artifact")
+    digest = hashlib.sha512()
+    cas_digest = hashlib.sha256()
+    while chunk := stream.read(1024 * 1024):
+        digest.update(chunk)
+        cas_digest.update(chunk)
+    after = os.fstat(stream.fileno())
+    if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+        raise SystemExit("Ledger artifact changed while hashing")
+    value = digest.digest()
+    print(value.hex() + "|" + base64.b64encode(value).decode("ascii") + "|" + str(after.st_size) + "|" + cas_digest.hexdigest())
+' "$ledger_appimage"
+)
+software_ledger_verify_archive() {
+  ledger_digest_record=$(software_ledger_digest_record) || return 1
+  IFS='|' read -r ledger_actual_sha512 ledger_actual_sha512_base64 ledger_actual_size ledger_cas_sha256 <<EOF_LEDGER_DIGEST
+$ledger_digest_record
+EOF_LEDGER_DIGEST
+  [ "$ledger_actual_sha512" = "$ledger_signed_sha512" ] &&
+    [ "$ledger_actual_sha512_base64" = "$ledger_metadata_sha512" ] &&
+    [ "$ledger_actual_size" = "$ledger_metadata_size" ]
+}
+
+software_install_ledger() {
+  : "${ACCOUNT_USERNAME:?ACCOUNT_USERNAME must be set before Ledger device access is configured}"
+
+  software_info "resolving the requested Ledger channel ${ledger_requested_latest_url} through signed release metadata"
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/share/desktop/software/ledger/ledgerlive.pem)" \
+    "$ledger_public_key" \
+    0644
+
+  chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/openssl pkey \
+    -pubin \
+    -in "$ledger_public_key" \
+    -noout >__INSTALLER_PATH_DIR_DEV__/null 2>&1 ||
+    software_fatal "staged Ledger public key is invalid"
+  ledger_public_key_sha256=$(
+    chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/openssl pkey \
+      -pubin \
+      -in "$ledger_public_key" \
+      -outform DER 2>__INSTALLER_PATH_DIR_DEV__/null |
+      sha256sum |
+      awk '{print $1}'
+  )
+  [ "$ledger_public_key_sha256" = "$SOFTWARE_LEDGER_PUBLIC_KEY_SHA256" ] ||
+    software_fatal "staged Ledger public key fingerprint does not match the pinned vendor key"
+
+  software_download \
+    "Ledger release metadata" \
+    "$ledger_metadata_url" \
+    "$ledger_metadata" \
+    metadata \
+    skip
+  software_parse_ledger_metadata
+
+  software_download \
+    "Ledger signed SHA-512 manifest" \
+    "$ledger_checksums_url" \
+    "$ledger_checksums" \
+    metadata \
+    skip
+  software_download \
+    "Ledger SHA-512 manifest signature" \
+    "$ledger_checksums_signature_url" \
+    "$ledger_checksums_signature" \
+    signature \
+    skip
+  chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/openssl dgst \
+    -sha256 \
+    -verify "$ledger_public_key" \
+    -signature "$ledger_checksums_signature" \
+    "$ledger_checksums" >__INSTALLER_PATH_DIR_DEV__/null ||
+    software_fatal "Ledger SHA-512 manifest signature verification failed"
+
+  ledger_signed_sha512=$(software_ledger_signed_sha512) ||
+    software_fatal "Ledger signed SHA-512 manifest does not contain exactly one valid Linux AppImage record"
+  # Resolve and authenticate today's signed manifest before reading cache.
+  ledger_cache_key="ledger-sha512-$ledger_signed_sha512"
+  ledger_cache_hit=false
+  if command -v installer_artifact_hint_candidate >/dev/null 2>&1 &&
+     installer_artifact_hint_candidate "$ledger_cache_key" "$target_root$ledger_appimage" 2147483648; then
+    if software_ledger_verify_archive; then
+      ledger_cache_hit=true
+      if command -v installer_offline_record_public >/dev/null 2>&1; then
+        installer_offline_record_public artifact "$ledger_requested_latest_url" "$target_root$ledger_appimage" || :
+      fi
+      software_info 'reused Ledger archive matching current signed metadata'
+    else
+      rm -f -- "$target_root$ledger_appimage" || software_fatal 'cannot discard invalid Ledger cache candidate'
+    fi
+  fi
+  if [ "$ledger_cache_hit" = false ]; then
+    software_download "Ledger Live AppImage" "$ledger_requested_latest_url" "$ledger_appimage" artifact skip
+    software_ledger_verify_archive ||
+      software_fatal "Ledger Live AppImage digest or size does not match signed vendor metadata"
+    if command -v installer_artifact_hint_publish >/dev/null 2>&1; then
+      installer_artifact_hint_publish "$ledger_cache_key" "$ledger_cas_sha256" \
+        "$target_root$ledger_appimage" 2147483648 || :
+    fi
+  fi
+
+  ledger_file_type=$(chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/file -b "$ledger_appimage" 2>__INSTALLER_PATH_DIR_DEV__/null || true)
+  case "$ledger_file_type" in
+    *"ELF 64-bit"*"x86-64"*) ;;
+    *) software_fatal "Ledger Live AppImage has an unexpected file type: ${ledger_file_type:-unset}" ;;
+  esac
+  software_store_managed_artifact \
+    "Ledger Live AppImage" \
+    "$ledger_appimage" \
+    "$software_ledger_artifact_dir" \
+    "$ledger_filename"
+
+  # shellcheck disable=SC2016
+  INSTALLER_TARGET_DIR="$target_root" target_exec __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
+work_dir=$1
+appimage=$2
+install_dir=$3
+version=$4
+maximum_members=$5
+maximum_extracted_bytes=$6
+new_dir=__INSTALLER_PATH_DIR_OPT__/.ledger-live.new
+backup_dir=__INSTALLER_PATH_DIR_OPT__/.ledger-live.previous
+
+rollback() {
+  rm -rf "$new_dir"
+  if [ -d "$backup_dir" ]; then
+    rm -rf "$install_dir"
+    mv "$backup_dir" "$install_dir"
+  fi
+}
+trap rollback EXIT HUP INT TERM
+
+rm -rf "$work_dir/squashfs-root" "$new_dir" "$backup_dir"
+# Provenance was verified above with the vendor signature and SHA-512.
+# The parser copies its pinned input without another checksum pass or executing
+# the AppImage runtime; procfs is supplied by the d-i target executor.
+: >"$work_dir/.extraction-active"
+if __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/tuta-extract --repository-appimage \
+    "$appimage" "$work_dir/squashfs-root"; then
+  rm -f "$work_dir/.extraction-active"
+else
+  extraction_status=$?
+  if [ "$extraction_status" -eq 1 ]; then
+    rm -f "$work_dir/.extraction-active"
+  else
+    : >"$work_dir/.extraction-outcome-unknown"
+  fi
+  exit "$extraction_status"
+fi
+extracted="$work_dir/squashfs-root"
+vendor_desktop="$extracted/ledger-live-desktop.desktop"
+[ -x "$extracted/AppRun" ]
+[ -x "$extracted/ledger-live-desktop" ]
+[ -f "$extracted/chrome-sandbox" ] && [ ! -L "$extracted/chrome-sandbox" ]
+[ -r "$extracted/resources/app.asar" ] && [ ! -L "$extracted/resources/app.asar" ]
+[ -r "$vendor_desktop" ] && [ ! -L "$vendor_desktop" ]
+vendor_version=$(sed -n "s/^X-AppImage-Version=//p" "$vendor_desktop")
+[ "$vendor_version" = "$version" ]
+extracted_file_count=$(find "$extracted" -xdev -printf . | wc -c | awk "{print \$1}")
+extracted_kib=$(du -sk "$extracted" | awk "{print \$1}")
+case "$extracted_file_count:$extracted_kib" in
+  *[!0-9:]*|:|*:) exit 1 ;;
+esac
+[ "$extracted_file_count" -le "$maximum_members" ]
+[ "$extracted_kib" -le "$((maximum_extracted_bytes / 1024))" ]
+
+cp -a "$extracted" "$new_dir"
+chown -R root:root "$new_dir"
+find "$new_dir" -type d -exec chmod 0755 {} +
+find "$new_dir" -type f -exec chmod a-s {} +
+chmod -R go-w "$new_dir"
+chmod 4755 "$new_dir/chrome-sandbox"
+chmod 0755 "$new_dir/AppRun" "$new_dir/ledger-live-desktop"
+[ -u "$new_dir/chrome-sandbox" ] && [ -x "$new_dir/chrome-sandbox" ]
+[ -x "$new_dir/AppRun" ] && [ -x "$new_dir/ledger-live-desktop" ]
+
+if [ -e "$install_dir" ]; then
+  mv "$install_dir" "$backup_dir"
+fi
+mv "$new_dir" "$install_dir"
+chmod 0755 "$install_dir"
+[ -u "$install_dir/chrome-sandbox" ] && [ -x "$install_dir/AppRun" ]
+rm -rf "$backup_dir"
+trap - EXIT HUP INT TERM
+' sh "$work_dir" "$ledger_appimage" "$ledger_install_dir" "$ledger_version" \
+    "$SOFTWARE_LEDGER_APPIMAGE_MAXIMUM_MEMBERS" \
+    "$SOFTWARE_LEDGER_APPIMAGE_MAXIMUM_EXTRACTED_BYTES"
+
+  ledger_icon_source=$(
+    if [ -e "${target_root}${ledger_install_dir}/.DirIcon" ]; then
+      readlink -f "${target_root}${ledger_install_dir}/.DirIcon"
+    fi
+  )
+  if [ -z "$ledger_icon_source" ]; then
+    ledger_icon_source=$(
+      find "${target_root}${ledger_install_dir}__INSTALLER_PATH_DIR_USR_SHARE_ICONS_HICOLOR__" \
+        -xdev -type f -path '*/apps/*.png' -printf '%s %p\n' 2>__INSTALLER_PATH_DIR_DEV__/null |
+        sort -nr |
+        awk 'NR == 1 { sub(/^[0-9]+ /, ""); print; exit }'
+    )
+  fi
+  if [ -z "$ledger_icon_source" ]; then
+    ledger_icon_source=$(
+      find "${target_root}${ledger_install_dir}" \
+        -xdev -type f \( -iname '*ledger*.png' -o -iname '*icon*.png' \) \
+        -printf '%s %p\n' 2>__INSTALLER_PATH_DIR_DEV__/null |
+        sort -nr |
+        awk 'NR == 1 { sub(/^[0-9]+ /, ""); print; exit }'
+    )
+  fi
+  case "$ledger_icon_source" in
+    "${target_root}${ledger_install_dir}"/*) ;;
+    *) software_fatal "verified Ledger Live AppImage is missing a PNG icon inside its managed tree" ;;
+  esac
+  [ -f "$ledger_icon_source" ] &&
+    [ ! -L "$ledger_icon_source" ] &&
+    [ -r "$ledger_icon_source" ] ||
+    software_fatal "verified Ledger Live AppImage icon is not a readable regular file"
+  ledger_icon_target_path=${ledger_icon_source#"$target_root"}
+  ledger_icon_type=$(chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/file -b --mime-type "$ledger_icon_target_path" 2>__INSTALLER_PATH_DIR_DEV__/null || true)
+  [ "$ledger_icon_type" = image/png ] ||
+    software_fatal "verified Ledger Live AppImage icon is not a PNG: ${ledger_icon_type:-unset}"
+  install -D -m 0644 "$ledger_icon_source" "${target_root}${ledger_icon_file}"
+
+  software_render_seed_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/share/desktop/applications/ledger-live.desktop.tmpl)" \
+    "$ledger_desktop_file" \
+    0644
+  software_stage_seed_asset \
+    "$(installer_repo_file_value hooks/target/etc/udev/rules.d/53-ledger-wallet.rules)" \
+    "$ledger_udev_rules" \
+    0644
+
+  run_in_target "configure Ledger hardware-wallet access" __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
+account_user=$1
+
+getent passwd "$account_user" >__INSTALLER_PATH_DIR_DEV__/null
+getent group plugdev >__INSTALLER_PATH_DIR_DEV__/null 2>&1 || groupadd --system plugdev
+usermod -a -G plugdev "$account_user"
+case " $(id -nG "$account_user") " in
+  *" plugdev "*) ;;
+  *) printf "fatal: Ledger account was not added to plugdev: %s\n" "$account_user" >&2; exit 1 ;;
+esac
+' sh "$ACCOUNT_USERNAME"
+
+
+  printf '%s|%s\n' "$ledger_version" "$ledger_actual_sha512" >"${target_root}${ledger_result_file}"
+  chmod 0600 "${target_root}${ledger_result_file}"
+  software_info "installed verified Ledger Live AppImage version=${ledger_version} sha512=${ledger_actual_sha512}"
+}
+
+# Each successful worker publishes its result in the parent process. Use those
+# results after the last package transaction, not one cache rebuild per worker.
+# Native dpkg triggers still run normally; this covers manually staged files.
+software_finalize_desktop_metadata() (
+  set --
+  if [ "$software_qoredb_installed" = true ] || [ "$software_obsidian_installed" = true ] ||
+     [ "$software_sleek_installed" = true ] || [ "$software_tuta_installed" = true ]; then
+    set -- "$@" __INSTALLER_PATH_DIR_USR_SHARE_APPLICATIONS__
+  fi
+  if [ "$software_postman_installed" = true ] || [ "$software_sleek_installed" = true ] ||
+     [ "$software_ledger_installed" = true ]; then
+    set -- "$@" __INSTALLER_PATH_DIR_USR_LOCAL_SHARE_APPLICATIONS__
+  fi
+  if [ "$#" -gt 0 ]; then
+    run_in_target "rebuild managed desktop application metadata" \
+      __INSTALLER_PATH_DIR_USR_BIN__/update-desktop-database "$@" || exit $?
+  fi
+  if [ "$software_ledger_installed" = true ] || [ "$software_tuta_installed" = true ]; then
+    if [ -x "${target_root}__INSTALLER_PATH_DIR_USR_BIN__/gtk-update-icon-cache" ]; then
+      run_in_target "rebuild managed desktop icon cache" \
+        __INSTALLER_PATH_DIR_USR_BIN__/gtk-update-icon-cache -f -q __INSTALLER_PATH_DIR_USR_SHARE_ICONS_HICOLOR__ || exit $?
+    fi
+  fi
+)
+
+software_workspace_pending() (
+  for marker in .deb-batch-active .repository-operation-active .extraction-active .extraction-outcome-unknown; do
+    [ ! -e "$target_root$work_dir/$marker" ] &&
+      [ ! -L "$target_root$work_dir/$marker" ] || exit 0
+  done
+  exit 1
+)
+
+software_cleanup_work_dir() {
+  if software_workspace_pending; then
+    software_warn "software transaction incomplete; retain ${work_dir} for operator recovery; do not retry automatically"
+    return 0
+  fi
+  rm -rf -- "${target_root}${work_dir}"
+}
+
+software_run_selected_app() {
+  selected_classes=$1
+  selected_label=$2
+  selected_worker=$3
+  selected_result=$4
+  installer_class_selected_any $selected_classes || return 0
+  installer_operation_context_repo scripts/late/software.sh.tmpl 1932 "install_managed_application:${selected_worker}"
+  software_info "starting ${selected_label}"
+  # A required worker runs outside a conditional context so Dash keeps errexit.
+  (
+    trap - EXIT HUP INT TERM
+    set -eu
+    "$selected_worker"
+  ) &
+  selected_pid=$!
+  if wait "$selected_pid"; then
+    IFS= read -r "$selected_result" <<EOF_SELECTED
+true
+EOF_SELECTED
+    software_info "completed ${selected_label}"
+    return 0
+  else
+    selected_status=$?
+  fi
+  if [ "$selected_status" -eq 3 ] || software_workspace_pending; then
+    software_warn "$selected_label outcome unknown; retain ${work_dir}; do not retry automatically"
+    exit 3
+  fi
+  software_fatal_status "$selected_status" "$selected_label required by $selected_classes failed (status=$selected_status); inspect the preceding stage diagnostic"
+}
+
+if [ "$software_scx_only" = true ]; then
+  [ ! -L "${target_root}${work_dir}" ] || software_fatal 'software workspace must not be a symlink'
+  install -d -m 0700 "${target_root}${work_dir}" "$tmp_env_dir"
+  ! software_workspace_pending ||
+    software_fatal "unfinished package transaction retained at ${work_dir}; inspect before retrying"
+  trap software_cleanup_work_dir EXIT HUP INT TERM
+  software_ensure_temporary_unshare
+  software_stage_external_servicing_runtime
+  software_stage_seed_asset \
+    "$(installer_repo_apt_file sources.list.d/apt-repo-local.sources)" \
+    "$software_deb_repository_source" \
+    0644
+  case "${HARDWARE_CPU_SCHEDULER_SCX_ENABLE:-false}" in
+    true)
+      software_begin_deb_batch scx
+      software_prepare_scx_scheduler
+      software_flush_deb_batch
+      software_verify_scx_scheduler
+      ;;
+    false) software_info "scx-scheds disabled by host profile" ;;
+    *) software_fatal 'invalid HARDWARE_CPU_SCHEDULER_SCX_ENABLE' ;;
+  esac
+  software_cleanup_work_dir
+  trap - EXIT HUP INT TERM
+  software_info "completed profile-controlled scx package installation without the optional software addon"
+  exit 0
+fi
+
+software_chatgpt_installed=false
+software_tor_browser_installed=false
+software_bitwarden_installed=false
+software_qoredb_installed=false
+software_obsidian_installed=false
+software_tomat_installed=false
+software_postman_installed=false
+software_sleek_installed=false
+software_filen_installed=false
+software_ledger_installed=false
+software_tuta_installed=false
+
+[ ! -L "${target_root}${work_dir}" ] || software_fatal 'software workspace must not be a symlink'
+install -d -m 0700 "${target_root}${work_dir}" "$tmp_env_dir"
+! software_workspace_pending ||
+  software_fatal "unfinished package transaction retained at ${work_dir}; inspect before retrying"
+trap software_cleanup_work_dir EXIT HUP INT TERM
+software_ensure_temporary_unshare
+software_stage_external_servicing_runtime
+tor_browser_module="${tmp_env_dir}/tor-browser.sh"
+fetch_hook_file "$(installer_repo_file_value scripts/late/tor-browser.sh)" "$tor_browser_module"
+# shellcheck disable=SC1090,SC1091
+. "$tor_browser_module"
+software_run_selected_app "role/desktop/full" "Tor Browser" software_install_tor_browser software_tor_browser_installed
+software_stage_seed_asset \
+  "$(installer_repo_apt_file sources.list.d/apt-repo-local.sources)" \
+  "$software_deb_repository_source" \
+  0644
+software_run_selected_app "role/desktop/medium role/desktop/full" "ChatGPT/Codex desktop" software_enable_chatgpt_integration software_chatgpt_installed
+
+# SCX and the desktop .deb inputs share the same signed local-repository
+# transaction. Their independent post-install checks run only after APT.
+software_begin_deb_batch desktop
+software_prepare_scx_scheduler
+
+software_prepare_bitwarden_app() {
+  software_download \
+    "Bitwarden Desktop" \
+    "$SOFTWARE_BITWARDEN_URL" \
+    "$bitwarden_deb" \
+    artifact \
+    skip \
+    "${SOFTWARE_BITWARDEN_INSTALL_SHA256:-}" true
+  # Install and retain the exact vendor download; never rewrite app.asar or
+  # rebuild Bitwarden's Debian archive.
+  software_queue_deb \
+    "Bitwarden Desktop" \
+    "$bitwarden_deb" \
+    "bitwarden" \
+    amd64 \
+    __INSTALLER_PATH_DIR_OPT_BITWARDEN__/bitwarden \
+    __INSTALLER_PATH_DIR_USR_SHARE_APPLICATIONS__/bitwarden.desktop \
+    __INSTALLER_PATH_DIR_OPT_BITWARDEN__/libffmpeg.so \
+    "${SOFTWARE_BITWARDEN_INSTALL_SHA256:--}"
+}
+
+software_finish_bitwarden_app() {
+  software_configure_chromium_sandbox \
+    "Bitwarden Desktop" \
+    __INSTALLER_PATH_DIR_OPT_BITWARDEN__/chrome-sandbox
+}
+
+software_run_selected_app "role/desktop/base role/desktop/medium role/desktop/full" "Bitwarden Desktop preparation" software_prepare_bitwarden_app software_bitwarden_installed
+
+software_prepare_qoredb_app() {
+software_download \
+  "QoreDB" \
+  "$SOFTWARE_QOREDB_URL" \
+  "$qoredb_deb" \
+  artifact \
+  skip \
+  "$SOFTWARE_QOREDB_SHA256"
+software_queue_deb \
+  "QoreDB" \
+  "$qoredb_deb" \
+  "qore-db" \
+  amd64 \
+  __INSTALLER_PATH_DIR_USR_BIN__/qoredb \
+  __INSTALLER_PATH_DIR_USR_SHARE_APPLICATIONS__/QoreDB.desktop \
+  "" "$SOFTWARE_QOREDB_SHA256" "$SOFTWARE_QOREDB_VERSION"
+}
+
+software_run_selected_app "role/desktop/full" "QoreDB preparation" software_prepare_qoredb_app software_qoredb_installed
+
+software_prepare_obsidian_app() {
+software_download \
+  "Obsidian" \
+  "$obsidian_url" \
+  "$obsidian_deb" \
+  artifact \
+  skip \
+  "$obsidian_sha256"
+software_queue_deb \
+  "Obsidian" \
+  "$obsidian_deb" \
+  "obsidian" \
+  amd64 \
+  __INSTALLER_PATH_DIR_OPT_OBSIDIAN__/obsidian \
+  __INSTALLER_PATH_DIR_USR_SHARE_APPLICATIONS__/md.obsidian.Obsidian.desktop \
+  __INSTALLER_PATH_DIR_OPT_OBSIDIAN__/libffmpeg.so \
+  "$obsidian_sha256" "$obsidian_version"
+}
+
+software_run_selected_app "role/desktop/base role/desktop/medium role/desktop/full" "Obsidian preparation" software_prepare_obsidian_app software_obsidian_installed
+
+software_prepare_tomat_app() {
+# Bootstrap only the profile-pinned Tomat asset. The adapter validates the tag,
+# canonical URL, digest and exact Debian package version.
+# No latest-release API, source build or unverified fallback is used here.
+tomat_cache_input=
+if command -v installer_artifact_restore_wait >/dev/null 2>&1 &&
+   installer_artifact_restore_wait "$SOFTWARE_TOMAT_SHA256" "$target_root$work_dir/tomat.cache.deb" 1073741824; then
+  tomat_cache_input="$work_dir/tomat.cache.deb"
+fi
+run_in_target "download and validate pinned Tomat package" \
+    __INSTALLER_PATH_DIR_USR_BIN__/perl \
+    "-I${DIR_PERL5_SITE_PERL}/apt-repo-local" \
+    -MAPTRepoLocal::Servicing::Tomat \
+    -MAPTRepoLocal::Servicing::HTTP \
+    -MAPTRepoLocal::Servicing::Deb \
+    -MAPTRepoLocal::Servicing::Repository \
+    -e 'use strict; use warnings;
+      @ARGV == 5 or die "expected private workspace, Tomat tag, URL, SHA-256 and optional candidate\n";
+      my $repository = APTRepoLocal::Servicing::Repository->new();
+      my $deb = APTRepoLocal::Servicing::Deb->new(repository => $repository);
+      APTRepoLocal::Servicing::Tomat->new(
+          http => APTRepoLocal::Servicing::HTTP->new(), deb => $deb,
+      )->download_pinned(@ARGV);' -- "$work_dir" \
+      "$SOFTWARE_TOMAT_TAG" "$SOFTWARE_TOMAT_URL" "$SOFTWARE_TOMAT_SHA256" "$tomat_cache_input"
+if [ -z "$tomat_cache_input" ] && command -v installer_artifact_publish_verified >/dev/null 2>&1; then
+  installer_artifact_publish_verified "$SOFTWARE_TOMAT_SHA256" "$target_root$tomat_deb" 1073741824 || :
+fi
+# Neither a packaged system daemon nor a default.target user daemon may compete
+# with the session-scoped transient daemon. Persistent admin masks survive dpkg
+# upgrades without editing vendor unit files or touching Xwayland.
+chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/systemctl --root=/ mask tomat.service ||
+  software_fatal "cannot mask the unscoped Tomat system service"
+chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/systemctl --global mask tomat.service ||
+  software_fatal "cannot mask the unscoped Tomat user service"
+software_queue_deb "Tomat" "$tomat_deb" tomat amd64 __INSTALLER_PATH_DIR_USR_BIN__/tomat "" "" "$SOFTWARE_TOMAT_SHA256"
+}
+
+software_run_selected_app "role/desktop/base role/desktop/medium role/desktop/full" "Tomat preparation" software_prepare_tomat_app software_tomat_installed
+
+software_install_postman_app() {
+software_download \
+  "Postman" \
+  "$postman_url" \
+  "$postman_archive" \
+  artifact \
+  skip \
+  "${SOFTWARE_POSTMAN_INSTALL_SHA256:-}" true
+software_install_postman
+software_store_managed_artifact \
+  "Postman" \
+  "$postman_archive" \
+  "$software_postman_artifact_dir" \
+  "postman-${postman_version}-linux-amd64.tar.gz"
+}
+software_run_selected_app "role/desktop/full" "Postman" software_install_postman_app software_postman_installed
+if [ "$software_postman_installed" = true ]; then
+  postman_version=$(sed -n 's/^version=//p' "${target_root}${postman_install_dir}/.release")
+  postman_sha256=$(sed -n 's/^archive_sha256=//p' "${target_root}${postman_install_dir}/.release")
+fi
+
+software_prepare_sleek_app() {
+software_download \
+  "Sleek" \
+  "$sleek_url" \
+  "$sleek_deb" \
+  artifact \
+  skip \
+  "$sleek_sha256"
+software_queue_deb \
+  "Sleek" \
+  "$sleek_deb" \
+  "sleek" \
+  amd64 \
+  __INSTALLER_PATH_DIR_OPT_SLEEK__/sleek \
+  __INSTALLER_PATH_DIR_USR_SHARE_APPLICATIONS__/sleek.desktop \
+  __INSTALLER_PATH_DIR_OPT_SLEEK__/libffmpeg.so \
+  "$sleek_sha256" "$sleek_version"
+}
+
+software_finish_sleek_app() {
+# Sleek 2.0.29's package contract installs one fixed themed icon. The
+# package importer already authenticates the archive and checks its declared
+# package identity, so enumerating the installed file list adds subprocesses
+# without protecting another invariant.
+sleek_icon_source=__INSTALLER_PATH_DIR_USR_SHARE__/icons/hicolor/512x512/apps/sleek.png
+software_stage_menu_icon "$sleek_icon_source" sleek
+software_render_seed_asset \
+  "$(installer_repo_file_value hooks/target/usr/local/share/desktop/applications/sleek.desktop.tmpl)" \
+  __INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/labwc-app/desktop-sources/sleek.desktop \
+  0644
+
+}
+software_run_selected_app "role/desktop/base role/desktop/medium role/desktop/full" "Sleek preparation" software_prepare_sleek_app software_sleek_installed
+
+software_prepare_filen_app() {
+software_download \
+  "Filen Desktop" \
+  "$SOFTWARE_FILEN_DESKTOP_URL" \
+  "$filen_deb" \
+  artifact \
+  skip \
+  "${SOFTWARE_FILEN_DESKTOP_INSTALL_SHA256:-}" true
+software_queue_deb \
+  "Filen Desktop" \
+  "$filen_deb" \
+  "filen filen-desktop" \
+  amd64 \
+  __INSTALLER_PATH_DIR_OPT_FILEN__/Filen \
+  __INSTALLER_PATH_DIR_USR_SHARE_APPLICATIONS__/Filen.desktop \
+  __INSTALLER_PATH_DIR_OPT_FILEN__/libffmpeg.so \
+  "${SOFTWARE_FILEN_DESKTOP_INSTALL_SHA256:--}"
+}
+
+software_finish_filen_app() {
+software_configure_chromium_sandbox \
+  "Filen Desktop" \
+  __INSTALLER_PATH_DIR_OPT_FILEN__/chrome-sandbox \
+  optional
+}
+software_run_selected_app "role/desktop/medium role/desktop/full" "Filen Desktop preparation" software_prepare_filen_app software_filen_installed
+
+# All selected .deb inputs now exist. Commit and configure them together, then
+# execute application-specific checks that require their installed files.
+software_flush_deb_batch
+software_verify_scx_scheduler
+software_run_selected_app "role/desktop/base role/desktop/medium role/desktop/full" "Bitwarden Desktop post-install" software_finish_bitwarden_app software_bitwarden_installed
+software_run_selected_app "role/desktop/base role/desktop/medium role/desktop/full" "Sleek post-install" software_finish_sleek_app software_sleek_installed
+software_run_selected_app "role/desktop/medium role/desktop/full" "Filen Desktop post-install" software_finish_filen_app software_filen_installed
+
+software_run_selected_app "role/desktop/base role/desktop/medium role/desktop/full" "Ledger Live" software_install_ledger software_ledger_installed
+if [ "$software_ledger_installed" = true ]; then
+  ledger_result=$(cat "${target_root}${ledger_result_file}")
+  ledger_version=${ledger_result%%|*}
+  ledger_actual_sha512=${ledger_result#*|}
+fi
+
+software_tuta_verify_archive() (
+  chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/openssl dgst \
+    -sha512 -verify "$tuta_public_key" -signature "$tuta_signature" \
+    "$tuta_appimage" >__INSTALLER_PATH_DIR_DEV__/null
+)
+
+software_install_tuta_app() {
+software_stage_seed_asset \
+  "$(installer_repo_file_value hooks/target/usr/local/share/desktop/software/tuta/tutao-pub.pem)" \
+  "$tuta_public_key" \
+  0644
+
+tuta_public_key_sha256=$(
+  # shellcheck disable=SC2016
+  chroot "$target_root" __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
+openssl pkey -pubin -in "$1" -outform DER |
+  sha256sum |
+  awk "{print \$1}"
+' sh "$tuta_public_key"
+)
+[ "$tuta_public_key_sha256" = "$SOFTWARE_TUTA_PUBLIC_KEY_SHA256" ] ||
+  software_fatal "staged Tuta public key fingerprint does not match the pinned vendor key"
+
+# Fetch the current signature independently of cached release bytes. A
+# signature digest is only a lookup key, never proof that a candidate is valid.
+software_download "Tuta Mail signature" "$SOFTWARE_TUTA_SIGNATURE_URL" "$tuta_signature" signature skip
+tuta_signature_sum=$(sha256sum "$target_root$tuta_signature") ||
+  software_fatal 'cannot identify the current Tuta signature'
+tuta_cache_key="tuta-signature-${tuta_signature_sum%% *}"
+tuta_cache_hit=false
+if command -v installer_artifact_hint_candidate >/dev/null 2>&1 &&
+   installer_artifact_hint_candidate "$tuta_cache_key" "$target_root$tuta_appimage" 2147483648; then
+  if software_tuta_verify_archive; then
+    tuta_cache_hit=true
+    if command -v installer_offline_record_public >/dev/null 2>&1; then
+      installer_offline_record_public artifact "$SOFTWARE_TUTA_APPIMAGE_URL" "$target_root$tuta_appimage" || :
+    fi
+    software_info 'reused Tuta archive matching current vendor signature'
+  else
+    rm -f -- "$target_root$tuta_appimage" || software_fatal 'cannot discard invalid Tuta cache candidate'
+  fi
+fi
+if [ "$tuta_cache_hit" = false ]; then
+  software_download "Tuta Mail AppImage" "$SOFTWARE_TUTA_APPIMAGE_URL" "$tuta_appimage" artifact skip
+  software_tuta_verify_archive || software_fatal "Tuta Mail AppImage signature verification failed"
+fi
+
+tuta_file_type=$(chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/file -b "$tuta_appimage" 2>__INSTALLER_PATH_DIR_DEV__/null || true)
+case "$tuta_file_type" in
+  *"ELF 64-bit"*"x86-64"*) ;;
+  *) software_fatal "Tuta Mail AppImage has an unexpected file type: ${tuta_file_type:-unset}" ;;
+esac
+
+tuta_sha256=$(chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/sha256sum "$tuta_appimage" | awk '{print $1}')
+printf '%s\n' "$tuta_sha256" >"${target_root}${work_dir}/tuta.sha256"
+if [ "$tuta_cache_hit" = false ] && command -v installer_artifact_hint_publish >/dev/null 2>&1; then
+  installer_artifact_hint_publish "$tuta_cache_key" "$tuta_sha256" \
+    "$target_root$tuta_appimage" 2147483648 || :
+fi
+
+# d-i's target executor mounts __INSTALLER_PATH_DIR_PROC__ for bwrap and the dedicated-uid check.
+# shellcheck disable=SC2016
+INSTALLER_TARGET_DIR="$target_root" target_exec __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
+work_dir=$1
+appimage=$2
+install_dir=$3
+new_dir=__INSTALLER_PATH_DIR_OPT__/.tuta-mail.new
+backup_dir=__INSTALLER_PATH_DIR_OPT__/.tuta-mail.previous
+
+rollback() {
+  rm -rf "$new_dir"
+  if [ -d "$backup_dir" ]; then
+    rm -rf "$install_dir"
+    mv "$backup_dir" "$install_dir"
+  fi
+}
+trap rollback EXIT HUP INT TERM
+
+rm -rf "$work_dir/squashfs-root" "$new_dir" "$backup_dir"
+: >"$work_dir/.extraction-active"
+if __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/tuta-extract "$appimage" "$work_dir/squashfs-root"; then
+  rm -f "$work_dir/.extraction-active"
+else
+  extraction_status=$?
+  if [ "$extraction_status" -eq 1 ]; then
+    rm -f "$work_dir/.extraction-active"
+  else
+    : >"$work_dir/.extraction-outcome-unknown"
+  fi
+  exit "$extraction_status"
+fi
+[ -f "$work_dir/squashfs-root/AppRun" ] && [ -x "$work_dir/squashfs-root/AppRun" ]
+
+cp -a "$work_dir/squashfs-root" "$new_dir"
+chown -R root:root "$new_dir"
+__INSTALLER_PATH_DIR_USR_BIN__/find "$new_dir" -xdev -type d -exec __INSTALLER_PATH_DIR_BIN__/chmod 0755 {} +
+__INSTALLER_PATH_DIR_USR_BIN__/find "$new_dir" -xdev -type f -exec __INSTALLER_PATH_DIR_BIN__/chmod a-s,go-w {} +
+[ -f "$new_dir/AppRun" ] && [ -x "$new_dir/AppRun" ]
+__INSTALLER_PATH_DIR_BIN__/chmod 0755 "$new_dir/AppRun"
+
+if [ -e "$install_dir" ]; then
+  mv "$install_dir" "$backup_dir"
+fi
+mv "$new_dir" "$install_dir"
+[ -x "$install_dir/AppRun" ]
+rm -rf "$backup_dir"
+trap - EXIT HUP INT TERM
+' sh "$work_dir" "$tuta_appimage" "$tuta_install_dir"
+
+tuta_icon_source=$(
+  # shellcheck disable=SC2016
+  chroot "$target_root" __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
+install_dir=$1
+if [ -e "$install_dir/.DirIcon" ]; then
+  readlink -f "$install_dir/.DirIcon"
+  exit 0
+fi
+find "$install_dir__INSTALLER_PATH_DIR_USR_SHARE_ICONS_HICOLOR__" -type f -name "*.png" -exec wc -c {} \; 2>__INSTALLER_PATH_DIR_DEV__/null |
+  sort -n |
+  tail -n 1 |
+  cut -d " " -f 2-
+' sh "$tuta_install_dir" 2>__INSTALLER_PATH_DIR_DEV__/null || true
+)
+case "$tuta_icon_source" in
+  "$tuta_install_dir"/*) ;;
+  *) software_fatal "unable to resolve the Tuta Mail icon from the verified AppImage" ;;
+esac
+[ -r "${target_root}${tuta_icon_source}" ] ||
+  software_fatal "resolved Tuta Mail icon is unreadable: $tuta_icon_source"
+
+install -d -m 0755 "${target_root}$(dirname "$tuta_icon_file")"
+install -m 0644 "${target_root}${tuta_icon_source}" "${target_root}${tuta_icon_file}"
+
+software_render_seed_asset \
+  "$(installer_repo_file_value hooks/target/usr/local/share/desktop/applications/tutanota-desktop.desktop.tmpl)" \
+  "$tuta_desktop_file" \
+  0644
+
+
+[ -n "$tuta_sha256" ] || software_fatal "failed to record Tuta Mail AppImage SHA-256"
+software_store_managed_artifact \
+  "Tuta Mail AppImage" \
+  "$tuta_appimage" \
+  "$software_tuta_artifact_dir" \
+  "tuta-${tuta_sha256}.AppImage"
+software_info "installed verified Tuta Mail AppImage sha256=${tuta_sha256}"
+}
+software_run_selected_app "role/desktop/base role/desktop/medium role/desktop/full" "Tuta Mail" software_install_tuta_app software_tuta_installed
+if [ "$software_tuta_installed" = true ]; then
+  IFS= read -r tuta_sha256 <"${target_root}${work_dir}/tuta.sha256"
+fi
+
+software_restore_managed_apparmor_profiles
+
+install -d -m 0755 \
+  "${target_root}${software_state_dir}" \
+  "${target_root}${software_event_dir}" \
+  "${target_root}${software_deb_archive_dir}" \
+  "${target_root}${software_artifact_dir}" \
+  "${target_root}${software_vendor_dir}" \
+  "${target_root}${software_postman_artifact_dir}" \
+  "${target_root}${software_tuta_artifact_dir}" \
+  "${target_root}${software_ledger_artifact_dir}" \
+  "${target_root}${software_metadata_dir}"
+chown root:root \
+  "${target_root}${software_state_dir}" \
+  "${target_root}${software_event_dir}" \
+  "${target_root}${software_deb_archive_dir}" \
+  "${target_root}${software_artifact_dir}" \
+  "${target_root}${software_vendor_dir}" \
+  "${target_root}${software_postman_artifact_dir}" \
+  "${target_root}${software_tuta_artifact_dir}" \
+  "${target_root}${software_ledger_artifact_dir}" \
+  "${target_root}${software_metadata_dir}"
+chmod 0755 \
+  "${target_root}${software_state_dir}" \
+  "${target_root}${software_event_dir}" \
+  "${target_root}${software_deb_archive_dir}" \
+  "${target_root}${software_artifact_dir}" \
+  "${target_root}${software_vendor_dir}" \
+  "${target_root}${software_postman_artifact_dir}" \
+  "${target_root}${software_tuta_artifact_dir}" \
+  "${target_root}${software_ledger_artifact_dir}" \
+  "${target_root}${software_metadata_dir}"
+if [ "$software_postman_installed" = true ]; then
+  postman_state_tmp="${target_root}${postman_state_file}.tmp.$$"
+  printf '%s|%s\n' "$postman_version" "$postman_sha256" >"$postman_state_tmp"
+  chmod 0644 "$postman_state_tmp"
+  mv -f -- "$postman_state_tmp" "${target_root}${postman_state_file}"
+fi
+if [ "$software_tuta_installed" = true ]; then
+  tuta_hash_tmp="${target_root}${tuta_hash_file}.tmp.$$"
+  printf '%s\n' "$tuta_sha256" >"$tuta_hash_tmp"
+  chmod 0644 "$tuta_hash_tmp"
+  mv -f -- "$tuta_hash_tmp" "${target_root}${tuta_hash_file}"
+fi
+if [ "$software_ledger_installed" = true ]; then
+  ledger_hash_tmp="${target_root}${ledger_hash_file}.tmp.$$"
+  printf '%s\n' "$ledger_actual_sha512" >"$ledger_hash_tmp"
+  chmod 0644 "$ledger_hash_tmp"
+  mv -f -- "$ledger_hash_tmp" "${target_root}${ledger_hash_file}"
+  ledger_version_tmp="${target_root}${ledger_version_file}.tmp.$$"
+  printf '%s\n' "$ledger_version" >"$ledger_version_tmp"
+  chmod 0644 "$ledger_version_tmp"
+  mv -f -- "$ledger_version_tmp" "${target_root}${ledger_version_file}"
+fi
+
+# Adopt the verified, already-installed binary distributions without compiling
+# or modifying their binaries. APT/dpkg now own their files and future upgrades.
+software_binary_packages=$(
+  software_cached_repo_operation adopt-vendors
+) || software_fatal_status "$?" "verified binary package adoption failed"
+set --
+for software_binary_package in $software_binary_packages; do
+  case "$software_binary_package" in
+    __INSTALLER_PATH_DIR_VAR_LIB_SOFTWARE_REPO_POOL__/*.deb) ;;
+    *) software_fatal "invalid adopted binary package path" ;;
+  esac
+  case "$software_binary_package" in
+    *[!A-Za-z0-9_./+:%~-]*) software_fatal 'unsafe adopted binary package filename' ;;
+  esac
+  set -- "$@" "$software_binary_package"
+done
+if [ "$#" -gt 0 ]; then
+  if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
+    installer_deployment_late_requests_record desktop-adopted "$@" || exit 1
+  fi
+  software_refresh_managed_deb_repository
+  # These are already-installed vendor distributions. Adopt all of their
+  # verified packages in one transaction instead of repeating APT/dpkg setup,
+  # dependency resolution and trigger processing for each binary distribution.
+  chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/env -i \
+    DEBIAN_FRONTEND=noninteractive \
+    NEEDRESTART_SUSPEND=1 HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C.UTF-8 \
+    PATH=__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__:__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:__INSTALLER_PATH_DIR_SBIN__:__INSTALLER_PATH_DIR_BIN__ \
+    __INSTALLER_PATH_DIR_USR_BIN__/apt-get -y -o DPkg::Lock::Timeout=60 -o DPkg::Use-Pty=0 --no-install-recommends \
+    install "$@" || software_fatal "adopted binary package installation failed"
+fi
+chroot "$target_root" __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local seed-defaults ||
+  software_fatal "managed local APT update policy initialization failed"
+software_refresh_managed_deb_repository
+
+# Finish the cache work only after adopted packages and their native triggers.
+software_finalize_desktop_metadata
+
+software_stage_seed_asset \
+  "$(installer_repo_file_value hooks/target/usr/local/libexec/desktop/apt-repo-local-software-notify)" \
+  "$software_notify_helper" 0755
+for software_inbox_unit in apt-repo-local-inbox.service apt-repo-local-inbox.path apt-repo-local-refresh.service apt-repo-local-refresh.timer; do
+  software_stage_seed_asset \
+    "$(installer_repo_asset_path DIR_TARGET_COMMON_UNIT "${software_inbox_unit}")" \
+    "__INSTALLER_PATH_DIR_SYSTEMD_SYSTEM__/${software_inbox_unit}" 0644
+done
+software_stage_seed_asset \
+  "$(installer_repo_file_value hooks/target/etc/systemd/common/system/apt-repo-local-.service.d/60-resource-class.conf)" \
+  __INSTALLER_PATH_DIR_SYSTEMD_SYSTEM_APT_REPO_LOCAL_FAMILY_DROPIN__/60-resource-class.conf 0644
+software_stage_seed_asset \
+  "$(installer_repo_file_value hooks/target/etc/skel-desktop/.config/systemd/user/apt-repo-local-software-notify.service)" \
+  "$software_notify_service" 0644
+software_stage_seed_asset \
+  "$(installer_repo_file_value hooks/target/etc/skel-desktop/.config/systemd/user/apt-repo-local-software-notify.path)" \
+  "$software_notify_path" 0644
+
+run_in_target "enable local APT inbox and weekly refresh" __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
+systemctl --root=/ enable apt-repo-local-inbox.path apt-repo-local-refresh.timer >__INSTALLER_PATH_DIR_DEV__/null
+' sh
+
+software_cleanup_work_dir
+trap - EXIT HUP INT TERM

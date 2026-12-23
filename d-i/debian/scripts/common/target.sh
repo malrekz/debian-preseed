@@ -616,3 +616,27 @@ test_in_target() {
   rm -f "$output"
   return 1
 }
+
+# Resolve the real target unshare binary even while pre-pkgsel's temporary
+# success-only shim is active. Fail closed if only the shim is present.
+target_real_unshare_command() {
+  target_unshare_root=${INSTALLER_TARGET_DIR:-${TARGET_ROOT:-}}
+  [ -n "$target_unshare_root" ] || {
+    installer_fatal 'target root is unset while resolving real unshare executable'
+    return 1
+  }
+  target_unshare_real="${DIR_USR_BIN}/unshare.installer-real"
+  target_unshare_path="${DIR_USR_BIN}/unshare"
+  if [ -x "${target_unshare_root}${target_unshare_real}" ] &&
+     [ ! -L "${target_unshare_root}${target_unshare_real}" ]; then
+    printf '%s\n' "$target_unshare_real"
+    return 0
+  fi
+  if [ -x "${target_unshare_root}${target_unshare_path}" ] &&
+     ! grep -Fqx '# INSTALLER_TEMPORARY_FAKE_UNSHARE_V1' "${target_unshare_root}${target_unshare_path}" 2>/dev/null; then
+    printf '%s\n' "$target_unshare_path"
+    return 0
+  fi
+  installer_fatal 'real target unshare executable is unavailable; refusing to use temporary no-op shim'
+  return 1
+}

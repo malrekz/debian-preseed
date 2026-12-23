@@ -1,0 +1,12 @@
+{
+  "name": "local/nftables-nondrop",
+  "description": "Exclude managed accepted/audited packets and internal application-policy denials from external scan parsing",
+  "filter": "evt.Line.Labels.firewall == 'nftables' and evt.Parsed.program == 'kernel' and (evt.Parsed.message contains 'nftables accept ' or evt.Parsed.message contains 'nftables audit ' or evt.Parsed.message contains 'nftables drop app-veth ')",
+  "onsuccess": "next_stage",
+  "statics": [
+    {
+      "meta": "log_type",
+      "value": "nftables_not_external_scan"
+    }
+  ]
+}

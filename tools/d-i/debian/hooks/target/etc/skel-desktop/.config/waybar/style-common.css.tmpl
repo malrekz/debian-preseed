@@ -1,0 +1,485 @@
+/* Waybar common rules. Native theme values remain editable per mapping.
+* Tooltip geometry is shared because Waybar emits tooltips as detached GTK
+* popup windows rather than descendants of an internal or external bar.
+*/
+
+* {
+  border-style: __THEME_WAYBAR_RESET_BORDER_STYLE__;
+  font-family: "__THEME_WAYBAR_TEXT_FONT_FAMILY__", "__THEME_WAYBAR_EMOJI_FONT_FAMILY__", "__THEME_WAYBAR_SYMBOL_FONT_FAMILY__", "__THEME_WAYBAR_ICON_FONT_FAMILY__";
+  font-feature-settings: "tnum";
+  font-weight: __THEME_WAYBAR_FONT_WEIGHT_NORMAL__;
+}
+
+window#waybar.internal * {
+  border-radius: __INSTALLER_LABWC_WAYBAR_INTERNAL_RESET_SIZE__px;
+  font-size: __INSTALLER_LABWC_WAYBAR_INTERNAL_FONT_SIZE__px;
+  min-height: __INSTALLER_LABWC_WAYBAR_INTERNAL_RESET_SIZE__px;
+}
+
+window#waybar.external * {
+  border-radius: __INSTALLER_LABWC_WAYBAR_EXTERNAL_RESET_SIZE__px;
+  font-size: __INSTALLER_LABWC_WAYBAR_EXTERNAL_FONT_SIZE__px;
+  font-weight: __THEME_WAYBAR_FONT_WEIGHT_NORMAL__;
+  min-height: __INSTALLER_LABWC_WAYBAR_EXTERNAL_RESET_SIZE__px;
+}
+
+window#waybar {
+  background: __THEME_WAYBAR_PANEL_BACKGROUND_COLOR__;
+  border-style: __THEME_WAYBAR_BORDER_STYLE__;
+  border-color: __THEME_WAYBAR_PANEL_OUTLINE_COLOR__;
+  color: __THEME_WAYBAR_PANEL_TEXT_COLOR__;
+}
+
+window#waybar.internal {
+  box-shadow: inset 0 0 0 1px __THEME_WAYBAR_PANEL_OUTLINE_COLOR__, 0 0 0 1px __THEME_WAYBAR_PANEL_OUTLINE_COLOR__, __INSTALLER_LABWC_WAYBAR_INTERNAL_PANEL_SHADOW__ __THEME_WAYBAR_PANEL_SHADOW_COLOR__;
+  border-width: __INSTALLER_LABWC_WAYBAR_INTERNAL_BORDER_WIDTH__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_INTERNAL_PANEL_RADIUS__px;
+}
+
+window#waybar.external {
+  box-shadow: inset 0 0 0 1px __THEME_WAYBAR_PANEL_OUTLINE_COLOR__, 0 0 0 1px __THEME_WAYBAR_PANEL_OUTLINE_COLOR__, __INSTALLER_LABWC_WAYBAR_EXTERNAL_PANEL_SHADOW__ __THEME_WAYBAR_PANEL_SHADOW_COLOR__;
+  border-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_BORDER_WIDTH__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_EXTERNAL_PANEL_RADIUS__px;
+}
+
+/* Keep the panel frame above every module background. Waybar places all
+ * modules in one child box; without this inset, a full-height drawer or
+ * workspace group can paint over the panel border at the output edges. */
+window#waybar.internal > box {
+  margin: __INSTALLER_LABWC_WAYBAR_INTERNAL_BORDER_WIDTH__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_INTERNAL_PANEL_RADIUS__px;
+}
+
+window#waybar.external > box {
+  margin: __INSTALLER_LABWC_WAYBAR_EXTERNAL_BORDER_WIDTH__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_EXTERNAL_PANEL_RADIUS__px;
+}
+
+tooltip {
+  background: __THEME_WAYBAR_TOOLTIP_NORMAL_BACKGROUND_COLOR__;
+  border-style: __THEME_WAYBAR_BORDER_STYLE__;
+  border-color: __THEME_WAYBAR_TOOLTIP_NORMAL_OUTLINE_COLOR__;
+  color: __THEME_WAYBAR_TOOLTIP_NORMAL_TEXT_COLOR__;
+  border-width: __INSTALLER_LABWC_WAYBAR_SHARED_TOOLTIP_BORDER_WIDTH__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_SHARED_TOOLTIP_RADIUS__px;
+  padding: __INSTALLER_LABWC_WAYBAR_SHARED_TOOLTIP_PADDING_Y__px __INSTALLER_LABWC_WAYBAR_SHARED_TOOLTIP_PADDING_X__px;
+}
+
+tooltip label {
+  font-family: "__THEME_WAYBAR_MONOSPACE_FONT_FAMILY__", "__THEME_WAYBAR_EMOJI_FONT_FAMILY__", "__THEME_WAYBAR_SYMBOL_FONT_FAMILY__";
+  font-size: __INSTALLER_LABWC_WAYBAR_SHARED_TOOLTIP_FONT_SIZE__px;
+}
+
+/* Every interactive module gets one output-class geometry contract. Keep
+ * containers out of this list: only their actual hit targets receive the
+ * shared control margin and padding. */
+window#waybar.internal #custom-launcher,
+window#waybar.internal #custom-tomat,
+window#waybar.internal #custom-wayscriber,
+window#waybar.internal #custom-window-switcher,
+window#waybar.internal #custom-apps,
+window#waybar.internal #custom-app-terminal,
+window#waybar.internal #custom-app-files,
+window#waybar.internal #custom-app-tuta,
+window#waybar.internal #custom-app-notes,
+window#waybar.internal #custom-app-sleek,
+window#waybar.internal #pulseaudio,
+window#waybar.internal #backlight,
+window#waybar.internal #custom-battery,
+window#waybar.internal #disk,
+window#waybar.internal #cpu,
+window#waybar.internal #memory,
+window#waybar.internal #tray,
+window#waybar.internal #custom-notifications,
+window#waybar.internal #custom-lock,
+window#waybar.internal #custom-power,
+window#waybar.internal #clock {
+  border-width: __INSTALLER_LABWC_WAYBAR_INTERNAL_BORDER_WIDTH__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_RADIUS__px;
+  margin: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_MARGIN_Y__px __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_MARGIN_X__px;
+  padding: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_PADDING_Y__px __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_PADDING_X__px;
+}
+
+window#waybar.external #custom-launcher,
+window#waybar.external #custom-tomat,
+window#waybar.external #custom-wayscriber,
+window#waybar.external #custom-window-switcher,
+window#waybar.external #custom-apps,
+window#waybar.external #custom-app-terminal,
+window#waybar.external #custom-app-files,
+window#waybar.external #custom-app-tuta,
+window#waybar.external #custom-app-notes,
+window#waybar.external #custom-app-sleek,
+window#waybar.external #pulseaudio,
+window#waybar.external #backlight,
+window#waybar.external #custom-battery,
+window#waybar.external #disk,
+window#waybar.external #cpu,
+window#waybar.external #memory,
+window#waybar.external #tray,
+window#waybar.external #custom-notifications,
+window#waybar.external #custom-lock,
+window#waybar.external #custom-power,
+window#waybar.external #clock {
+  border-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_BORDER_WIDTH__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_RADIUS__px;
+  margin: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_MARGIN_Y__px __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_MARGIN_X__px;
+  padding: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_PADDING_Y__px __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_PADDING_X__px;
+}
+
+/* Waybar containers do not draw their own hit target. Their child controls
+ * own the visible geometry, so these wrappers stay flush with the bar. */
+window#waybar.internal #workspaces,
+window#waybar.external #workspaces {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+window#waybar.internal #taskbar,
+window#waybar.external #taskbar {
+  min-width: 0;
+}
+
+window#waybar.internal #apps,
+window#waybar.external #apps {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The quick-controls group is one outer control. Its children are compact
+ * hit targets without individual outlines. */
+window#waybar.internal #quick-controls,
+window#waybar.external #quick-controls {
+  margin-top: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_MARGIN_Y__px;
+  margin-bottom: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_MARGIN_Y__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_RADIUS__px;
+  border-width: __INSTALLER_LABWC_WAYBAR_INTERNAL_BORDER_WIDTH__px;
+  padding: 0;
+}
+window#waybar.internal #quick-controls {
+  margin-left: __INSTALLER_LABWC_WAYBAR_INTERNAL_QUICK_CONTROL_GROUP_MARGIN_X__px;
+  margin-right: __INSTALLER_LABWC_WAYBAR_INTERNAL_QUICK_CONTROL_GROUP_MARGIN_X__px;
+}
+window#waybar.external #quick-controls {
+  margin-top: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_MARGIN_Y__px;
+  margin-bottom: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_MARGIN_Y__px;
+  margin-left: __INSTALLER_LABWC_WAYBAR_EXTERNAL_QUICK_CONTROL_GROUP_MARGIN_X__px;
+  margin-right: __INSTALLER_LABWC_WAYBAR_EXTERNAL_QUICK_CONTROL_GROUP_MARGIN_X__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_RADIUS__px;
+  border-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_BORDER_WIDTH__px;
+}
+
+window#waybar.internal #quick-controls > *,
+window#waybar.external #quick-controls > * {
+  margin: 0;
+  padding: 0;
+}
+
+window#waybar.internal #custom-launcher {
+  min-width: __INSTALLER_LABWC_WAYBAR_INTERNAL_MENU_BUTTON_MIN_WIDTH__px;
+  padding: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_PADDING_Y__px __INSTALLER_LABWC_WAYBAR_INTERNAL_MENU_BUTTON_PADDING_X__px;
+}
+window#waybar.external #custom-launcher {
+  min-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_MENU_BUTTON_MIN_WIDTH__px;
+  padding: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_PADDING_Y__px __INSTALLER_LABWC_WAYBAR_EXTERNAL_MENU_BUTTON_PADDING_X__px;
+}
+
+window#waybar.internal #workspaces button {
+  min-width: __INSTALLER_LABWC_WAYBAR_INTERNAL_WORKSPACE_BUTTON_MIN_WIDTH__px;
+  margin: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_MARGIN_Y__px __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_MARGIN_X__px;
+  padding: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_PADDING_Y__px __INSTALLER_LABWC_WAYBAR_INTERNAL_WORKSPACE_BUTTON_PADDING_X__px;
+  border-width: __INSTALLER_LABWC_WAYBAR_INTERNAL_BORDER_WIDTH__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_INTERNAL_WORKSPACE_BUTTON_RADIUS__px;
+}
+window#waybar.external #workspaces button {
+  min-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_WORKSPACE_BUTTON_MIN_WIDTH__px;
+  margin: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_MARGIN_Y__px __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_MARGIN_X__px;
+  padding: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_PADDING_Y__px __INSTALLER_LABWC_WAYBAR_EXTERNAL_WORKSPACE_BUTTON_PADDING_X__px;
+  border-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_BORDER_WIDTH__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_EXTERNAL_WORKSPACE_BUTTON_RADIUS__px;
+}
+
+window#waybar.internal #taskbar button {
+  min-width: __INSTALLER_LABWC_WAYBAR_INTERNAL_TASKBAR_BUTTON_MIN_WIDTH__px;
+  padding: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_PADDING_Y__px __INSTALLER_LABWC_WAYBAR_INTERNAL_TASKBAR_BUTTON_PADDING_X__px;
+  border-width: __INSTALLER_LABWC_WAYBAR_INTERNAL_BORDER_WIDTH__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_RADIUS__px;
+}
+window#waybar.external #taskbar button {
+  min-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_TASKBAR_BUTTON_MIN_WIDTH__px;
+  padding: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_PADDING_Y__px __INSTALLER_LABWC_WAYBAR_EXTERNAL_TASKBAR_BUTTON_PADDING_X__px;
+  border-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_BORDER_WIDTH__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_RADIUS__px;
+}
+
+/* Tomat, Wayscriber, taskview, Apps, and every Apps drawer child are one
+ * visual class and therefore use the same width and horizontal padding. */
+window#waybar.internal #custom-tomat,
+window#waybar.internal #custom-wayscriber,
+window#waybar.internal #custom-window-switcher,
+window#waybar.internal #custom-apps,
+window#waybar.internal #custom-app-terminal,
+window#waybar.internal #custom-app-files,
+window#waybar.internal #custom-app-tuta,
+window#waybar.internal #custom-app-notes,
+window#waybar.internal #custom-app-sleek {
+  min-width: __INSTALLER_LABWC_WAYBAR_INTERNAL_APP_BUTTON_MIN_WIDTH__px;
+  padding: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_PADDING_Y__px __INSTALLER_LABWC_WAYBAR_INTERNAL_APP_BUTTON_PADDING_X__px;
+}
+window#waybar.external #custom-tomat,
+window#waybar.external #custom-wayscriber,
+window#waybar.external #custom-window-switcher,
+window#waybar.external #custom-apps,
+window#waybar.external #custom-app-terminal,
+window#waybar.external #custom-app-files,
+window#waybar.external #custom-app-tuta,
+window#waybar.external #custom-app-notes,
+window#waybar.external #custom-app-sleek {
+  min-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_APP_BUTTON_MIN_WIDTH__px;
+  padding: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_PADDING_Y__px __INSTALLER_LABWC_WAYBAR_EXTERNAL_APP_BUTTON_PADDING_X__px;
+}
+
+window#waybar.internal #pulseaudio,
+window#waybar.internal #backlight,
+window#waybar.internal #custom-battery,
+window#waybar.internal #disk,
+window#waybar.internal #cpu,
+window#waybar.internal #memory {
+  min-width: __INSTALLER_LABWC_WAYBAR_INTERNAL_STATUS_MODULE_MIN_WIDTH__px;
+  padding-left: __INSTALLER_LABWC_WAYBAR_INTERNAL_STATUS_MODULE_PADDING_X__px;
+  padding-right: __INSTALLER_LABWC_WAYBAR_INTERNAL_STATUS_MODULE_PADDING_X__px;
+}
+window#waybar.external #pulseaudio,
+window#waybar.external #backlight,
+window#waybar.external #custom-battery,
+window#waybar.external #disk,
+window#waybar.external #cpu,
+window#waybar.external #memory {
+  min-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_STATUS_MODULE_MIN_WIDTH__px;
+  padding-left: __INSTALLER_LABWC_WAYBAR_EXTERNAL_STATUS_MODULE_PADDING_X__px;
+  padding-right: __INSTALLER_LABWC_WAYBAR_EXTERNAL_STATUS_MODULE_PADDING_X__px;
+}
+
+window#waybar.internal #pulseaudio,
+window#waybar.internal #backlight,
+window#waybar.internal #custom-battery,
+window#waybar.internal #disk,
+window#waybar.internal #cpu,
+window#waybar.internal #memory {
+  margin-left: __INSTALLER_LABWC_WAYBAR_INTERNAL_STATUS_MODULE_MARGIN_X__px;
+  margin-right: __INSTALLER_LABWC_WAYBAR_INTERNAL_STATUS_MODULE_MARGIN_X__px;
+}
+window#waybar.external #pulseaudio,
+window#waybar.external #backlight,
+window#waybar.external #custom-battery,
+window#waybar.external #disk,
+window#waybar.external #cpu,
+window#waybar.external #memory {
+  margin-left: __INSTALLER_LABWC_WAYBAR_EXTERNAL_STATUS_MODULE_MARGIN_X__px;
+  margin-right: __INSTALLER_LABWC_WAYBAR_EXTERNAL_STATUS_MODULE_MARGIN_X__px;
+}
+
+/* The quick drawer's non-system children share one compact control size. */
+window#waybar.internal #quick-controls {
+  padding-left: __INSTALLER_LABWC_WAYBAR_INTERNAL_QUICK_CONTROL_GROUP_PADDING_X__px;
+  padding-right: __INSTALLER_LABWC_WAYBAR_INTERNAL_QUICK_CONTROL_GROUP_PADDING_X__px;
+}
+window#waybar.external #quick-controls {
+  padding-left: __INSTALLER_LABWC_WAYBAR_EXTERNAL_QUICK_CONTROL_GROUP_PADDING_X__px;
+  padding-right: __INSTALLER_LABWC_WAYBAR_EXTERNAL_QUICK_CONTROL_GROUP_PADDING_X__px;
+}
+window#waybar.internal #quick-controls #network,
+window#waybar.internal #quick-controls #bluetooth,
+window#waybar.internal #quick-controls #custom-system,
+window#waybar.internal #quick-controls #custom-keyboard,
+window#waybar.internal #quick-controls #custom-screenshot, window#waybar.internal #quick-controls #custom-settings {
+  min-width: __INSTALLER_LABWC_WAYBAR_INTERNAL_QUICK_CONTROL_BUTTON_MIN_WIDTH__px;
+  margin: 0;
+  padding-top: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_PADDING_Y__px;
+  padding-bottom: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_PADDING_Y__px;
+  padding-left: __INSTALLER_LABWC_WAYBAR_INTERNAL_QUICK_CONTROL_BUTTON_PADDING_X__px;
+  padding-right: __INSTALLER_LABWC_WAYBAR_INTERNAL_QUICK_CONTROL_BUTTON_PADDING_X__px;
+  border-width: 0;
+  border-radius: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_RADIUS__px;
+}
+window#waybar.external #quick-controls #network,
+window#waybar.external #quick-controls #bluetooth,
+window#waybar.external #quick-controls #custom-system,
+window#waybar.external #quick-controls #custom-keyboard,
+window#waybar.external #quick-controls #custom-screenshot, window#waybar.external #quick-controls #custom-settings {
+  min-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_QUICK_CONTROL_BUTTON_MIN_WIDTH__px;
+  margin: 0;
+  padding-top: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_PADDING_Y__px;
+  padding-bottom: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_PADDING_Y__px;
+  padding-left: __INSTALLER_LABWC_WAYBAR_EXTERNAL_QUICK_CONTROL_BUTTON_PADDING_X__px;
+  padding-right: __INSTALLER_LABWC_WAYBAR_EXTERNAL_QUICK_CONTROL_BUTTON_PADDING_X__px;
+  border-width: 0;
+  border-radius: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_RADIUS__px;
+}
+
+/* System controls, notifications, lock, and power are one session-control
+ * class even though the system module lives inside the quick drawer. */
+window#waybar.internal #custom-system, window#waybar.internal #custom-settings,
+window#waybar.internal #custom-notifications,
+window#waybar.internal #custom-lock,
+window#waybar.internal #custom-power {
+  min-width: __INSTALLER_LABWC_WAYBAR_INTERNAL_SESSION_BUTTON_MIN_WIDTH__px;
+  padding-left: __INSTALLER_LABWC_WAYBAR_INTERNAL_SESSION_BUTTON_PADDING_X__px;
+  padding-right: __INSTALLER_LABWC_WAYBAR_INTERNAL_SESSION_BUTTON_PADDING_X__px;
+}
+
+window#waybar.internal #custom-notifications,
+window#waybar.internal #custom-lock,
+window#waybar.internal #custom-power {
+  margin-left: 0;
+  margin-right: 0;
+}
+window#waybar.external #custom-notifications,
+window#waybar.external #custom-lock,
+window#waybar.external #custom-power {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+/* The clock keeps the full control padding so its date and time do not touch
+ * the outline. It is intentionally separate from compact status modules. */
+window#waybar.internal #clock {
+  min-width: 0;
+  padding-left: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_PADDING_X__px;
+  padding-right: __INSTALLER_LABWC_WAYBAR_INTERNAL_CONTROL_PADDING_X__px;
+}
+window#waybar.external #clock {
+  min-width: 0;
+  padding-left: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_PADDING_X__px;
+  padding-right: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_PADDING_X__px;
+}
+window#waybar.external #custom-system, window#waybar.external #custom-settings,
+window#waybar.external #custom-notifications,
+window#waybar.external #custom-lock,
+window#waybar.external #custom-power {
+  min-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_SESSION_BUTTON_MIN_WIDTH__px;
+  padding-left: __INSTALLER_LABWC_WAYBAR_EXTERNAL_SESSION_BUTTON_PADDING_X__px;
+  padding-right: __INSTALLER_LABWC_WAYBAR_EXTERNAL_SESSION_BUTTON_PADDING_X__px;
+}
+
+/* Status controls use a slow four-shade outline while hovered. Each edge has
+ * its own theme color, so the Appearance app can tune the complete outline;
+ * the keyframes rotate those shades around the control without changing layout. */
+@keyframes waybar-status-outline-cycle {
+  0% {
+    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,
+                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,
+                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,
+                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__;
+  }
+  25% {
+    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,
+                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,
+                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,
+                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__;
+  }
+  50% {
+    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,
+                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,
+                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,
+                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__;
+  }
+  75% {
+    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,
+                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,
+                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,
+                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__;
+  }
+  100% {
+    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,
+                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,
+                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,
+                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__;
+  }
+}
+
+window#waybar.internal #pulseaudio:hover,
+window#waybar.internal #backlight:hover,
+window#waybar.internal box:hover > #custom-battery, window#waybar.internal widget:hover > #custom-battery, window#waybar.internal #custom-battery:hover,
+window#waybar.internal #disk:hover,
+window#waybar.internal #cpu:hover,
+window#waybar.internal #memory:hover,
+window#waybar.external #pulseaudio:hover,
+window#waybar.external #backlight:hover,
+window#waybar.external box:hover > #custom-battery, window#waybar.external widget:hover > #custom-battery, window#waybar.external #custom-battery:hover,
+window#waybar.external #disk:hover,
+window#waybar.external #cpu:hover,
+window#waybar.external #memory:hover {
+  animation: waybar-status-outline-cycle __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms linear infinite;
+}
+
+/* Dynamic status outlines own box-shadow through keyframes. Keep the other
+ * hover properties transitionable while preventing a shadow transition from
+ * delaying the first animated frame. */
+window#waybar.internal #pulseaudio,
+window#waybar.internal #backlight,
+window#waybar.internal #custom-battery,
+window#waybar.internal #disk,
+window#waybar.internal #cpu,
+window#waybar.internal #memory,
+window#waybar.external #pulseaudio,
+window#waybar.external #backlight,
+window#waybar.external #custom-battery,
+window#waybar.external #disk,
+window#waybar.external #cpu,
+window#waybar.external #memory {
+  transition: background-color __THEME_WAYBAR_HOVER_TRANSITION_DURATION_MS__ms ease, border-color __THEME_WAYBAR_HOVER_TRANSITION_DURATION_MS__ms ease, color __THEME_WAYBAR_HOVER_TRANSITION_DURATION_MS__ms ease, box-shadow 0s linear;
+}
+
+/* Waybar/GTK animates every widget's transitionable hover state here. Keep
+ * image and gradient swaps discrete; GTK cannot interpolate those values. */
+* {
+  transition: background-color __THEME_WAYBAR_HOVER_TRANSITION_DURATION_MS__ms ease, border-color __THEME_WAYBAR_HOVER_TRANSITION_DURATION_MS__ms ease, color __THEME_WAYBAR_HOVER_TRANSITION_DURATION_MS__ms ease, box-shadow __THEME_WAYBAR_HOVER_TRANSITION_DURATION_MS__ms ease;
+}
+
+/* The panel frame has one owner. Keep the Waybar window and the two full-row
+ * containers transparent so their backgrounds cannot cover part of the
+ * outline; the inner box paints the complete frame for both output classes. */
+window#waybar,
+window#waybar.internal,
+window#waybar.external {
+  background: transparent;
+  border-width: 0;
+  border-color: transparent;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+window#waybar > box,
+window#waybar.internal > box {
+  margin: 0;
+  background: __THEME_WAYBAR_PANEL_BACKGROUND_COLOR__;
+  border-style: __THEME_WAYBAR_BORDER_STYLE__;
+  border-color: __THEME_WAYBAR_PANEL_OUTLINE_COLOR__;
+  border-width: __INSTALLER_LABWC_WAYBAR_INTERNAL_BORDER_WIDTH__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_INTERNAL_PANEL_RADIUS__px;
+  box-shadow: inset 0 0 0 1px __THEME_WAYBAR_PANEL_OUTLINE_COLOR__,
+              0 0 0 1px __THEME_WAYBAR_PANEL_OUTLINE_COLOR__,
+              __INSTALLER_LABWC_WAYBAR_INTERNAL_PANEL_SHADOW__ __THEME_WAYBAR_PANEL_SHADOW_COLOR__;
+}
+
+window#waybar.external > box {
+  margin: 0;
+  background: __THEME_WAYBAR_PANEL_BACKGROUND_COLOR__;
+  border-style: __THEME_WAYBAR_BORDER_STYLE__;
+  border-color: __THEME_WAYBAR_PANEL_OUTLINE_COLOR__;
+  border-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_BORDER_WIDTH__px;
+  border-radius: __INSTALLER_LABWC_WAYBAR_EXTERNAL_PANEL_RADIUS__px;
+  box-shadow: inset 0 0 0 1px __THEME_WAYBAR_PANEL_OUTLINE_COLOR__,
+              0 0 0 1px __THEME_WAYBAR_PANEL_OUTLINE_COLOR__,
+              __INSTALLER_LABWC_WAYBAR_EXTERNAL_PANEL_SHADOW__ __THEME_WAYBAR_PANEL_SHADOW_COLOR__;
+}
+
+window#waybar #apps,
+window#waybar #workspaces {
+  background: transparent;
+}

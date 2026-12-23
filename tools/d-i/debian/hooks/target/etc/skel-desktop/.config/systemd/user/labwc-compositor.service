@@ -1,0 +1,29 @@
+[Unit]
+Description=Run the managed Labwc compositor
+ConditionEnvironment=LABWC_SESSION_OWNER=desktop
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+Requires=dbus.service dbus.socket
+After=dbus.service dbus.socket
+PartOf=labwc-session.target
+Before=labwc-session.target
+
+[Service]
+TimeoutStartSec=30s
+Type=exec
+KillMode=control-group
+Environment=LIBSEAT_BACKEND=seatd
+# Never pass an inherited X11/Xwayland selector to the host compositor. The
+# public Xwayland package and __INSTALLER_PATH_DIR_USR__/bin/Xwayland are intentionally absent.
+UnsetEnvironment=DISPLAY XAUTHORITY WLR_XWAYLAND XWAYLAND XWAYLAND_PATH XWAYLAND_NO_GLAMOR XWAYLAND_FORCE_SCALE XWAYLAND_RESTART_DELAY _XWAYLAND_GLOBAL_OUTPUT_SCALE WINDOWID SESSION_MANAGER DESKTOP_STARTUP_ID
+# The private compatibility runtime belongs exclusively to the target-bound
+# Private compatibility services must not expose X11 sockets in Labwc's mount namespace.
+InaccessiblePaths=-__INSTALLER_PATH_DIR_OPT__/xwayland
+# Keep the managed output-autostart policy in this service transaction. Labwc
+# has no environment or command-line switch for core.autoEnableOutputs, so the
+# service selects the rendered rc.xml explicitly and launches the one managed
+# startup helper only after the compositor event loop and Wayland socket exist.
+ExecStartPre=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-session-check compositor-config
+ExecStart=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-session-check compositor-launch
+TimeoutStopSec=30s

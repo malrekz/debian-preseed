@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+# xfs_healer_start watches every XFS mount in the current namespace. The
+# installer-managed XFS roots are the two stable data mounts below. Any other
+# mount, including removable and externally attached XFS media, is refused.
+case "${1:-}" in
+  __INSTALLER_PATH_DIR_DATA__|__INSTALLER_PATH_DIR_POOL__) exit 0 ;;
+  *) exit 1 ;;
+esac

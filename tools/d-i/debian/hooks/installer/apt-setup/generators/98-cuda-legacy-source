@@ -1,0 +1,8 @@
+#!/bin/sh
+# Keep the apt-setup generator slot inert. The legacy CUDA archive has a
+# source-scoped weak-metadata exception and is owned by the pre-pkgsel hook,
+# which stages it immediately before its dedicated refresh. Publishing it
+# during apt-setup would make the ordinary Debian update consume that archive
+# before the scoped exception is applied.
+set -eu
+exit 0

@@ -1,0 +1,1295 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""Profile-owned Fuzzel launcher and bounded action/menu protocol adapter.
+
+Public picker results: 0 selection, 1 Back, 2 failure, 3 close workflow.
+Only the native Fuzzel process owns the interactive wait; readers and cleanup
+have separate byte budgets and bounded waits. No shell/configuration is run.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import select
+import selectors
+import shlex
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import BinaryIO
+
+from labwc_fuzzel_logging import log_event
+
+MENU_FAILURE_STATUS = 2
+MENU_DISMISSED_STATUS = 3
+MAX_INPUT = 1048576
+INPUT_TIMEOUT = 10.0
+MAX_ROWS = 1024
+MAX_ROW = 4096
+MAX_SELECTION = MAX_ROW + 64  # Include a duplicate-label suffix and terminator.
+MAX_DIAGNOSTICS = 65536
+OUTPUT_CACHE_NAME = 'labwc-fuzzel-output.json'
+OUTPUT_CACHE_TTL_NS = 2_000_000_000
+OUTPUT_CACHE_MAX_BYTES = 4096
+FUZZEL = '__INSTALLER_PATH_DIR_USR__/bin/fuzzel'
+NATIVE_SUPERVISOR = Path('__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-fuzzel-supervisor')
+OUTPUT_RESOLVER = '__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-output-watch'
+DESKTOP_CONFIG = Path('__INSTALLER_PATH_DIR_ETC__/labwc/desktop.conf')
+# The native base.ini owns the ordered family list; no separate theme file.
+FONT_CONFIG_LIMIT = 65536
+
+
+class Error(ValueError):
+    """A fixed diagnostic safe for the launcher log."""
+
+
+class Interrupted(Exception):
+    def __init__(self, signum: int):
+        self.signum = signum
+
+
+@dataclass
+class Options:
+    mode: str
+    config_mode: str
+    power_confirmation: bool
+    managed_icons: bool
+    root_menu: bool
+    scope: str
+    palette: str
+    prompt: str
+    nul_delimited: bool
+    output: str
+    argv: list[str]
+
+    @property
+    def picker(self) -> bool:
+        return self.mode != 'launcher'
+
+    @property
+    def log_kind(self) -> str:
+        return 'menu' if self.mode == 'menu' else 'action'
+
+
+def installed_settings() -> dict[str, str]:
+    """Read only relevant literal shell assignments, without sourcing them."""
+    settings = dict(os.environ)
+    try:
+        fd = os.open(DESKTOP_CONFIG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return settings
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o644
+                or info.st_size > 262144):
+            raise Error('installed desktop configuration has unsafe metadata'
+                        f' (uid={info.st_uid} gid={info.st_gid} mode={stat.S_IMODE(info.st_mode):04o}'
+                        f' nlink={info.st_nlink} bytes={info.st_size})')
+        data = stream.read(262145)
+    if len(data) > 262144:
+        raise Error('installed desktop configuration exceeds its byte budget')
+    seen = set()
+    for line in data.decode('utf-8').splitlines():
+        key, separator, raw = line.partition('=')
+        if not (key.startswith('FUZZEL_') or key == 'LABWC_OUTPUT_INTERNAL_PREFIXES'):
+            continue
+        if not separator or not re.fullmatch(r'[A-Z][A-Z0-9_]*', key) or key in seen:
+            raise Error('invalid installed Fuzzel setting')
+        values = shlex.split(raw, comments=True, posix=True)
+        if len(values) != 1 or any(c in values[0] for c in ('\x00', '\r', '\n')):
+            raise Error('installed Fuzzel settings must be literal single values')
+        settings[key] = values[0]
+        seen.add(key)
+    return settings
+
+
+VALUE_OPTIONS = frozenset("""
+--prompt --prompt-only -p --cache --placeholder --search --icon-theme --fields -F
+--terminal -T --anchor -a --x-margin --y-margin --select --select-index --tabs
+--background -b --text-color -t --prompt-color --placeholder-color --input-color
+--match-color -m --selection-color -s --selection-text-color -S --selection-match-color -M
+--counter-color --border-color -C --match-mode --fuzzy-min-length
+--fuzzy-max-length-discrepancy --fuzzy-max-distance --letter-spacing --layer
+--keyboard-focus --launch-prefix --render-workers --match-workers --delayed-filter-ms
+--delayed-filter-limit --with-nth --accept-nth --log-level
+""".split())
+FLAG_OPTIONS = frozenset("""
+--password --filter-desktop --log-colorize --use-bold -i -I --no-icons
+--hide-before-typing --show-actions --no-sort --counter --no-exit-on-keyboard-focus-loss
+--list-executables-in-path --index -R --no-run-if-empty --log-no-syslog -v --version -h --help
+""".split())
+PROFILE_OPTIONS = frozenset("""
+--config -c --font -f --dpi-aware -D --width -w --lines -l --horizontal-pad -x
+--vertical-pad -y --inner-pad -P --line-height --border-width -B --border-radius -r
+""".split())
+
+
+def output_name(value: str) -> str:
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', value):
+        raise Error('Fuzzel output name is invalid or exceeds 128 characters')
+    return value
+
+
+def parse_options(args: list[str], settings: dict[str, str]) -> Options:
+    if len(args) > 256 or sum(len(arg.encode('utf-8')) + 1 for arg in args) > 65536:
+        raise Error('Fuzzel arguments exceed their budget')
+    mode = args[0] if args and args[0] in {
+        'launcher', 'action', 'menu', 'computer-management', 'power-confirm'} else 'launcher'
+    if args and args[0] == mode:
+        args = args[1:]
+    config_mode = 'menu' if mode in {'action', 'power-confirm'} else mode
+    power_confirmation = mode == 'power-confirm'
+    if mode in {'power-confirm', 'computer-management'}:
+        mode = 'menu'
+    flags = [settings.get(name, '0') for name in ('LABWC_FUZZEL_MANAGED_ICONS', 'LABWC_FUZZEL_ROOT_MENU')]
+    if any(flag not in {'0', '1'} for flag in flags):
+        raise Error('Fuzzel managed-icons and root-menu flags must be 0 or 1')
+    scope = settings.get('LABWC_FUZZEL_LOG_SCOPE', 'desktop')
+    palette = settings.get('LABWC_FUZZEL_PALETTE', 'desktop')
+    if scope not in {'desktop', 'computer-management', 'android-debug-bridge'}:
+        raise Error('LABWC_FUZZEL_LOG_SCOPE is invalid')
+    if palette not in {'desktop', 'computer-management'}:
+        raise Error('invalid Fuzzel palette context')
+    argv: list[str] = []
+    chosen_output = ''
+    have_output = False
+    prompt = ''
+    nul_delimited = False
+    have_dmenu = False
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        key, separator, value = arg.partition('=')
+        if arg in {'--output', '-o'} or key == '--output' or arg.startswith('-o') and not arg.startswith('--'):
+            if have_output:
+                raise Error('Fuzzel output may be specified only once')
+            have_output = True
+            if arg in {'--output', '-o'}:
+                if index == len(args):
+                    raise Error('Fuzzel output option requires a value')
+                value = args[index]
+                index += 1
+            elif arg.startswith('-o'):
+                value = arg[2:]
+            chosen_output = output_name(value)
+            continue
+        if key in PROFILE_OPTIONS or any(
+                len(option) == 2 and arg.startswith(option) for option in PROFILE_OPTIONS):
+            raise Error('Fuzzel configuration and geometry are selected by the installed profile')
+        if arg in {'--dmenu', '-d', '--dmenu0'}:
+            mode = 'menu' if mode == 'launcher' else mode
+            nul_delimited = nul_delimited or arg == '--dmenu0'
+            have_dmenu = True
+        elif arg in VALUE_OPTIONS:
+            if index == len(args):
+                raise Error('Fuzzel option requires a value')
+            value = args[index]
+            index += 1
+            if arg in {'--prompt', '--prompt-only', '-p'}:
+                prompt = value
+            argv.extend((arg, value))
+            continue
+        elif separator and (key in VALUE_OPTIONS and key.startswith('--') or key in {
+                '--password', '--filter-desktop', '--log-colorize'}):
+            if key in {'--prompt', '--prompt-only'}:
+                prompt = value
+        elif arg.startswith('-p') and not arg.startswith('--') and len(arg) > 2:
+            prompt = arg[2:]
+        elif arg not in FLAG_OPTIONS:
+            raise Error('unsupported Fuzzel argument')
+        argv.append(arg)
+    if mode != 'launcher' and not have_dmenu:
+        argv.append('--dmenu')
+    return Options(mode, config_mode, power_confirmation, flags[0] == '1', flags[1] == '1',
+                   scope, palette, prompt, nul_delimited, chosen_output, argv)
+
+
+def stop_process(process: subprocess.Popen) -> None:
+    """Bound cleanup separately from the interactive user wait."""
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired as error:
+                raise Error('Fuzzel outcome-unknown: termination unconfirmed; runtime evidence retained') from error
+
+
+def capture(argv: list[str], input_stream: BinaryIO | int, *, output_limit: int,
+            deadline: float | None = None, on_start=None, on_stopped=None) -> tuple[int, bytes, bytes]:
+    """Drain both pipes concurrently; never let a child fill memory or disk."""
+    output = bytearray()
+    diagnostics = bytearray()
+    process = subprocess.Popen(argv, stdin=input_stream, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, close_fds=True)
+    pidfd = None
+    try:
+        if on_start is not None:
+            on_start(process.pid)
+        # Register child exit with the same selector as stdout/stderr. This
+        # removes the periodic poll while an interactive Fuzzel instance is
+        # waiting for input. Older kernels use pipe EOF and bounded wait below.
+        try:
+            pidfd = os.pidfd_open(process.pid, 0)
+        except (AttributeError, OSError):
+            pidfd = None
+        with selectors.DefaultSelector() as reader:
+            for stream, target, limit in ((process.stdout, output, output_limit),
+                                           (process.stderr, diagnostics, MAX_DIAGNOSTICS)):
+                os.set_blocking(stream.fileno(), False)
+                reader.register(stream, selectors.EVENT_READ, (target, limit))
+            if pidfd is not None:
+                reader.register(pidfd, selectors.EVENT_READ, None)
+            exited_at = None
+            while reader.get_map():
+                now = time.monotonic()
+                if pidfd is None and exited_at is None:
+                    # WNOWAIT preserves the direct-child identity while
+                    # inherited pipe writers are still being drained.
+                    if os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                        exited_at = now
+                if deadline is not None and now >= deadline:
+                    raise Error('Fuzzel output resolver exceeded its deadline')
+                timeout = None if deadline is None else max(0.0, deadline - now)
+                if exited_at is not None:
+                    timeout = min(2.0 - (now - exited_at), timeout) if timeout is not None else 2.0 - (now - exited_at)
+                    if timeout <= 0:
+                        raise Error('Fuzzel output channel did not close after exit')
+                if pidfd is None and exited_at is None:
+                    timeout = 0.1 if timeout is None else min(timeout, 0.1)
+                events = reader.select(timeout=timeout)
+                if not events:
+                    # Re-evaluate the monotonic deadline at the top of
+                    # the loop; a compatibility poll is not a timeout.
+                    continue
+                for entry, _ in events:
+                    if pidfd is not None and entry.fd == pidfd:
+                        reader.unregister(entry.fileobj)
+                        exited_at = time.monotonic()
+                        continue
+                    try:
+                        block = os.read(entry.fd, 16384)
+                    except BlockingIOError:
+                        continue
+                    if not block:
+                        reader.unregister(entry.fileobj)
+                        continue
+                    target, limit = entry.data
+                    if len(target) + len(block) > limit:
+                        raise Error('Fuzzel output or diagnostics exceed their byte budget')
+                    target.extend(block)
+            # Reap once after descriptor readiness instead of polling in a
+            # short sleep loop. The resolver deadline remains authoritative.
+            wait_timeout = None
+            if deadline is not None:
+                wait_timeout = max(0.0, deadline - time.monotonic())
+            try:
+                process.wait(timeout=wait_timeout)
+            except subprocess.TimeoutExpired as error:
+                raise Error('Fuzzel output resolver exceeded its deadline') from error
+        return process.returncode, bytes(output), bytes(diagnostics)
+    finally:
+        try:
+            stop_process(process)
+            if on_stopped is not None:
+                on_stopped()
+        finally:
+            if pidfd is not None:
+                os.close(pidfd)
+            process.stdout.close()
+            process.stderr.close()
+
+
+def output_cache_key(root: Path, settings: dict[str, str], prefixes: list[str]):
+    """Tie advisory output selection to the live compositor and saved topology.
+
+    Manual layout changes not yet observed by the watcher expire within two
+    seconds; explicit caller outputs never consult this cache. An uncertain
+    socket, topology, idle or shutdown state forces the existing live query.
+    """
+    display = settings.get('WAYLAND_DISPLAY', '')
+    if not re.fullmatch(r'wayland-[0-9]+', display):
+        return None
+    try:
+        socket_info = (root / display).lstat()
+        directory = root / 'labwc'
+        directory_info = directory.lstat()
+        if (not stat.S_ISSOCK(socket_info.st_mode) or socket_info.st_uid != os.getuid()
+                or not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != os.getuid()
+                or stat.S_IMODE(directory_info.st_mode) != 0o700):
+            return None
+        for marker in (root / 'labwc-session-closing', directory / 'output-idle-topology.state',
+                       directory / 'output-idle-topology.restore'):
+            try:
+                marker.lstat()
+            except FileNotFoundError:
+                continue
+            return None
+        info = (directory / 'output-topology.state').lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600
+                or not 0 < info.st_size <= MAX_INPUT):
+            return None
+        return [display, socket_info.st_dev, socket_info.st_ino, socket_info.st_ctime_ns,
+                info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns,
+                settings.get('LABWC_FUZZEL_OUTPUT_CLASS', ''), prefixes]
+    except OSError:
+        return None
+
+
+def read_output_cache(path: Path, key, now: int) -> str:
+    if key is None:
+        return ''
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600
+                    or info.st_size > OUTPUT_CACHE_MAX_BYTES):
+                return ''
+            raw = stream.read(OUTPUT_CACHE_MAX_BYTES + 1)
+        if len(raw) > OUTPUT_CACHE_MAX_BYTES:
+            return ''
+        record = json.loads(raw)
+        if (not isinstance(record, dict) or record.get('version') != 1
+                or record.get('key') != key or type(record.get('observed')) is not int
+                or not 0 <= now - record['observed'] < OUTPUT_CACHE_TTL_NS
+                or not isinstance(record.get('output'), str)):
+            return ''
+        return output_name(record['output'])
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        return ''
+
+
+def write_output_cache(path: Path, key, observed: int, output: str) -> None:
+    if key is None:
+        return
+    temporary = None
+    try:
+        raw = json.dumps({'version': 1, 'key': key, 'observed': observed, 'output': output},
+                         separators=(',', ':')).encode('utf-8')
+        if len(raw) > OUTPUT_CACHE_MAX_BYTES:
+            return
+        fd, temporary = tempfile.mkstemp(prefix='labwc-fuzzel-output.', dir=path.parent)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(raw)
+        os.replace(temporary, path)
+        temporary = None
+    except (OSError, ValueError, UnicodeError):
+        pass
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
+def resolve_menu_output(root: Path, settings: dict[str, str], prefixes: list[str]) -> str:
+    """Called under the existing private Fuzzel lock; cache only successes."""
+    if settings.get('LABWC_FUZZEL_OUTPUT_CLASS', '') not in {'', 'INTERNAL', 'EXTERNAL'}:
+        raise Error('invalid Fuzzel output class')
+    path = root / OUTPUT_CACHE_NAME
+    key = output_cache_key(root, settings, prefixes)
+    observed = time.monotonic_ns()
+    cached = read_output_cache(path, key, observed)
+    if cached and key == output_cache_key(root, settings, prefixes):
+        return cached
+    if not os.access(OUTPUT_RESOLVER, os.X_OK):
+        raise Error('installed menu output resolver is missing')
+    status, result, _ = capture([OUTPUT_RESOLVER, '--menu-output'], subprocess.DEVNULL,
+                               output_limit=129, deadline=time.monotonic() + 5)
+    if status:
+        raise Error('unable to resolve an enabled menu output')
+    chosen = output_name(result.decode('utf-8').rstrip('\n'))
+    if key is not None and key == output_cache_key(root, settings, prefixes):
+        write_output_cache(path, key, observed, chosen)
+    return chosen
+
+
+def parse_font_families(data: bytes) -> list[str]:
+    """Read only [main] font from the existing managed base.ini."""
+    if len(data) > FONT_CONFIG_LIMIT or b'\0' in data:
+        raise Error('invalid Fuzzel font configuration')
+    try:
+        lines = data.decode('utf-8').split('\n')
+    except UnicodeError:
+        raise Error('invalid Fuzzel font encoding') from None
+    section = 'main'
+    selected = None
+    for raw in lines:
+        line = raw.strip(' \t\r')
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('[') and line.endswith(']'):
+            section = line[1:-1]
+            continue
+        key, separator, value = line.partition('=')
+        if section != 'main' or key.strip(' \t') != 'font':
+            continue
+        if not separator or selected is not None:
+            raise Error('invalid or duplicate Fuzzel font')
+        selected = value
+    if selected is None:
+        # Preserved older base.ini files had no font key. Use standard
+        # Fontconfig families, not a second project-specific defaults store.
+        return ['sans-serif', 'emoji']
+    families = [part.strip(' \t') for part in selected.split(',')]
+    if not 1 <= len(families) <= 16 or any(
+            not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._+-]{0,127}', part)
+            for part in families):
+        raise Error('invalid Fuzzel font family list')
+    return families
+
+
+def read_font_families(config: Path) -> list[str]:
+    path = config.with_name('base.ini')
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return parse_font_families(b'')
+    except OSError:
+        raise Error('unsafe Fuzzel base configuration') from None
+    with os.fdopen(fd, 'rb') as stream:
+        before = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
+                or before.st_nlink != 1 or stat.S_IMODE(before.st_mode) & 0o022
+                or not 0 <= before.st_size <= FONT_CONFIG_LIMIT):
+            raise Error('unsafe Fuzzel base configuration')
+        data = stream.read(FONT_CONFIG_LIMIT + 1)
+        after = os.fstat(stream.fileno())
+        named = path.lstat()
+    def identity(info):
+        return (info.st_dev, info.st_ino, info.st_uid, info.st_gid, info.st_mode,
+                info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    if len(data) != before.st_size or identity(before) != identity(after) or identity(after) != identity(named):
+        raise Error('Fuzzel base configuration changed during read')
+    return parse_font_families(data)
+
+
+def profile_arguments(options: Options, settings: dict[str, str], root: Path) -> list[str]:
+    prefixes = settings.get('LABWC_OUTPUT_INTERNAL_PREFIXES', '')
+    if not re.fullmatch(r'[A-Za-z0-9._ -]+', prefixes):
+        raise Error('invalid installed internal output classification policy')
+    prefixes = prefixes.split()
+    if not prefixes or any(len(prefix) > 32 for prefix in prefixes):
+        raise Error('internal output prefix policy is blank or exceeds its budget')
+    for prefix in prefixes:
+        output_name(prefix)
+    chosen_output = options.output or settings.get('WAYBAR_OUTPUT_NAME', '')
+    if chosen_output:
+        output_name(chosen_output)
+    elif settings.get('WAYLAND_DISPLAY'):
+        chosen_output = resolve_menu_output(root, settings, prefixes)
+    output_class = 'DEFAULT'
+    if chosen_output:
+        output_class = 'EXTERNAL'
+        if any(chosen_output.startswith(prefix + '-') or
+               re.match(re.escape(prefix) + r'[0-9]', chosen_output) for prefix in prefixes):
+            output_class = 'INTERNAL'
+    elif settings.get('LABWC_FUZZEL_OUTPUT_CLASS'):
+        output_class = settings['LABWC_FUZZEL_OUTPUT_CLASS']
+        if output_class not in {'INTERNAL', 'EXTERNAL'}:
+            raise Error('invalid Fuzzel output class')
+    geometry_mode = 'MENU' if options.picker else 'LAUNCHER'
+    config_mode = options.config_mode
+    if options.picker:
+        if config_mode == 'launcher':
+            config_mode = 'menu'
+        if options.palette == 'computer-management':
+            config_mode = 'computer-management'
+    config_name = {'launcher': 'fuzzel.ini', 'menu': 'menu.ini',
+                   'computer-management': 'computer-management.ini'}[config_mode]
+    try:
+        account_home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve(strict=True)
+    except (KeyError, OSError, RuntimeError) as error:
+        raise Error('desktop account home is unavailable') from error
+    configured_home = settings.get('HOME', '')
+    try:
+        home_value = Path(configured_home).resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise Error('HOME is not a usable desktop account directory') from None
+    if home_value != account_home or not account_home.is_dir():
+        raise Error('HOME does not match the current desktop account')
+    configured_root = settings.get('XDG_CONFIG_HOME', '')
+    if configured_root:
+        try:
+            config_root_path = Path(configured_root).resolve(strict=False)
+        except (OSError, RuntimeError):
+            raise Error('XDG_CONFIG_HOME is invalid') from None
+        if (not config_root_path.is_absolute() or not config_root_path.is_relative_to(account_home)):
+            raise Error('XDG_CONFIG_HOME must remain inside the desktop account home')
+    else:
+        config_root_path = account_home / '.config'
+    config_root = str(config_root_path)
+    config_path = Path(config_root) / 'fuzzel' / config_name
+    try:
+        config_info = config_path.lstat()
+    except OSError as error:
+        raise Error('missing Fuzzel configuration: ' + config_name) from error
+    if (not stat.S_ISREG(config_info.st_mode) or config_info.st_uid != os.getuid()
+            or config_info.st_nlink != 1 or stat.S_IMODE(config_info.st_mode) & 0o022
+            or not os.access(config_path, os.R_OK)):
+        raise Error('missing Fuzzel configuration: ' + config_name)
+    selected = {}
+    for key, minimum, maximum in (
+            ('FONT_SIZE', 8, 32), ('HORIZONTAL_PADDING', 0, 64), ('VERTICAL_PADDING', 0, 64),
+            ('INNER_PADDING', 0, 64), ('LINE_HEIGHT', 8, 64), ('BORDER_WIDTH', 0, 32),
+            ('BORDER_RADIUS', 0, 128), ('WIDTH', 20, 200), ('LINES', 4, 40)):
+        name = ('FUZZEL_' + geometry_mode + '_' + output_class + '_' + key
+                if key in {'WIDTH', 'LINES'} else 'FUZZEL_' + output_class + '_' + key)
+        value = settings.get(name, '')
+        if not re.fullmatch(r'(?:0|[1-9][0-9]{0,2})', value) or not minimum <= int(value) <= maximum:
+            raise Error(name + ' is outside its canonical integer range')
+        selected[key] = value
+    if options.power_confirmation:
+        selected.update(WIDTH='60', LINES='4')
+    font = ','.join(family + ':size=' + selected['FONT_SIZE'] for family in read_font_families(config_path))
+    argv = ['--config=' + str(config_path), '--font=' + font]
+    for flag, key in (('width', 'WIDTH'), ('lines', 'LINES'), ('horizontal-pad', 'HORIZONTAL_PADDING'),
+                      ('vertical-pad', 'VERTICAL_PADDING'), ('inner-pad', 'INNER_PADDING'),
+                      ('line-height', 'LINE_HEIGHT'), ('border-width', 'BORDER_WIDTH'),
+                      ('border-radius', 'BORDER_RADIUS')):
+        argv.append('--' + flag + '=' + selected[key])
+    argv.extend(options.argv)
+    if chosen_output:
+        argv.append('--output=' + chosen_output)
+    return argv
+
+
+# Computer Management icon catalog follows. Theme tokens are rendered by the
+# existing installer, just as for the Fuzzel configuration and menu templates.
+# Hash the contiguous exact-label rules once, without reordering them
+# across the existing regex and prompt-dependent precedence boundaries.
+ICON_EXACT_1 = {
+    "System & Recovery": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_CATEGORY_SYSTEM_RECOVERY_ICON_NAME__",
+    "Network & Remote": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_CATEGORY_NETWORK_REMOTE_ICON_NAME__",
+    "Security & Accounts": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_CATEGORY_SECURITY_ACCOUNTS_ICON_NAME__",
+    "Devices & Desktop": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_CATEGORY_DEVICES_DESKTOP_ICON_NAME__",
+    "Containers & AI": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_CATEGORY_CONTAINERS_AI_ICON_NAME__",
+    "Files & Documents": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_CATEGORY_FILES_DOCUMENTS_ICON_NAME__",
+    "Maintenance & Health": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_MAINTENANCE_HEALTH_ICON_NAME__",
+    "Recovery & Repair": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RECOVERY_REPAIR_ICON_NAME__",
+    "Protection & Firewall": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_PROTECTION_FIREWALL_ICON_NAME__",
+    "Users & Groups": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_USERS_GROUPS_ICON_NAME__",
+    "Connection Profiles": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_CONNECTION_PROFILES_ICON_NAME__",
+    "VPN Connections": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_VPN_CONNECTIONS_ICON_NAME__",
+    "WireGuard Connections": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_WIREGUARD_CONNECTIONS_ICON_NAME__",
+    "DNS Configuration": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_DNS_CONFIGURATION_ICON_NAME__",
+    "Network Discovery": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_NETWORK_DISCOVERY_ICON_NAME__",
+    "Network Sharing": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_NETWORK_SHARING_ICON_NAME__",
+    "Sharing Status": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_SHARING_STATUS_ICON_NAME__",
+    "Connect to NFS Server": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_CONNECT_TO_NFS_SERVER_ICON_NAME__",
+    "Disconnect from NFS Server": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_DISCONNECT_FROM_NFS_SERVER_ICON_NAME__",
+    "Check Connected NFS Clients": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_CHECK_CONNECTED_NFS_CLIENTS_ICON_NAME__",
+    "Start NFS Server": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_START_NFS_SERVER_ICON_NAME__",
+    "Stop NFS Server": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_STOP_NFS_SERVER_ICON_NAME__",
+    "Reload NFS Exports": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RELOAD_NFS_EXPORTS_ICON_NAME__",
+    "Restart NFS Server": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RESTART_NFS_SERVER_ICON_NAME__",
+    "Identity Mapping and RPC Diagnostics": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_IDENTITY_MAPPING_AND_RPC_DIAGNOSTICS_ICON_NAME__",
+    "Show Configured Exports": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_SHOW_CONFIGURED_EXPORTS_ICON_NAME__",
+    "Recent NFS Logs": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RECENT_NFS_LOGS_ICON_NAME__",
+    "Continue": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_CONTINUE_ICON_NAME__",
+    "Remote Desktop": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_REMOTE_DESKTOP_ICON_NAME__",
+    "Desktop Appearance": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_CATEGORY_DEVICES_DESKTOP_ICON_NAME__",
+    "Swaylock Themes": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_SYSTEM_LOCK_SCREEN_ICON_NAME__",
+    "Displays & Layout": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_DISPLAYS_LAYOUT_ICON_NAME__",
+    "Refresh Display Layout": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_REFRESH_DISPLAY_LAYOUT_ICON_NAME__",
+    "Power Profile": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_POWER_PROFILE_ICON_NAME__",
+    "Hardware Tuning": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_HARDWARE_TUNING_ICON_NAME__",
+    "Set Single Tuning Profile": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_SET_SINGLE_TUNING_PROFILE_ICON_NAME__",
+    "Generate Hardware Tuning Report": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_GENERATE_HARDWARE_TUNING_REPORT_ICON_NAME__",
+    "Start Automatic Tuning": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_START_AUTOMATIC_TUNING_ICON_NAME__",
+    "Stop Automatic Tuning": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_STOP_AUTOMATIC_TUNING_ICON_NAME__",
+    "Enable Autostart Tuning at Boot": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_ENABLE_AUTOSTART_TUNING_AT_BOOT_ICON_NAME__",
+    "Disable Autostart Tuning at Boot": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_DISABLE_AUTOSTART_TUNING_AT_BOOT_ICON_NAME__",
+    "Reset Hardware Tuning": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RESET_HARDWARE_TUNING_ICON_NAME__",
+    "Reset Profiles [All]": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RESET_HARDWARE_TUNING_ICON_NAME__",
+    "Show Hardware Tuning Status": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_SHOW_HARDWARE_TUNING_STATUS_ICON_NAME__",
+}
+
+ICON_EXACT_2 = {
+    "Keyboard Layout": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_KEYBOARD_LAYOUT_ICON_NAME__",
+    "Audio Control": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_AUDIO_CONTROL_ICON_NAME__",
+    "Restart Waybar": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RESTART_WAYBAR_ICON_NAME__",
+    "Restart Audio Services": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RESTART_AUDIO_SERVICES_ICON_NAME__",
+    "Restart Desktop Portals": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RESTART_DESKTOP_PORTALS_ICON_NAME__",
+    "Refresh Display Configuration": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_REFRESH_DISPLAY_CONFIGURATION_ICON_NAME__",
+    "Reset Failed System Units": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RESET_FAILED_SYSTEM_UNITS_ICON_NAME__",
+    "Restart NetworkManager": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RESTART_NETWORKMANAGER_ICON_NAME__",
+    "Restart Bluetooth Service": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RESTART_BLUETOOTH_SERVICE_ICON_NAME__",
+    "Restart UDisks Service": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RESTART_UDISKS_SERVICE_ICON_NAME__",
+    "Restart Polkit Service": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RESTART_POLKIT_SERVICE_ICON_NAME__",
+    "Refresh Package Index": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_REFRESH_PACKAGE_INDEX_ICON_NAME__",
+    "Repair Package Dependencies": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_REPAIR_PACKAGE_DEPENDENCIES_ICON_NAME__",
+    "Rebuild Initramfs": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_REBUILD_INITRAMFS_ICON_NAME__",
+    "Refresh GRUB Configuration": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_REFRESH_GRUB_CONFIGURATION_ICON_NAME__",
+    "Refresh Grub Configuration": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_REFRESH_GRUB_CONFIGURATION_ICON_NAME__",
+    "Create Timeshift Recovery Snapshot": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_CREATE_TIMESHIFT_RECOVERY_SNAPSHOT_ICON_NAME__",
+    "Emergency Btrfs Unused-Chunk Reclaim": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_EMERGENCY_BTRFS_UNUSED_CHUNK_RECLAIM_ICON_NAME__",
+    "Drop Page Cache Only": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_DROP_PAGE_CACHE_ONLY_ICON_NAME__",
+    "Drop Dentries and Inodes": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_DROP_DENTRIES_AND_INODES_ICON_NAME__",
+    "Drop All Clean Caches": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_DROP_ALL_CLEAN_CACHES_ICON_NAME__",
+    "Reset zram Swap": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RESET_ZRAM_SWAP_ICON_NAME__",
+    "Restart Dock": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_RESTART_DOCK_ICON_NAME__",
+    "Android Devices": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_ANDROID_DEVICES_ICON_NAME__",
+    "Bluetooth Devices": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_BLUETOOTH_DEVICES_ICON_NAME__",
+    "Brightness": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_BRIGHTNESS_ICON_NAME__",
+    "Containers": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_CONTAINERS_ICON_NAME__",
+    "AI & Copilots": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_AI_COPILOTS_ICON_NAME__",
+    "Documents & Media": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_DOCUMENTS_MEDIA_ICON_NAME__",
+    "Drives & Backups": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_DRIVES_BACKUPS_ICON_NAME__",
+    "Overview & Health": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_OVERVIEW_HEALTH_ICON_NAME__",
+    "Services & Logs": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_SERVICES_LOGS_ICON_NAME__",
+    "Packages & Firmware": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_PACKAGES_FIRMWARE_ICON_NAME__",
+    "Storage & Filesystems": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_STORAGE_FILESYSTEMS_ICON_NAME__",
+    "Audio & Desktop": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_AUDIO_DESKTOP_ICON_NAME__",
+    "Network & DNS": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_NETWORK_DNS_ICON_NAME__",
+    "Desktop & Services": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_DESKTOP_SERVICES_ICON_NAME__",
+    "Packages & Boot": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_PACKAGES_BOOT_ICON_NAME__",
+    "Snapshots & Storage": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_SNAPSHOTS_STORAGE_ICON_NAME__",
+    "Memory & Cleanup": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_MEMORY_CLEANUP_ICON_NAME__",
+    "Back": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_BACK_ICON_NAME__",
+    "← Back": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_BACK_ICON_NAME__",
+    "Cancel": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_CANCEL_ICON_NAME__",
+    "Exit": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_EXIT_ICON_NAME__",
+    "Help": "__THEME_FUZZEL_MENU_ACTION_HELP_ICON_NAME__",
+}
+
+ICON_EXACT_3 = {
+    "Features ABI": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_FEATURES_ABI_ICON_NAME__",
+    "Complain Events (24h)": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_COMPLAIN_EVENTS_24_H_ICON_NAME__",
+    "Denied Events (24h)": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_DENIED_EVENTS_24_H_ICON_NAME__",
+}
+
+ICON_EXACT_4 = {
+    "Generate New Rules": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_GENERATE_NEW_RULES_ICON_NAME__",
+    "Enforce All": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_ENFORCE_ALL_ICON_NAME__",
+    "Complain All": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_COMPLAIN_ALL_ICON_NAME__",
+}
+
+ICON_EXACT_5 = {
+    "Set App Audit Logging": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_SET_APP_AUDIT_LOGGING_ICON_NAME__",
+    "Preview Unknown Cleanup": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_PREVIEW_UNKNOWN_CLEANUP_ICON_NAME__",
+    "List Managed Users": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_LIST_MANAGED_USERS_ICON_NAME__",
+}
+
+ICON_EXACT_6 = {
+    "List Service Networks": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_LIST_SERVICE_NETWORKS_ICON_NAME__",
+    "Show Service Statistics": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_SHOW_SERVICE_STATISTICS_ICON_NAME__",
+    "Show Recent Service Logs": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_SHOW_RECENT_SERVICE_LOGS_ICON_NAME__",
+    "Aggressive Journal Vacuum": "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_AGGRESSIVE_JOURNAL_VACUUM_ICON_NAME__",
+}
+
+def icon_for(label: str, menu_prompt: str) -> str:
+    """Installed Computer Management catalog; order preserves contextual fallbacks."""
+    exact = ICON_EXACT_1.get(label)
+    if exact is not None:
+        return exact
+    if re.search("^Set Performance Profile \\[(Intel|Nvidia)\\]$", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_UTILITIES_SYSTEM_MONITOR_ICON_NAME__"
+    if re.search("^Set High Profile \\[(Intel|Nvidia)\\]$", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_GO_UP_ICON_NAME__"
+    if re.search("^Set Balanced Profile \\[(Intel|Nvidia)\\]$", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_PREFERENCES_SYSTEM_POWER_MANAGEMENT_ICON_NAME__"
+    if re.search("^Set Silent Profile \\[(Intel|Nvidia)\\]$", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_BATTERY_ICON_NAME__"
+    if label == "Cancel - leave power policy unchanged":
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_CANCEL_POWER_POLICY_ICON_NAME__"
+    if label == "Confirm: enable custom tuning at boot"  or  label == "Confirm: start custom tuning":
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_CONFIRM_POWER_POLICY_ICON_NAME__"
+    exact = ICON_EXACT_2.get(label)
+    if exact is not None:
+        return exact
+    if label == "New Coding Session"  or  label == "Resume Last Session"  or  label == "Implement Task…"  or  label == "Ask Llama…"  or  label == "New Chat"  or  label == "Resume Last Chat"  or  label == "Change Model…"  or  label == "Download New Model…"  or  label == "Push-to-Talk"  or  label == "Toggle Dictation"  or  label == "Transcribe File…"  or  label == "Transcribe Last Recording"  or  label == "Live Captions"  or  label == "Voice Note":
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_NEW_CODING_SESSION_ICON_NAME__"
+    if label == "Open Podbin Guide"  or  label == "Show FreeRDP Help":
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_OPEN_PODBIN_GUIDE_ICON_NAME__"
+    if label == "AppArmor Status":
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_APPARMOR_STATUS_ICON_NAME__"
+    if label == "Kernel Enablement"  or  label == "Validate Drafts"  or  label == "Activate Selected Draft":
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_KERNEL_ENABLEMENT_ICON_NAME__"
+    exact = ICON_EXACT_3.get(label)
+    if exact is not None:
+        return exact
+    if label == "Easyprof Draft"  or  label == "Autodep Base Draft"  or  label == "Logprof Draft Update"  or  label == "Genprof Interactive Draft":
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_EASYPROF_DRAFT_ICON_NAME__"
+    if label == "List Drafts":
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_LIST_DRAFTS_ICON_NAME__"
+    if label == "Show App Modes"  or  label == "Set App Mode":
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_SHOW_APP_MODES_ICON_NAME__"
+    exact = ICON_EXACT_4.get(label)
+    if exact is not None:
+        return exact
+    if label == "Disable All"  or  label == "Disabled Profiles":
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_DISABLE_ALL_ICON_NAME__"
+    exact = ICON_EXACT_5.get(label)
+    if exact is not None:
+        return exact
+    if label == "Show User Environment"  or  label == "Show Service Environment":
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_SHOW_USER_ENVIRONMENT_ICON_NAME__"
+    exact = ICON_EXACT_6.get(label)
+    if exact is not None:
+        return exact
+    if re.search("^No (DOCX|PDF|Image|Markdown) files detected in Downloads, Documents, or Desktop$", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_DIALOG_WARNING_ICON_NAME__"
+    if label == "Finish selection":
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_FINISH_SELECTION_ICON_NAME__"
+    if menu_prompt == "Digital Assets":
+        if label == "DOCX Actions"  or  label == "PDF Actions"  or  label == "Image Actions":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_DOCX_ACTIONS_ICON_NAME__"
+    if menu_prompt == "DOCX Actions":
+        if label == "Convert DOCX to PDF":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_CONVERT_DOCX_TO_PDF_ICON_NAME__"
+        if label == "Convert DOCX to Markdown":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_TEXT_MARKDOWN_ICON_NAME__"
+        if label == "Convert DOCX to Plain Text":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_TEXT_X_GENERIC_ICON_NAME__"
+        if label == "Convert DOCX to HTML":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_APPLICATIONS_DEVELOPMENT_ICON_NAME__"
+    if menu_prompt == "PDF Actions":
+        if label == "Convert PDF to PNG"  or  label == "Convert PDF to JPEG"  or  label == "Extract Images from PDF":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_CONVERT_PDF_TO_PNG_ICON_NAME__"
+        if label == "Convert PDF to DOCX":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_X_OFFICE_DOCUMENT_ICON_NAME__"
+        if label == "Convert PDF to Plain Text":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_TEXT_X_GENERIC_ICON_NAME__"
+        if label == "Convert Markdown to PDF":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_TEXT_MARKDOWN_ICON_NAME__"
+        if label == "Merge Multiple PDF's":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_VIEW_GRID_ICON_NAME__"
+        if label == "Split PDF (Burst to Pages)":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_EDIT_CUT_ICON_NAME__"
+        if label == "Extract Specific Pages":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_HELP_CONTENTS_ICON_NAME__"
+        if label == "Remove Specific Pages":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_EDIT_DELETE_ICON_NAME__"
+        if label == "Rotate Pages":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_OBJECT_ROTATE_RIGHT_ICON_NAME__"
+        if label == "Edit PDF Content":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_DOCUMENT_EDIT_ICON_NAME__"
+        if label == "Edit PDF Bookmarks"  or  label == "Extract TOC / Bookmarks":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_BOOKMARK_NEW_ICON_NAME__"
+        if label == "Edit Hyperlinks and Typos":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_INSERT_LINK_ICON_NAME__"
+        if label == "Clean / Repair Corrupted PDF":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_EDIT_UNDO_ICON_NAME__"
+        if label == "Inspect PDF Structure":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_SYSTEM_SEARCH_ICON_NAME__"
+        if label == "Encrypt / Password Protect":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_SYSTEM_LOCK_SCREEN_ICON_NAME__"
+        if label == "Decrypt / Remove Password":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_CHANGES_ALLOW_ICON_NAME__"
+        if label == "Linearize (Optimize size for Web)":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_PREFERENCES_SYSTEM_ICON_NAME__"
+        if label == "Add Page Numbers":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_FORMAT_LIST_ORDERED_ICON_NAME__"
+        if label == "Add Text Watermark":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_COLOR_MANAGEMENT_ICON_NAME__"
+    if menu_prompt == "Image Actions":
+        if label == "Convert Any Image to PNG"  or  label == "Convert Any Image to JPEG"  or  label == "Convert Image to WebP":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_CONVERT_ANY_IMAGE_TO_PNG_ICON_NAME__"
+        if label == "Resize Image":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_ZOOM_IN_ICON_NAME__"
+        if label == "Crop Image":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_TRANSFORM_CROP_ICON_NAME__"
+        if label == "Rotate Image":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_OBJECT_ROTATE_RIGHT_ICON_NAME__"
+        if label == "Flip (Horizontal)":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_OBJECT_FLIP_HORIZONTAL_ICON_NAME__"
+        if label == "Flip (Vertical)":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_OBJECT_FLIP_VERTICAL_ICON_NAME__"
+        if label == "Convert to Grayscale":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_DISPLAY_BRIGHTNESS_ICON_NAME__"
+        if label == "Compress / Optimize PNG"  or  label == "Compress / Optimize JPEG":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_PREFERENCES_SYSTEM_ICON_NAME__"
+        if label == "Create GIF from Images":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_VIDEO_X_GENERIC_ICON_NAME__"
+        if label == "Read Image Metadata":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_SYSTEM_SEARCH_ICON_NAME__"
+        if label == "Edit Image Metadata":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_DOCUMENT_EDIT_ICON_NAME__"
+    if menu_prompt == "DOCX Actions"  or  menu_prompt == "PDF Actions"  or  menu_prompt == "Image Actions":
+        if label == "Read Metadata":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_READ_METADATA_ICON_NAME__"
+        if label == "Edit Metadata":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_DOCUMENT_EDIT_ICON_NAME__"
+        if label == "Remove All Metadata":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_EDIT_DELETE_ICON_NAME__"
+        if menu_prompt == "DOCX Actions":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_X_OFFICE_DOCUMENT_ICON_NAME__"
+        if menu_prompt == "PDF Actions":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_APPLICATION_PDF_ICON_NAME__"
+        if menu_prompt == "Image Actions":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_IMAGE_X_GENERIC_ICON_NAME__"
+    if re.search("(Wi-Fi|WiFi|Wireless|WLAN|Radio)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_NETWORK_WIRELESS_ICON_NAME__"
+    if re.search("(WireGuard)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_SECURITY_HIGH_ICON_NAME__"
+    if re.search("(VPN)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_NETWORK_VPN_ICON_NAME__"
+    if re.search("(DNS)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_NETWORK_WIRED_ICON_NAME__"
+    if re.search("(Resolver)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_SYSTEM_SEARCH_ICON_NAME__"
+    if re.search("(WAN)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_APPLICATIONS_INTERNET_ICON_NAME__"
+    if re.search("(LAN|Network)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_NETWORK_WORKGROUP_ICON_NAME__"
+    if re.search("(Packet)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_PACKAGE_X_GENERIC_ICON_NAME__"
+    if re.search("(Port|Connection)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_NETWORK_CONNECT_ICON_NAME__"
+    if menu_prompt == "System":
+        if label == "Show System Overview":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_SHOW_SYSTEM_OVERVIEW_ICON_NAME__"
+        if label == "Show Failed Services":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_DIALOG_WARNING_ICON_NAME__"
+        if label == "Show Recent System Errors":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_DIALOG_ERROR_ICON_NAME__"
+        if label == "Show Kernel Warnings":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_DIALOG_WARNING_ICON_NAME__"
+        if label == "Show Memory and Swap":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_UTILITIES_SYSTEM_MONITOR_ICON_NAME__"
+        if label == "Check Package Health":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_PACKAGE_X_GENERIC_ICON_NAME__"
+        if label == "List Pending Upgrades":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_GO_DOWN_ICON_NAME__"
+        if label == "Inspect Service and Logs":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_TEXT_X_GENERIC_ICON_NAME__"
+        if label == "Show Upgradeable Packages"  or  label == "Show Upgradable Packages":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_GO_DOWN_ICON_NAME__"
+        if label == "Run Unattended Upgrades Now":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_VIEW_REFRESH_ICON_NAME__"
+        if label == "Show Failed System Units":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_DIALOG_WARNING_ICON_NAME__"
+        if label == "Show Failed User Units":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_SYSTEM_USERS_ICON_NAME__"
+        if label == "Show Timers":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_PREFERENCES_SYSTEM_TIME_ICON_NAME__"
+        if label == "Test Mako Notification"  or  label == "Test Mako Notifications":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_PREFERENCES_DESKTOP_NOTIFICATION_ICON_NAME__"
+    if menu_prompt == "ADB Server":
+        if label == "Show Server Status":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_ACTION_SHOW_SERVER_STATUS_ICON_NAME__"
+        if label == "Reconnect USB Devices":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_DRIVE_REMOVABLE_MEDIA_USB_ICON_NAME__"
+        if label == "Reconnect Offline Devices":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_VIEW_REFRESH_ICON_NAME__"
+        if label == "Wait for Any Device (60s)":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_PREFERENCES_SYSTEM_TIME_ICON_NAME__"
+        if label == "List Devices with Details":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_PHONE_ICON_NAME__"
+        if label == "Show Host Features":
+            return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_COMPUTER_ICON_NAME__"
+    if re.search("(Delete|Wipe|Prune|Drop|Factory Reset|Remove|Unpair)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_EDIT_DELETE_ICON_NAME__"
+    if re.search("(Restart|Refresh|Reset|Rebuild|Rotate|Flush|Reload)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_OBJECT_ROTATE_RIGHT_ICON_NAME__"
+    if re.search("(Stop|Disable|Disconnect|Unmount|Hide)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_MEDIA_PLAYBACK_STOP_ICON_NAME__"
+    if re.search("(Start|Enable|Connect|Mount|Pair|Trust|Increase|Continue)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_MEDIA_PLAYBACK_START_ICON_NAME__"
+    if re.search("(Create|Save|Backup|Snapshot|Manifest)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_DOCUMENT_SAVE_ICON_NAME__"
+    if re.search("(Download|Pull|Retrieve)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_GO_DOWN_ICON_NAME__"
+    if re.search("(Upload|Push|Send)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_GO_UP_ICON_NAME__"
+    if re.search("(File|Folder|Directory|Path)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_FOLDER_ICON_NAME__"
+    if re.search("(Open|Console|Shell|Terminal|Interactive)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_UTILITIES_TERMINAL_ICON_NAME__"
+    if re.search("(User|Group|Sudo|Account)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_SYSTEM_USERS_ICON_NAME__"
+    if re.search("(Container|Podman|Image|Volume|Pod|Resource)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_PACKAGE_X_GENERIC_ICON_NAME__"
+    if re.search("(Remote Desktop|Display|Screen|Monitor)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_COMPUTER_ICON_NAME__"
+    if re.search("(Security|Rootkit|ClamAV|Hash|Vulnerab|Firewall)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_SYSTEM_LOCK_SCREEN_ICON_NAME__"
+    if re.search("(Phone|Android|ADB|Fastboot|Firmware)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_PHONE_ICON_NAME__"
+    if re.search("(Recovery|Repair|Timeshift|GRUB|Initramfs)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_EDIT_UNDO_ICON_NAME__"
+    if re.search("(Drive|Disk|Storage|Btrfs|NVMe|Filesystem)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_DRIVE_HARDDISK_ICON_NAME__"
+    if re.search("(Bluetooth)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_BLUETOOTH_ICON_NAME__"
+    if re.search("(Brightness|Power|Battery|Performance|Balanced)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_PREFERENCES_SYSTEM_POWER_MANAGEMENT_ICON_NAME__"
+    if re.search("(Audio|PipeWire|WirePlumber)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_MULTIMEDIA_VOLUME_CONTROL_ICON_NAME__"
+    if re.search("(Keyboard)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_INPUT_KEYBOARD_ICON_NAME__"
+    if re.search("(Audit|Inspect|Check|Show|List|Status|Info|Diagnose|Scan)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_SYSTEM_SEARCH_ICON_NAME__"
+    if re.search("(Settings|Configuration|System|Service|Unit|Timer)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_PREFERENCES_SYSTEM_ICON_NAME__"
+    if re.search("(Exit|Close)", label):
+        return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_SYSTEM_SHUTDOWN_ICON_NAME__"
+    return "__THEME_FUZZEL_COMPUTER_MANAGEMENT_MENU_FALLBACK_GO_NEXT_ICON_NAME__"
+
+
+# Protocol validation, row disambiguation, and visible-to-raw recovery.
+def read_picker_input(fd: int) -> bytes:
+    """Bound producer wait independently of the native interactive picker."""
+    deadline = time.monotonic() + INPUT_TIMEOUT
+    poller = select.poll()  # Unlike epoll, also supports regular-file input.
+    poller.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+    was_blocking = os.get_blocking(fd)
+    if was_blocking:
+        os.set_blocking(fd, False)
+    data = bytearray()
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Error('Fuzzel input producer exceeded its time budget')
+            events = poller.poll(max(1, int(left * 1000)))
+            if not events:
+                continue
+            if events[0][1] & (select.POLLERR | select.POLLNVAL):
+                raise Error('Fuzzel input producer failed')
+            try:
+                chunk = os.read(fd, min(65536, MAX_INPUT + 1 - len(data)))
+            except BlockingIOError:
+                continue
+            if not chunk:
+                return bytes(data)
+            data.extend(chunk)
+            if len(data) > MAX_INPUT:
+                raise Error('Fuzzel input exceeds its byte budget')
+    finally:
+        if was_blocking:
+            os.set_blocking(fd, True)
+
+
+def input_rows(data: bytes, *, managed: bool, nul_delimited: bool) -> list[bytes]:
+    if len(data) > MAX_INPUT:
+        raise Error('Fuzzel input exceeds its byte budget')
+    separator = b'\0' if nul_delimited else b'\n'
+    rows = data.split(separator) if data else []
+    if rows and rows[-1] == b'' and data.endswith(separator):
+        rows.pop()
+    # Managed decoration keeps its smaller expansion budget. Native rows
+    # also carry the main menu's bounded 4096 applications plus Back.
+    row_limit = MAX_ROWS if managed or nul_delimited else 4097
+    if len(rows) > row_limit or any(len(row) > MAX_ROW for row in rows):
+        raise Error('Fuzzel input exceeds its row budget')
+    if managed and any(any(control in row for control in (b'\0', b'\x1f', b'\r')) for row in rows):
+        raise Error('managed Fuzzel input contains protocol controls')
+    return rows
+
+
+def back_choice(label: str) -> bool:
+    return label in {'Back', '← Back', 'Exit', 'Close', 'Cancel'} or bool(
+        re.fullmatch(r'[0-9]+[ \t\v\f]+Close', label))
+
+
+def managed_rows(rows: list[bytes], options: Options) -> tuple[bytes, dict[bytes, bytes]]:
+    mapping: dict[bytes, bytes] = {}
+    display = []
+    have_back = False
+    for number, raw in enumerate(rows, 1):
+        label = raw.decode('utf-8')
+        have_back = have_back or back_choice(label)
+        shown = re.sub(r'^(?:⮞||★)[ \t\v\f]+', '', label)
+        if shown == '← Back' or not options.root_menu and (
+                label in {'Exit', 'Close', 'Cancel'} or re.fullmatch(r'[0-9]+[ \t\v\f]+Close', label)):
+            shown = 'Back'
+        unique = shown
+        serial = 1
+        while unique.encode('utf-8') in mapping:
+            unique = f'{shown} [{number}:{serial}]'
+            serial += 1
+        visible = unique.encode('utf-8')
+        mapping[visible] = raw
+        display.append(visible + b'\0icon\x1f' + icon_for(shown, options.prompt).encode('utf-8') + b'\n')
+    if not options.root_menu and not have_back:
+        unique = b'Back'
+        serial = 1
+        while unique in mapping:
+            unique = f'Back [{len(rows) + 1}:{serial}]'.encode('utf-8')
+            serial += 1
+        mapping[unique] = b''
+        display.append(unique + b'\0icon\x1f__THEME_FUZZEL_MENU_ACTION_BACK_ICON_NAME__\n')
+    return b''.join(display), mapping
+
+
+def picker_status(status: int, diagnostics: bytes) -> int:
+    # Keep startup/backend failures distinct from silent native focus loss.
+    # Never echo diagnostics: they may contain a secret prompt or hostile data.
+    for line in diagnostics.splitlines():
+        if line.strip() and not re.match(rb'^\s*(?:warn|info|dbg):', line):
+            return MENU_FAILURE_STATUS
+    shell_status = 128 - status if status < 0 else status
+    if shell_status in {1, 2, 130}:
+        return MENU_DISMISSED_STATUS
+    return 1 if shell_status == 10 else shell_status
+
+
+def selected_row(data: bytes, *, nul_delimited: bool, managed: bool = False) -> bytes:
+    separator = b'\0' if nul_delimited else b'\n'
+    if data.endswith(separator):
+        data = data[:-1]
+    if managed and not nul_delimited and b'\0' in data:
+        visible, metadata = data.split(b'\0', 1)
+        if b'\x1f' not in metadata or b'\0' in metadata:
+            raise Error('Fuzzel returned malformed icon metadata')
+        data = visible
+    if separator in data or b'\r' in data or (not nul_delimited and b'\0' in data):
+        raise Error('Fuzzel returned more than one selection or protocol controls')
+    return data
+
+
+@contextmanager
+def runtime_lock(settings: dict[str, str]):
+    root = Path(settings.get('XDG_RUNTIME_DIR', ''))
+    if not root.is_absolute():
+        raise Error('XDG_RUNTIME_DIR must name an absolute Fuzzel runtime directory')
+    info = root.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise Error('Fuzzel runtime directory is not private to the current user')
+    descriptor = os.open(root / 'labwc-fuzzel.lock',
+                         os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    with os.fdopen(descriptor, 'ab') as lock:
+        info = os.fstat(lock.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+            raise Error('unsafe Fuzzel launcher lock')
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield None
+        else:
+            yield root, lock.fileno()
+
+
+class PidFile:
+    """Publish the native PID while holding the shared launcher lock."""
+    def __init__(self, root: Path):
+        self.path = root / 'labwc-fuzzel.pid'
+        self.identity = None
+        self.started = False
+        self.stopped = False
+
+    def publish(self, pid: int) -> None:
+        self.started = True
+        descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+        with os.fdopen(descriptor, 'wb') as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+                raise Error('unsafe Fuzzel PID file')
+            self.identity = info.st_dev, info.st_ino
+            stream.truncate(0)
+            stream.write((str(pid) + '\n').encode('ascii'))
+            stream.flush()
+
+    def mark_stopped(self) -> None:
+        self.stopped = True
+
+    def remove(self) -> None:
+        if self.identity is None or not self.stopped:
+            return
+        try:
+            info = self.path.lstat()
+            if self.identity == (info.st_dev, info.st_ino):
+                self.path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def native_handoff(options: Options, argv: list[str], root: Path, lockfd: int) -> tuple[bytes, dict[bytes, bytes]] | None:
+    # Admission is before consuming stdin or creating native-owned state.
+    # Preserve the reference route on custom/private fixture runtime roots.
+    if root != Path('__INSTALLER_PATH_DIR_RUN_USER__') / str(os.getuid()):
+        return
+    try:
+        info = NATIVE_SUPERVISOR.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o755):
+            return
+    except OSError:
+        return
+    managed = options.picker and options.managed_icons and not options.nul_delimited
+    mapping = {}
+    data = b''
+    if options.picker:
+        data = read_picker_input(sys.stdin.fileno())
+        rows = input_rows(data, managed=managed, nul_delimited=options.nul_delimited)
+        if managed:
+            data, mapping = managed_rows(rows, options)
+        if len(data) > 2 * MAX_INPUT:
+            raise Error('decorated Fuzzel input exceeds its byte budget')
+    # The private directory already belongs to the existing Fuzzel lock.
+    # No raw selection appears in argv or the environment.
+    state = json.dumps({
+        'argv': argv, 'mode': options.mode, 'scope': options.scope,
+        'managed': managed, 'nul': options.nul_delimited, 'picker': options.picker,
+        'mapping': {key.decode('utf-8'): value.decode('utf-8') for key, value in mapping.items()},
+    }, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    if len(state) > 8 * MAX_INPUT:
+        raise Error('Fuzzel prepared state exceeds its byte budget')
+    temporary = Path(tempfile.mkdtemp(prefix='labwc-fuzzel-menu.', dir=root))
+    try:
+        (temporary / 'state.json').write_bytes(state)
+        if options.picker:
+            (temporary / 'input').write_bytes(data)
+        # Keep the existing flock across exec, and transfer pending
+        # cancellation signals to the native signalfd owner.
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP, signal.SIGINT, signal.SIGTERM})
+        try:
+            os.set_inheritable(lockfd, True)
+            command = [str(NATIVE_SUPERVISOR), '--prepared', str(root), temporary.name, str(lockfd)]
+            try:
+                os.execv(command[0], command)
+            except OSError:
+                # Exec did not start the supervisor, and no Fuzzel child
+                # was dispatched. Reuse prepared input, never read it twice.
+                return data, mapping
+        finally:
+            os.set_inheritable(lockfd, False)
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+    finally:
+        # Exec succeeded: only the native owner runs from here on.
+        # Exec failure: no picker was dispatched, so remove our own staging.
+        (temporary / 'state.json').unlink(missing_ok=True)
+        (temporary / 'input').unlink(missing_ok=True)
+        temporary.rmdir()
+
+
+def invoke(options: Options, argv: list[str], root: Path,
+           prepared: tuple[bytes, dict[bytes, bytes]] | None = None) -> int:
+    pidfile = PidFile(root)
+    log_event(options.log_kind, 'opened', options.scope, 'mode=' + options.mode, 'status=0')
+    try:
+        if not options.picker:
+            process = subprocess.Popen([FUZZEL, *argv], close_fds=True)
+            try:
+                pidfile.publish(process.pid)
+                status = process.wait()
+                status = 128 - status if status < 0 else status
+                pidfile.mark_stopped()
+                pidfile.remove()
+            finally:
+                stop_process(process)
+                pidfile.mark_stopped()
+        else:
+            managed = options.managed_icons and not options.nul_delimited
+            if prepared is None:
+                data = read_picker_input(sys.stdin.fileno())
+                rows = input_rows(data, managed=managed, nul_delimited=options.nul_delimited)
+                # Choice menus may supply their own icon metadata. Compare
+                # only visible labels and retain original protocol bytes.
+                mapping = {}
+                if managed:
+                    data, mapping = managed_rows(rows, options)
+            else:
+                data, mapping = prepared
+            temporary = Path(tempfile.mkdtemp(prefix='labwc-fuzzel-menu.', dir=root))
+            input_path = temporary / 'input'
+            try:
+                # A regular private input file avoids a stdin/stdout pipe deadlock.
+                # Output and diagnostics stay in bounded memory, never on disk.
+                input_path.write_bytes(data)
+                with input_path.open('rb') as stream:
+                    raw_status, selection, diagnostics = capture(
+                        [FUZZEL, *argv, '--log-level=warning', '--log-colorize=never'],
+                        stream, output_limit=MAX_SELECTION, on_start=pidfile.publish,
+                        on_stopped=pidfile.mark_stopped)
+            finally:
+                if not pidfile.started or pidfile.stopped:
+                    input_path.unlink(missing_ok=True)
+                    temporary.rmdir()
+                else:
+                    print('fatal: Fuzzel outcome-unknown; retained runtime evidence: ' + str(temporary),
+                          file=sys.stderr)
+            pidfile.remove()
+            status = picker_status(raw_status, diagnostics)
+            if status == 0:
+                chosen = selected_row(selection, nul_delimited=options.nul_delimited,
+                                      managed=managed)
+                if managed and chosen in mapping and mapping[chosen] == b'':
+                    # The synthetic Back row has no raw action. Preserve the
+                    # public Back contract instead of turning it into an empty
+                    # successful selection.
+                    status = 1
+                elif managed and chosen:
+                    if chosen in mapping:
+                        chosen = mapping[chosen]
+                        # Legacy section markers are presentation only in logs.
+                        logged = re.sub(r'^(?:⮞|) ', '', chosen.decode('utf-8'))
+                        log_event('menu', 'selected', options.scope, 'kind=listed', 'selection=' + logged)
+                    else:
+                        log_event('menu', 'selected', options.scope, 'kind=custom-input', 'selection=redacted')
+                    sys.stdout.buffer.write(chosen + b'\n')
+                elif not managed:
+                    # Preserve the native terminator (including --dmenu0).
+                    sys.stdout.buffer.write(selection)
+        log_event(options.log_kind, 'completed', options.scope, 'mode=' + options.mode, 'status=' + str(status))
+        return status
+    finally:
+        pidfile.remove()
+
+
+def signal_received(signum, _frame) -> None:
+    raise Interrupted(signum)
+
+
+def cli() -> int:
+    options = None
+    scope = os.environ.get('LABWC_FUZZEL_LOG_SCOPE', 'desktop')
+    if scope not in {'desktop', 'computer-management', 'android-debug-bridge'}:
+        scope = 'desktop'
+    try:
+        os.umask(0o077)
+        for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            signal.signal(signum, signal_received)
+        settings = installed_settings()
+        options = parse_options(sys.argv[1:], settings)
+        scope = options.scope
+        if not os.access(FUZZEL, os.X_OK):
+            raise Error('fuzzel is not installed')
+        with runtime_lock(settings) as locked:
+            if locked is None:
+                log_event('action', 'already-open', scope, 'mode=' + options.mode)
+                return MENU_DISMISSED_STATUS if options.picker else 0
+            root, lockfd = locked
+            # Reject duplicate requests before resolving output topology or
+            # validating the profile's full geometry. Those operations may
+            # invoke the output watcher and are unnecessary while another
+            # native picker owns the session lock.
+            argv = profile_arguments(options, settings, root)
+            # Fuzzel takes focus directly. Do not reload Waybar here: its
+            # ExecReload path reconstructs every bar and causes a visible blink.
+            prepared = native_handoff(options, argv, root, lockfd)
+            return invoke(options, argv, root, prepared)
+    except Interrupted as interrupted:
+        return (MENU_DISMISSED_STATUS if options is not None and options.picker
+                and interrupted.signum == signal.SIGINT else 128 + interrupted.signum)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        detail = str(error) if isinstance(error, Error) else 'Fuzzel operation failed (' + type(error).__name__ + ')'
+        log_event('action', 'launcher-failed', scope, 'detail=' + detail, 'status=2')
+        print('fatal: ' + detail, file=sys.stderr)
+        return MENU_FAILURE_STATUS
+
+
+if __name__ == '__main__':
+    raise SystemExit(cli())

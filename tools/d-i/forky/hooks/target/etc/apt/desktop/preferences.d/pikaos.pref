@@ -1,0 +1,23 @@
+# Managed before pkgsel and retained on the target. Pika is not a general
+# Debian package provider: ALSA, GStreamer, and Mesa resolve 100% from native
+# Debian Forky. Only the explicitly reviewed optional/nvidia-legacy.pref 580
+# driver pins may select packages from Pika.
+# Do not put this file in custom/: that directory is copied at finish-install.
+
+# Explicitly reject Pika-only Mesa shims across every version and archive.
+Package: libmesa-stable:any
+Pin: version *
+Pin-Priority: -1
+
+# Deny every binary from every component, including future components.
+# Python, ALSA, GStreamer, Mesa, base libraries, core OS and unrelated vendor
+# packages must not be selected from Pika. Package-specific optional driver
+# exceptions take precedence; other Cockatiel packages remain ineligible.
+Package: *
+Pin: release n=pika
+Pin-Priority: -1
+
+# Also deny the archive host if its Release identity changes.
+Package: *
+Pin: origin ppa.pika-os.com
+Pin-Priority: -1

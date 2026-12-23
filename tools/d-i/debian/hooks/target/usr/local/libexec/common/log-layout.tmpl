@@ -1,0 +1,139 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""Check protected runtime logging sinks.
+
+Directories/files are created by tmpfiles first. No recursive moves, chmods,
+log deletion, journal access, or adoption of administrator-owned symlinks.
+"""
+from __future__ import annotations
+
+import grp
+import os
+from pathlib import Path
+import stat
+import sys
+
+CATEGORIES = {
+    '__INSTALLER_LOG_BOOT_DIR__': 0o750,
+    '__INSTALLER_LOG_POWER_DIR__': 0o750,
+    '__INSTALLER_LOG_APPS_DIR__': 0o750,
+    '__INSTALLER_LOG_SECURITY_DIR__': 0o751,
+    '__INSTALLER_LOG_SYSTEM_DIR__': 0o750,
+    '__INSTALLER_LOG_DESKTOP_DIR__': 0o750,
+    '__INSTALLER_LOG_MODELS_DIR__': 0o751,
+}
+PROTECTED_FILES = (
+    '__INSTALLER_LOG_APPARMOR_FILE__',
+    '__INSTALLER_LOG_APPARMOR_MODES_FILE__',
+    '__INSTALLER_LOG_APPLICATIONS_FILE__',
+    '__INSTALLER_LOG_AUTH_FILE__',
+    '__INSTALLER_LOG_AUTH_UNVERIFIED_FILE__',
+    '__INSTALLER_LOG_CHATGPT_FILE__',
+    '__INSTALLER_LOG_CHKROOTKIT_FILE__',
+    '__INSTALLER_LOG_DEBSUMS_FILE__',
+    '__INSTALLER_LOG_CLAMAV_SCAN_FILE__',
+    '__INSTALLER_LOG_DEBSECAN_FILE__',
+    '__INSTALLER_LOG_FWUPD_SCAN_FILE__',
+    '__INSTALLER_LOG_KERNEL_FILE__',
+    '__INSTALLER_LOG_LABWC_FILE__',
+    '__INSTALLER_LOG_LYNIS_SCAN_FILE__',
+    '__INSTALLER_LOG_NFTABLES_FILE__',
+    '__INSTALLER_LOG_VETH_FILE__',
+    '__INSTALLER_LOG_POWER_ACTIONS_FILE__',
+    '__INSTALLER_LOG_RKHUNTER_SCAN_FILE__',
+    '__INSTALLER_LOG_SPECTRE_MELTDOWN_FILE__',
+    '__INSTALLER_LOG_STORAGE_FILE__',
+    '__INSTALLER_LOG_SYSTEM_SERVICES_FILE__',
+    '__INSTALLER_LOG_TIMESHIFT_FILE__',
+    '__INSTALLER_LOG_USB_FILE__',
+    '__INSTALLER_LOG_WHISPER_FILE__',
+    '__INSTALLER_LOG_ZRAM_FILE__',
+)
+
+
+class LayoutError(ValueError):
+    pass
+
+
+def directory_fd(root: Path, relative: str) -> int:
+    """Open every component without following symlinks or writable parents."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        for part in Path(relative).parts:
+            if part in ('', '.', '..', '/'):
+                raise LayoutError('invalid managed directory component')
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW |
+                            os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            info = os.fstat(fd)
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                raise LayoutError(f'unsafe managed directory: /{relative}')
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def check_layout(root: Path = Path('/'), preflight: bool = False) -> None:
+    group = grp.getgrnam('__INSTALLER_LOG_GROUP__').gr_gid
+    for absolute, mode in CATEGORIES.items():
+        try:
+            fd = directory_fd(root, absolute.lstrip('/'))
+        except FileNotFoundError:
+            if preflight:
+                continue
+            raise
+        try:
+            info = os.fstat(fd)
+            if not preflight and (stat.S_IMODE(info.st_mode) != mode or info.st_gid != group):
+                raise LayoutError(f'incorrect category permissions: {absolute}')
+        finally:
+            os.close(fd)
+    for absolute in PROTECTED_FILES:
+        path = Path(absolute)
+        try:
+            fd = directory_fd(root, str(path.parent).lstrip('/'))
+        except FileNotFoundError:
+            if preflight:
+                continue
+            raise
+        try:
+            try:
+                info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                if preflight:
+                    continue
+                raise
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                    info.st_uid != 0 or info.st_gid != group or
+                    stat.S_IMODE(info.st_mode) != int('__INSTALLER_LOG_FILE_MODE__', 8)):
+                raise LayoutError(f'unsafe protected log: {absolute}')
+        finally:
+            os.close(fd)
+    try:
+        fd = directory_fd(root, '__INSTALLER_LOG_RSYSLOG_SPOOL_DIR__'.lstrip('/'))
+    except FileNotFoundError:
+        if preflight:
+            return
+        raise
+    try:
+        if stat.S_IMODE(os.fstat(fd).st_mode) != 0o700:
+            raise LayoutError('rsyslog cursor/queue directory must be private (0700)')
+    finally:
+        os.close(fd)
+
+
+def main() -> int:
+    if sys.argv[1:] not in ([], ['--preflight']):
+        raise LayoutError('usage: log-layout [--preflight]')
+    preflight = len(sys.argv) == 2
+    check_layout(preflight=preflight)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, KeyError, LayoutError) as exc:
+        print(f'log-layout: {exc}', file=sys.stderr)
+        raise SystemExit(1)

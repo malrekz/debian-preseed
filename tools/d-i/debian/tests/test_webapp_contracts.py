@@ -1,0 +1,437 @@
+"""W01-W09 Web Apps Manager source-contract regression suite (Forky desktop only).
+
+Verifies packaging/suite isolation, ELF/link-order rules, signal-driven zero-polling
+invariants, fail-closed admission/supervision/network/D-Bus/AppArmor contracts,
+WPE 2.54+ ABI hygiene, GTK4 Layer Shell UX, and Waybar right-release gating
+without executing compilers, target binaries, or network operations.
+"""
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / 'tools'))
+from isolation import require_test_isolation
+require_test_isolation()
+
+NATIVE = ROOT / 'd-i/debian/scripts/native'
+WEBAPPS = NATIVE / 'web-apps'
+TARGET = ROOT / 'd-i/debian/hooks/target'
+SCRIPTS = ROOT / 'd-i/debian/scripts'
+
+
+class WebAppContractRegression(unittest.TestCase):
+    def test_w01_build_inventory_and_dependency_hygiene(self):
+        tsv = (WEBAPPS / 'build-inputs.tsv').read_text(encoding='utf-8').splitlines()
+        by_owner = {}
+        for line in tsv:
+            owner, src, dst = line.split('\t')
+            by_owner.setdefault(owner, set()).add(dst)
+        self.assertEqual(set(by_owner), {'webapp-cli', 'webapp-manager', 'webapp-runtime'})
+        self.assertIn('web-apps/icon_store.c', by_owner['webapp-cli'])
+        self.assertIn('web-apps/icon_store.c', by_owner['webapp-manager'])
+        self.assertIn('web-apps/manager_control.c', by_owner['webapp-manager'])
+        # Runtime must never include GTK, LuaJIT literal evaluator, or icon store.
+        self.assertNotIn('web-apps/icon_store.c', by_owner['webapp-runtime'])
+        self.assertNotIn('web-apps/literal.nim', by_owner['webapp-runtime'])
+        self.assertNotIn('web-apps/manager_gtk.c', by_owner['webapp-runtime'])
+
+        recipe = (NATIVE / 'build-waybar-run.py').read_text(encoding='utf-8')
+        # GTK4 layer-shell must be linked before GTK4 and Wayland client.
+        self.assertIn("'webapp-manager': ('web-apps/manager_main.nim', 'labwc-webapp-manager', ('gtk4-layer-shell-0', 'gtk4'", recipe)
+        self.assertIn("needed.index(layer) > needed.index(name)", recipe)
+        self.assertIn("libWPEWebKit-2.0.so.1", recipe)
+
+    def test_w02_icon_pipeline_and_cli_fail_closed(self):
+        icon_c = (WEBAPPS / 'icon_store.c').read_text(encoding='utf-8')
+        self.assertIn('ICON_MAX_DIM    2048U', icon_c)
+        self.assertIn('ICON_OUT_DIM    128U', icon_c)
+        self.assertIn('RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS', icon_c)
+        self.assertIn('png_set_user_limits(png_ptr, ICON_MAX_DIM, ICON_MAX_DIM)', icon_c)
+        self.assertIn('cinfo.image_width > ICON_MAX_DIM', icon_c)
+        self.assertIn('WebPGetInfo', icon_c)
+        self.assertNotIn('gdk_pixbuf', icon_c)
+        self.assertNotIn('rsvg', icon_c)
+
+        cli = (WEBAPPS / 'cli_main.nim').read_text(encoding='utf-8')
+        for verb in ('"launch"', '"status"', '"stop"', '"restart"', '"remove"',
+                     '"clear-cache"', '"clear-cookies"', '"reset-permissions"',
+                     '"clear-site-data"', '"update-icon"', '"logs"'):
+            self.assertIn(verb, cli)
+        self.assertIn('__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app', cli)
+        self.assertNotIn('labwc-webapp-runtime', cli)
+        self.assertIn('inotify_init1', cli)
+        self.assertIn('SYS_pidfd_open', cli)
+        self.assertIn('--confirm-purge', cli)
+
+    def test_w03_w04_w05_supervision_network_portals_and_apparmor(self):
+        sup = (NATIVE / 'application/webapp_supervisor.nim').read_text(encoding='utf-8')
+        self.assertIn('writer.lock', sup)
+        self.assertIn('webapp-session-bus', sup)
+        self.assertIn('labwc-app//webapp-runtime', sup)
+        self.assertIn('ws_acquire_writer_lock', sup)
+        self.assertIn('"XDG_SESSION_TYPE=wayland"', sup)
+        self.assertIn('closeOwned(ctrlPair[0])', sup)
+
+        gate = (NATIVE / 'entrypoints/payload_gate.nim').read_text(encoding='utf-8')
+        self.assertIn('labwc-app//webapp-runtime', gate)
+        self.assertIn('WEBKIT_', gate)
+        self.assertIn('WPE_', gate)
+
+        webapp_lua = (TARGET / 'etc/labwc/managed-apps/applications.d/webapp.lua').read_text(encoding='utf-8')
+        self.assertIn('profile = "browser"', webapp_lua)
+        self.assertIn('allowed_profiles', webapp_lua)
+        self.assertNotIn('profile = "direct"', webapp_lua)
+        self.assertNotIn('profile = "browser_lan"', webapp_lua)
+
+        aa = (TARGET / 'etc/apparmor.d/desktop/web-apps.tmpl').read_text(encoding='utf-8')
+        for profile in ('profile labwc-app//webapp-supervisor',
+                        'profile labwc-app//webapp-runtime',
+                        'profile labwc-app//webapp-wpe-aux',
+                        'profile labwc-app//webapp-wpe-bwrap',
+                        'profile labwc-webapp ',
+                        'profile labwc-webapp-manager '):
+            self.assertIn(profile, aa)
+        # Never use 3-level nested AppArmor blocks/names (rejected by apparmor_parser).
+        self.assertNotIn('labwc-app//webapp-runtime//', aa)
+        self.assertIn('deny network inet,', aa)
+        self.assertIn('.webapp-write-*', aa)
+
+        modes = (TARGET / 'etc/apparmor/desktop/modes.conf.tmpl').read_text(encoding='utf-8')
+        self.assertIn('enforce if-executable web-apps __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-webapp-runtime', modes)
+
+    def test_w06_wpe_254_abi_and_security_invariants(self):
+        wpe = (WEBAPPS / 'engine_wpe.c').read_text(encoding='utf-8')
+        self.assertIn('WEBKIT_CHECK_VERSION(2, 54, 0)', wpe)
+        self.assertIn('wpe_display_wayland_new', wpe)
+        self.assertIn('WPE_IS_TOPLEVEL_WAYLAND', wpe)
+        self.assertIn('WEBKIT_TLS_ERRORS_POLICY_FAIL', wpe)
+        self.assertIn('WPE_SETTING_DARK_MODE', wpe)
+        self.assertIn('wpe_display_get_preferred_buffer_formats', wpe)
+        self.assertIn('wpe_buffer_formats_get_n_groups', wpe)
+        self.assertIn('#ifdef WEBKIT_IS_CLIPBOARD_PERMISSION_REQUEST', wpe)
+        self.assertNotIn('wpe_display_get_preferred_dma_buf_formats', wpe)
+        self.assertIn('webkit_website_data_manager_clear', wpe)
+        self.assertIn('labwc-app//webapp-runtime (enforce)', wpe)
+        # WPEPlatform 2.54+ signals live on WPEView, not WPEToplevel; async download copy; error-page loop guard.
+        self.assertIn('g_signal_connect(platform_view, "resized"', wpe)
+        self.assertIn('g_signal_connect(platform_view, "toplevel-state-changed"', wpe)
+        self.assertNotIn('g_signal_connect(top, "resized"', wpe)
+        self.assertNotIn('g_signal_connect(top, "state-changed"', wpe)
+        self.assertIn('g_file_copy_async', wpe)
+        self.assertIn('showing_error_page', wpe)
+        self.assertIn('g_object_ref(popup)', wpe)
+        self.assertIn('webkit_settings_set_enable_html5_local_storage', wpe)
+        # Zero GTK, WebKitGTK, Cog, or legacy WPE 1.0/fdo.
+        for forbidden in ('gtk/gtk.h', 'webkitgtk', 'wpebackend-fdo', 'libwpe-1.0'):
+            self.assertNotIn(forbidden, wpe.lower())
+
+        reg = (WEBAPPS / 'registry.nim').read_text(encoding='utf-8')
+        self.assertIn('revisionBytes("labwc-webapp-icon"', reg)
+        self.assertIn('ownedIconRevision', reg)
+
+    def test_w07_gtk4_layer_shell_overlay_and_zero_polling(self):
+        gtk_c = (WEBAPPS / 'manager_gtk.c').read_text(encoding='utf-8')
+        self.assertIn('GTK_LAYER_SHELL_LAYER_OVERLAY', gtk_c)
+        self.assertIn('GTK_LAYER_SHELL_EDGE_TOP', gtk_c)
+        self.assertIn('GTK_LAYER_SHELL_EDGE_RIGHT', gtk_c)
+        self.assertIn('gtk_layer_set_exclusive_zone(GTK_WINDOW(w), 0)', gtk_c)
+        self.assertIn('set_dismiss_paused', gtk_c)
+        self.assertIn('webapp_manager_run_consent', gtk_c)
+        self.assertIn('explicit_bzero', gtk_c)
+        self.assertNotIn('Typed JSON value', gtk_c)
+        self.assertNotIn('adw_', gtk_c)
+        # Verify GTK4 form schema keys and consent IPC align 1:1 with preferences.nim and webapp_supervisor.nim.
+        for key in ('"screen_capture"', '"fullscreen"', '"gamepad"', '"upload"', '"download"',
+                    '"start_timeout_sec"', '"stop_timeout_sec"', '"user-gesture"', '"remember"'):
+            self.assertIn(key, gtk_c)
+        for stale in ('"screen_share"', '"autoplay_media"', '"media_keys"', '"file_upload"',
+                      '"downloads"', '"startup_timeout_seconds"', '"shutdown_timeout_seconds"',
+                      '"download_limit_bytes"', '"allow_once"', '"allow_origin"'):
+            self.assertNotIn(stale, gtk_c)
+
+        ctrl_c = (WEBAPPS / 'manager_control.c').read_text(encoding='utf-8')
+        self.assertIn('org.freedesktop.systemd1', ctrl_c)
+        self.assertIn('StartUnit', ctrl_c)
+        self.assertIn('JobRemoved', ctrl_c)
+        self.assertIn('inotify_init1', ctrl_c)
+
+        unit = (TARGET / 'etc/skel-desktop/.config/systemd/user/labwc-webapp-manager.service').read_text(encoding='utf-8')
+        self.assertIn('Restart=no', unit)
+        self.assertIn('Type=notify', unit)
+        self.assertIn('NoNewPrivileges=no', unit)
+        self.assertIn('LimitCORE=0', unit)
+        self.assertIn('UnsetEnvironment=', unit)
+        self.assertNotIn('NoNewPrivileges=yes', unit)
+
+    def test_w08_w09_waybar_forky_gating_and_trixie_unchanged(self):
+        sys_tmpl = (TARGET / 'etc/skel-desktop/.config/waybar/modules/system.tmpl').read_text(encoding='utf-8')
+        # Base template stays untouched so Trixie rendered JSON is byte-identical.
+        self.assertNotIn('labwc-webapp-manager', sys_tmpl)
+
+        renderers = (SCRIPTS / 'desktop/components/core-renderers.sh.tmpl').read_text(encoding='utf-8')
+        self.assertIn('desktop_enable_waybar_webapps_route()', renderers)
+        self.assertIn('installer_webapp_target_enabled || return 0', renderers)
+        self.assertIn('on-click-right-release', renderers)
+
+        wb_exec = (NATIVE / 'labwc-waybar-exec.nim').read_text(encoding='utf-8')
+        self.assertIn('when defined(webappEnabled):', wb_exec)
+        self.assertIn('isWebAppToggle', wb_exec)
+
+        assets = (SCRIPTS / 'desktop/components/target-assets.sh').read_text(encoding='utf-8')
+        self.assertIn('if installer_webapp_target_enabled; then', assets)
+        self.assertIn('installer_compile_native_helper webapp-cli', assets)
+        self.assertIn('installer_compile_native_helper webapp-manager', assets)
+        self.assertIn('installer_compile_native_helper webapp-runtime', assets)
+        self.assertLess(assets.index('desktop_enable_waybar_webapps_route'),
+                        assets.index('installer_compile_native_helper waybar '))
+
+        fb = (SCRIPTS / 'firstboot/04-validation.sh.tmpl').read_text(encoding='utf-8')
+        self.assertIn('desktop-webapps-native-runtime', fb)
+
+    def test_w10_local_html_fixtures_present(self):
+        fixtures = ROOT / 'd-i/debian/tests/fixtures/web-apps'
+        for name in ('index.html', 'oauth-popup.html', 'mixed-content.html'):
+            path = fixtures / name
+            self.assertTrue(path.is_file(), f'missing local HTML fixture: {name}')
+            self.assertGreater(path.stat().st_size, 64)
+
+    def test_w11_audit_remediation_a01_through_a06(self):
+        # A01: build/ABI & generic Vulkan/WebGPU parity
+        sandbox_adm = (NATIVE / 'application/sandbox_admission.nim').read_text(encoding='utf-8')
+        self.assertNotIn('networkDirect', sandbox_adm)
+        self.assertIn('networkDelegated', sandbox_adm)
+        fam_args = (NATIVE / 'adapters/family_arguments.nim').read_text(encoding='utf-8')
+        self.assertIn('of familyWpe:', fam_args)
+        pgate = (NATIVE / 'entrypoints/payload_gate.nim').read_text(encoding='utf-8')
+        self.assertNotIn('discard posix.close(authFd)', pgate)
+        gen = (NATIVE / 'adapters/generic.nim').read_text(encoding='utf-8')
+        self.assertIn('--use-vulkan=native', gen)
+        self.assertIn('--use-webgpu-adapter=vulkan', gen)
+
+        # A02: AppArmor confinement, stateDir isolation, PipeWire S_ISSOCK, SO_PEERSEC, read-only snapshot
+        wa_aa = (TARGET / 'etc/apparmor.d/desktop/web-apps.tmpl').read_text(encoding='utf-8')
+        self.assertNotIn('deny @{HOME}/** rwk,', wa_aa)
+        self.assertGreaterEqual(wa_aa.count('#include <abstractions/bwrap-common>'), 2)
+        self.assertIn('systemd/notify w,', wa_aa)
+        dw_aa = (TARGET / 'etc/apparmor.d/desktop/desktop-wrappers.tmpl').read_text(encoding='utf-8')
+        self.assertIn('webapp-profiles.json r,', dw_aa)
+        sup = (NATIVE / 'application/webapp_supervisor.nim').read_text(encoding='utf-8')
+        self.assertNotIn('"--bind", stateDir,', sup)
+        self.assertIn('webkitDataDir', sup)
+        self.assertIn('ws_is_owned_socket', sup)
+        self.assertIn('purgeChildDirExact', sup)
+        self.assertNotIn('removeDir(ephemeralDir)', sup)
+        self.assertIn('drainRuntimeNonBlocking', sup)
+        reg = (WEBAPPS / 'registry.nim').read_text(encoding='utf-8')
+        self.assertIn('recoverIfWritable = false', reg)
+        ctrl_ipc = (WEBAPPS / 'control_ipc.nim').read_text(encoding='utf-8')
+        self.assertIn('wc_peer_label_allowed', ctrl_ipc)
+        self.assertIn('wc_probe_batch', ctrl_ipc)
+        self.assertIn('SYS_pidfd_send_signal', ctrl_ipc)
+
+        # A03: WPE 2.54 maintenance, resource limits, popups=ask, strict JSON, async cleanup
+        eng = (WEBAPPS / 'engine_wpe.c').read_text(encoding='utf-8')
+        self.assertIn('PENDING_POPUP', eng)
+        self.assertIn('json_find_value', eng)
+        self.assertIn('extract_json_bool', eng)
+        self.assertIn('on_live_clear_done', eng)
+        self.assertIn('active_choosers', eng)
+        self.assertIn('active_downloads', eng)
+        self.assertIn('g_dbus_connection_flush_sync', eng)
+        self.assertIn('WPE_TOPLEVEL_STATE_ACTIVE', eng)
+        self.assertGreaterEqual(eng.count('cookies.sqlite'), 2)
+        self.assertGreaterEqual(eng.count('block-all-mixed-content'), 2)
+        disp = (NATIVE / 'session/dispatch.nim').read_text(encoding='utf-8')
+        self.assertIn('TimeoutStartSec=', disp)
+        prefs = (WEBAPPS / 'preferences.nim').read_text(encoding='utf-8')
+        self.assertIn('unavailableRuntimeSettings', prefs)
+
+        # A04: zero nanosleep polling, Type=notify, async GTK4 control peers, stat cache
+        for p in (WEBAPPS / 'manager_control.c', NATIVE / 'application/preferences_eval.c',
+                  NATIVE / 'application/persistent_resources.nim'):
+            self.assertNotIn('nanosleep(', p.read_text(encoding='utf-8'), str(p))
+        unit = (TARGET / 'etc/skel-desktop/.config/systemd/user/labwc-webapp-manager.service').read_text(encoding='utf-8')
+        self.assertIn('Type=notify', unit)
+        self.assertNotIn('ReadWritePaths=%h %t', unit)
+        gtk_c = (WEBAPPS / 'manager_gtk.c').read_text(encoding='utf-8')
+        self.assertIn('webapp_mgr_sd_notify', gtk_c)
+        self.assertIn('peer_verify_seqpacket', gtk_c)
+        self.assertIn('on_control_peer_io', gtk_c)
+        self.assertIn('on_consent_fd_hup', gtk_c)
+        app_prefs = (NATIVE / 'application/preferences.nim').read_text(encoding='utf-8')
+        self.assertIn('prefStatKeyRaw', app_prefs)
+
+        # A05: form inheritance, null clear, Clone modal, icon cache in-place replacement
+        self.assertIn('should_emit_pref', gtk_c)
+        self.assertIn('"user_agent":null', gtk_c)
+        self.assertIn('on_clone_clicked', gtk_c)
+        self.assertIn('existing_id_slot', gtk_c)
+
+        # A06: theme render guard, user-config icon prune & reconciliation, firstboot checks
+        assets = (SCRIPTS / 'desktop/components/target-assets.sh').read_text(encoding='utf-8')
+        self.assertIn('unresolved theme token in labwc-webapp-manager/style.css', assets)
+        user_cfg = (SCRIPTS / 'desktop/components/user-config.sh').read_text(encoding='utf-8')
+        self.assertIn('.local/share/icons/hicolor/128x128/apps', user_cfg)
+        fb = (SCRIPTS / 'firstboot/04-validation.sh.tmpl').read_text(encoding='utf-8')
+        self.assertIn('desktop-webapp-style-rendered', fb)
+        self.assertIn('desktop-webapp-manager-notify', fb)
+
+    def test_w12_managed_stack_audit_f01_through_f18(self):
+        # F01: exact WebSetting enum members in dispatch.nim
+        disp = (NATIVE / 'session/dispatch.nim').read_text(encoding='utf-8')
+        for good in ('eff.hasKey(memoryMax)', 'eff.hasKey(startTimeout)', 'eff.hasKey(stopTimeout)'):
+            self.assertIn(good, disp)
+        for bad in ('eff.hasKey(memoryMaxBytes)', 'eff.hasKey(startTimeoutSec)', 'eff.hasKey(stopTimeoutSec)'):
+            self.assertNotIn(bad, disp)
+
+        # F02: target-publication.sh forgets all staged native_webapp_* inputs and fixes inventory label
+        tpub = (SCRIPTS / 'common/modules/target-publication.sh').read_text(encoding='utf-8')
+        self.assertIn('native_inventory_label=web-apps', tpub)
+        self.assertIn('installer_target_ownership_forget "$native_stage/native_webapp_prepare.nim"', tpub)
+        self.assertIn('native_webapp_runtime_policy.nim native_webapp_control_ipc.nim native_webapp_supervisor.nim', tpub)
+
+        # F04: app-veth.tmpl projection write + manager peer; broker fail-closed
+        av_aa = (TARGET / 'etc/apparmor.d/desktop/app-veth.tmpl').read_text(encoding='utf-8')
+        self.assertIn('webapp-profiles.json', av_aa)
+        self.assertIn('.webapp-profiles.json.tmp.*', av_aa)
+        self.assertIn('labwc-webapp-manager', av_aa)
+        self.assertIn('resolved.conf.d/90-labwc-managed-network.conf rwl,', av_aa)
+        self.assertIn('resolved.conf.d/#*{, (deleted)}" rwl,', av_aa)
+        broker = (NATIVE / 'networking/managed_veth_broker.nim').read_text(encoding='utf-8')
+        self.assertNotIn('discard schemaGeneration.writeWebAppNetworkProjection', broker)
+
+        # F05/F06/F07/F08: AppArmor openat2 traversal, openRegistrySnapshot, signal/ptrace peers, secret denials
+        dw_aa = (TARGET / 'etc/apparmor.d/desktop/desktop-wrappers.tmpl').read_text(encoding='utf-8')
+        self.assertIn('owner @{HOME}/.config/labwc/web-apps/applications.d/*.lua r,', dw_aa)
+        self.assertIn('owner @{HOME}/.local/state/labwc/web-apps/pending r,', dw_aa)
+        self.assertIn('labwc-webapp,labwc-webapp-manager', dw_aa)
+        wa_aa = (TARGET / 'etc/apparmor.d/desktop/web-apps.tmpl').read_text(encoding='utf-8')
+        self.assertIn('owner __INSTALLER_PATH_DIR_PROC__/@{pid}/attr/{,apparmor/}exec w,', wa_aa)
+        self.assertIn('owner __INSTALLER_PATH_DIR_PROC__/@{pid}/attr/{,apparmor/}current r,', wa_aa)
+        self.assertIn('ptrace (readby) peer=app-veth-native,', wa_aa)
+        self.assertGreaterEqual(wa_aa.count('deny @{HOME}/.{ssh,gnupg,password-store,aws,kube}/** rwk,'), 2)
+        reg = (WEBAPPS / 'registry.nim').read_text(encoding='utf-8')
+        self.assertIn('proc openRegistrySnapshot*(account: DesktopAccount): Registry =', reg)
+        for caller in (NATIVE / 'session/dispatch.nim', NATIVE / 'application/webapp_prepare.nim',
+                       NATIVE / 'application/webapp_supervisor.nim'):
+            self.assertIn('openRegistrySnapshot(account)', caller.read_text(encoding='utf-8'), str(caller))
+
+        # F09: Vulkan ICD validation & pinning + AppArmor abstraction
+        gpu = (NATIVE / 'hardware/gpu_selection.nim').read_text(encoding='utf-8')
+        self.assertIn('proc resolveVulkanIcd*', gpu)
+        self.assertIn('"VK_DRIVER_FILES"', gpu)
+        self.assertIn('"VK_ICD_FILENAMES"', gpu)
+        gpu_aa = (TARGET / 'etc/apparmor.d/desktop/abstractions/native-gpu-selection').read_text(encoding='utf-8')
+        self.assertIn('__INSTALLER_PATH_DIR_USR_SHARE__/vulkan/icd.d/{,*.json} r,', gpu_aa)
+
+        # F10: Schema 2 LAN access derivation without hardcoded firewall name
+        mng = (NATIVE / 'networking/managed_network_generation.nim').read_text(encoding='utf-8')
+        self.assertIn('proc firewallAllowsLan*', mng)
+        self.assertNotIn('p.firewall == "browser_lan"', mng)
+
+        # F11: app-veth-podman.nim zero nanosleep + pidfd_send_signal
+        pod = (NATIVE / 'app-veth-podman.nim').read_text(encoding='utf-8')
+        self.assertNotIn('nanosleep(', pod)
+        self.assertIn('SYS_pidfd_send_signal', pod)
+
+        # F12/F13: WPE autoplay media enabled, refcounted async portal contexts, popup focus audio
+        eng = (WEBAPPS / 'engine_wpe.c').read_text(encoding='utf-8')
+        self.assertIn('webkit_settings_set_enable_media(settings, TRUE)', eng)
+        self.assertNotIn('g_strcmp0(cfg->autoplay, "deny") != 0', eng)
+        self.assertIn('file_chooser_ctx_unref', eng)
+        self.assertIn('download_ctx_unref', eng)
+        self.assertIn('g_signal_connect(pv, "toplevel-state-changed"', eng)
+
+        # F15: read-only registry calls never recover()
+        for src in (WEBAPPS / 'manager_model.nim', WEBAPPS / 'cli_main.nim'):
+            text = src.read_text(encoding='utf-8')
+            self.assertIn('if mutating: r.recover()', text, str(src))
+
+        # F16: Lock+Cond worker queues and closing-state toggle wait
+        mmain = (WEBAPPS / 'manager_main.nim').read_text(encoding='utf-8')
+        self.assertIn('jobsCond', mmain)
+        self.assertIn('repliesSpaceCond', mmain)
+        self.assertNotIn('replies.trySend', mmain)
+        mctrl = (WEBAPPS / 'manager_control.nim').read_text(encoding='utf-8')
+        self.assertIn('curState == "closing"', mctrl)
+
+        # F17: GTK4 Clone dialog tracking, permission inheritance/admin_denied, guarded GSource teardown
+        gtk_c = (WEBAPPS / 'manager_gtk.c').read_text(encoding='utf-8')
+        self.assertIn('m->clone_dlg', gtk_c)
+        self.assertIn('"explicit_permissions"', gtk_c)
+        self.assertIn('"administrator_denied"', gtk_c)
+        self.assertIn('j_array_has_str', gtk_c)
+        self.assertIn('if (m.s_comp) { g_source_remove(m.s_comp); m.s_comp = 0; }', gtk_c)
+        self.assertIn('if (ctx.c_hup) { g_source_remove(ctx.c_hup); ctx.c_hup = 0; }', gtk_c)
+
+        # F18: Waybar config reconciliation and firstboot validation checks
+        ucfg = (SCRIPTS / 'desktop/components/user-config.sh').read_text(encoding='utf-8')
+        self.assertIn('reconcile single-connector Waybar config includes', ucfg)
+        self.assertIn('desktop-webapp-network-projection', fb)
+        self.assertIn('desktop-webapp-gst-pipewire', fb)
+        self.assertIn('NoNewPrivileges=no', fb)
+
+    def test_forky_install_readiness_d01_through_d12(self):
+        # D01 & D05: zero malformed placeholder fragments in 04-validation.sh.tmpl, post-flush style check in target-assets.sh
+        fb = (SCRIPTS / 'firstboot/04-validation.sh.tmpl').read_text(encoding='utf-8')
+        self.assertNotIn('"__THEME_|__INSTALLER_"', fb)
+        self.assertIn('[_][_]THEME_|[_][_]INSTALLER_', fb)
+        self.assertIn('desktop-webapp-apparmor-compositor-pipewire', fb)
+        self.assertIn('desktop-waybar-battery-cursor', fb)
+        self.assertIn('desktop-waybar-box-hover-css', fb)
+        assets = (SCRIPTS / 'desktop/components/target-assets.sh').read_text(encoding='utf-8')
+        self.assertNotIn("grep -qE '__THEME_|__INSTALLER_'", assets)
+        self.assertNotIn('apply_placeholder_map_to_target "$TARGET_ROOT', assets)
+        flush_idx = assets.index('desktop_render_waybar_style')
+        check_idx = assets.index('unresolved theme token in labwc-webapp-manager/style.css')
+        self.assertGreater(check_idx, flush_idx)
+
+        # D03 & D04: Waybar 0.16.0 box:hover > selectors and battery cursor
+        wb = TARGET / 'etc/skel-desktop/.config/waybar'
+        self.assertIn('"cursor": true', (wb / 'modules/battery.tmpl').read_text(encoding='utf-8'))
+        for css_rel in ('style-common.css.tmpl', 'style/menu.css.tmpl', 'style/tomat.css.tmpl',
+                        'style/wayscriber.css.tmpl', 'style/taskview.css.tmpl', 'style/apps.css.tmpl',
+                        'style/battery.css.tmpl', 'style/system.css.tmpl', 'style/notifications.css.tmpl',
+                        'style/lock.css.tmpl', 'style/power.css.tmpl'):
+            self.assertIn('box:hover >', (wb / css_rel).read_text(encoding='utf-8'), css_rel)
+
+        # D06, D07, D08: web-apps AppArmor compositor peer, PipeWire/SPA rules, /etc/pipewire mount, GST_REGISTRY_FORK, dispatch confinement
+        wa_aa = (TARGET / 'etc/apparmor.d/desktop/web-apps.tmpl').read_text(encoding='utf-8')
+        self.assertNotIn('peer=(label=labwc)', wa_aa)
+        self.assertGreaterEqual(wa_aa.count('peer=(label=labwc-compositor)'), 3)
+        self.assertGreaterEqual(wa_aa.count('pipewire-0.3/** mr,'), 2)
+        self.assertGreaterEqual(wa_aa.count('spa-0.2/** mr,'), 2)
+        self.assertGreaterEqual(wa_aa.count('deny __INSTALLER_PATH_DIR_DEV__/snd/{,**} rwklm,'), 2)
+        self.assertGreaterEqual(wa_aa.count('deny __INSTALLER_PATH_DIR_DEV__/sound/{,**} rwklm,'), 2)
+        sup = (NATIVE / 'application/webapp_supervisor.nim').read_text(encoding='utf-8')
+        self.assertIn('__INSTALLER_PATH_DIR_ETC__/pipewire', sup)
+        self.assertIn('("GST_REGISTRY_FORK", "no")', sup)
+        disp = (NATIVE / 'session/dispatch.nim').read_text(encoding='utf-8')
+        self.assertIn('launcherConfinementLabel() != "labwc-app (enforce)\\n"', disp)
+
+        # D09 & D10: generic_prepare.nim Vulkan ICD pinning; core process helpers zero sleep()
+        gprep = (NATIVE / 'application/generic_prepare.nim').read_text(encoding='utf-8')
+        self.assertIn('resolveVulkanIcd(', gprep)
+        self.assertIn('gpuEnvironment(', gprep)
+        for core_p in (NATIVE / 'core/child_process.nim', NATIVE / 'core/sandbox_process.nim'):
+            text = core_p.read_text(encoding='utf-8')
+            self.assertNotIn('sleep(int(', text, str(core_p))
+            self.assertIn('signalfd(', text, str(core_p))
+
+        # D12: dedicated WEBAPP_MANAGER_* tokens (zero CALENDAR_POPUP_* in webapp style) & labwc-appearance registration
+        wa_css = (TARGET / 'etc/skel-desktop/.config/labwc-webapp-manager/style.css.tmpl').read_text(encoding='utf-8')
+        self.assertNotIn('__THEME_CALENDAR_POPUP_', wa_css)
+        self.assertIn('__THEME_WEBAPP_MANAGER_ROOT_BACKGROUND_COLOR__', wa_css)
+        app_dir = NATIVE / 'labwc-appearance'
+        self.assertIn('labwc-webapp-manager/style.css', (app_dir / 'registry.nim').read_text(encoding='utf-8'))
+        self.assertIn('labwc-webapp-manager/style.css', (app_dir / 'journal.nim').read_text(encoding='utf-8'))
+        self.assertIn('labwc-webapp-manager/style.css', (app_dir / 'anchor-sources.tsv').read_text(encoding='utf-8'))
+        self.assertIn('webappManagerUnit', (app_dir / 'bounded_transport.nim').read_text(encoding='utf-8'))
+        self.assertIn('webappManagerUnit', (app_dir / 'session_ops.nim').read_text(encoding='utf-8'))
+        app_aa = (TARGET / 'etc/apparmor.d/desktop/labwc-appearance').read_text(encoding='utf-8')
+        self.assertIn('labwc-webapp-manager/style.css', app_aa)
+
+
+if __name__ == '__main__':
+    unittest.main()

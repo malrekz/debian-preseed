@@ -1,0 +1,266 @@
+#!/bin/sh
+# First base-installer.d hook: debootstrap has supplied perl-base, while target
+# APT setup, kernel installation, DKMS and package selection have not started.
+set -eu
+umask 077
+runtime=${INSTALLER_RUNTIME_DIR:-/tmp/install-runtime}
+. "$runtime/bootstrap/bootstrap.sh"
+bootstrap_source_common_lib ""
+installer_init_log_file "$(installer_runtime_log_file)" "" 'prepare target payload before all other base hooks' target-render base_install_start
+prepare_context() {
+  installer_operation_context_repo hooks/installer/base-stage.d/00rendertarget "$1" "$2"
+}
+prepare_context 13 validate_base_installer_phase
+trap 'installer_finalize_log "$?"' 0
+# This runs inside bootstrap-base, immediately after debootstrap. Waiting for
+# that component's completion here would deadlock its own running postinst.
+base_running=${DIR_INSTALLER_RUNTIME_STATE}/hook-component-bootstrap-base.postinst.running
+[ -d "$base_running" ] && [ ! -L "$base_running" ] ||
+  installer_fatal 'target preparation requires the supervised base-installer phase'
+prepare_context 20 load_selected_profile
+seed_base=$(installer_seed_base "")
+installer_ensure_context_loaded "$seed_base"
+installer_assert_class_plan
+TMP_ENV_DIR=$DIR_INSTALLER_LATE_ENV
+install -d -m 0700 "$TMP_ENV_DIR"
+host_env=$TMP_ENV_DIR/host.env
+installer_fetch_host_env "$seed_base" "$(installer_resolve_host_profile "")" "$host_env" 0600
+installer_load_data_env "$host_env"
+exact_recovery=false
+# The separate owner publishes this marker only after the pinned image is
+# activated and independently verified. Ordinary restore behavior is unchanged.
+if [ -e "$DIR_INSTALLER_RUNTIME_STATE/deployment-personal.exact" ] ||
+   [ -L "$DIR_INSTALLER_RUNTIME_STATE/deployment-personal.exact" ]; then
+  deployment_personal_verify_exact || installer_fatal 'invalid exact recovery input'
+  exact_recovery=true
+fi
+# Start public transfers as soon as the target exists. Bootstrap capture,
+# rendering and later APT work retain their single phase owners.
+if [ "$exact_recovery" = false ]; then
+  installer_external_prefetch_start || installer_warn 'external artifact prefetch unavailable; downloading on demand'
+  # Reconciliation includes the source delta: do not hash and parse the same
+  # previous inventory twice in the base stage.
+  installer_deployment_reconciliation_prepare || installer_warn 'optional deployment reconciliation plan unavailable'
+fi
+# The final personal package database is not a debootstrap package cohort.
+# Preserve the prior native bootstrap acquisition evidence on a personal hit.
+if ! external_private_file "$DIR_INSTALLER_RUNTIME_STATE/deployment-personal.restored"; then
+  installer_external_debootstrap_checkpoint "$TARGET_ROOT" capture "${INSTALLER_SUITE:-}" ||
+    installer_warn 'optional external bootstrap cache capture failed'
+  installer_offline_capture_target_packages "$TARGET_ROOT" bootstrap ||
+    installer_warn 'optional native bootstrap package inventory capture failed'
+fi
+prepare_context 29 prepare_account_snapshot
+installer_prepare_late_account_env "$seed_base" "$TMP_ENV_DIR/account.env"
+installer_load_data_env "$TMP_ENV_DIR/account.env"
+# Partman has already frozen device identities and generated names. Reuse that
+# private data here so zram, system policy and boot templates need no late pass.
+prepare_context 34 load_frozen_storage_layout
+layout_env="$(installer_runtime_state_dir)/runtime.env"
+if [ -f "${DIR_INSTALLER_ENV}/runtime.env" ]; then layout_env="${DIR_INSTALLER_ENV}/runtime.env"; fi
+installer_load_data_env "$layout_env" || installer_fatal 'frozen partman layout is unavailable at base-stage'
+prepare_context 38 validate_target_workspace
+installer_target_context_init
+bootstrap_source_common_support_libs "$seed_base" "$TMP_ENV_DIR/render-support" fetch target
+stage=${TARGET_ROOT}${DIR_INSTALLER_TARGET_STAGE}
+installer_apt_safe_path "$stage" || installer_fatal 'unsafe target rendering workspace ancestry'
+[ ! -e "$stage" ] && [ ! -L "$stage" ] || installer_fatal 'target rendering workspace already exists; retain it for diagnosis'
+install -d -m 0700 "${stage%/*}"
+work=$(mktemp -d "${stage}.XXXXXX")
+# Retain a failed candidate for diagnosis. Only a completed, fully rendered
+# candidate may receive the ready marker; late dispatch requires that marker.
+prepare_context 48 copy_selected_payload
+installer_info "copying selected payload into target workspace=${work#"$TARGET_ROOT"}"
+install -d -m 0700 "$work/source" "$work/inputs"
+source_root=$(source_cache_root "$seed_base")
+cp -a "$source_root/." "$work/source/"
+cp "$host_env" "$work/inputs/host.env"
+cp "$TMP_ENV_DIR/account.env" "$work/inputs/account.env"
+cp "$layout_env" "$work/inputs/layout.env"
+prepare_context 56 compile_private_input_records
+data_parser=$(bootstrap_parser_asset_path "$(installer_repo_file_value scripts/common/credential-data.awk)")
+for snapshot in host account layout; do
+  LC_ALL=C awk -v mode=snapshot -f "$data_parser" "$work/inputs/$snapshot.env" >"$work/inputs/$snapshot.records"
+done
+cp "$runtime/bootstrap/payload.ready" "$work/identity"
+cp "$runtime/bootstrap/payload.manifest" "$work/inputs/payload.manifest"
+# Only a real, completed restored base is eligible for namespace reuse.
+# The receipt is private current-install evidence, never imported from
+# external media or inferred from a historical package inventory.
+if [ "$exact_recovery" = false ] &&
+   deployment_root=$(external_cache_mount_root) &&
+   deployment_key=$(deployment_compatibility_key) &&
+   external_private_file "$DIR_INSTALLER_RUNTIME_STATE/deployment-base.complete" &&
+   external_private_file "$DIR_INSTALLER_RUNTIME_STATE/deployment-base.restored" &&
+   [ "$(cat "$DIR_INSTALLER_RUNTIME_STATE/deployment-base.complete")" = "$INSTALLER_RELEASE_ID" ] &&
+   [ "$(cat "$DIR_INSTALLER_RUNTIME_STATE/deployment-base.restored")" = "$INSTALLER_RELEASE_ID" ] &&
+   [ ! -e "$DIR_INSTALLER_RUNTIME_STATE/deployment-base.running" ] &&
+   [ ! -L "$DIR_INSTALLER_RUNTIME_STATE/deployment-base.running" ] &&
+   deployment_previous=$(deployment_reconciliation_reference "$deployment_root" "$deployment_key"); then
+  deployment_previous_digest=${deployment_previous##*/}
+  external_digest_valid "$deployment_previous_digest" ||
+    installer_fatal 'invalid restored deployment inventory identity'
+  printf 'deployment-restored-v1 %s %s\n' "$INSTALLER_RELEASE_ID" "$deployment_previous_digest" \
+    >"$work/inputs/deployment-restored"
+  if external_private_file "$DIR_INSTALLER_RUNTIME_STATE/deployment-personal.restored"; then
+    printf 'deployment-personal-v1 %s %s\n' "$INSTALLER_RELEASE_ID" "$deployment_previous_digest" \
+      >"$work/inputs/deployment-personal"
+  fi
+fi
+# Restore only authenticated, unchanged public objects into private inputs.
+# A missing pack is optional; uncertain helper termination is not.
+if [ "$exact_recovery" = true ] || installer_deployment_assets_restore "$work"; then :; else
+  deployment_assets_status=$?
+  [ "$deployment_assets_status" -ne 76 ] ||
+    installer_fatal_status "$deployment_assets_status" 'public asset restore outcome unknown'
+  installer_warn 'optional public deployment asset restoration unavailable'
+fi
+cp "$source_root/$(installer_repo_file_value scripts/common/render.pl)" "$work/render.pl"
+# Keep the selected placeholder ownership index in installer-only
+# bootstrap state.  finish-install uses it for exact owner/source/phase
+# diagnostics; it is never copied into the installed target.
+prepare_context 67 prepare_placeholder_ownership
+placeholder_registry_source="$source_root/$(installer_repo_file_value catalog/placeholder-registry.tsv)"
+[ -f "$placeholder_registry_source" ] && [ ! -L "$placeholder_registry_source" ] ||
+  installer_fatal 'selected payload is missing the placeholder ownership registry'
+install -m 0600 "$placeholder_registry_source" "$runtime/bootstrap/placeholder-registry.tsv"
+install -m 0600 "$source_root/$(installer_repo_file_value scripts/common/target-owned-scan.awk)" \
+  "$runtime/bootstrap/target-owned-scan.awk"
+prepare_context 74 prepare_runtime_path_map
+installer_runtime_path_placeholder_map >"$work/inputs/paths.map"
+# These files contain definitions and map producers only. Perl consumes their
+# data once for the complete target source tree; no shell template substitution
+# runs here. Runtime configuration/environment references are left intact.
+prepare_context 79 load_render_map_producers
+for render_selector in scripts/late/core.sh scripts/late/templates.sh; do
+  render_support="$TMP_ENV_DIR/$render_selector.sh"
+  fetch_hook_file "$(installer_repo_file_value "$render_selector")" "$render_support"
+  . "$render_support" || installer_fatal 'cannot load base-stage render map producer'
+done
+prepare_context 85 prepare_independent_render_maps
+late_command_set_grub_arch_policy
+config_workers=$(installer_config_worker_budget) ||
+  installer_fatal 'invalid configuration worker budget'
+installer_info "configuration input workers=$config_workers"
+# All four maps consume frozen inputs. Logging and themes read the already
+# authenticated copy, not newly staged parser/schema copies.
+if installer_run_bounded 90 installer_render_input_maps "$work/inputs" "$config_workers" "$work/source"; then
+  :
+else
+  installer_fatal_status "$?" 'configuration input preparation failed; private candidate retained'
+fi
+prepare_context 94 prepare_deferred_module_map
+{
+  # Hardware-derived lists are normally absent here. Absence defers the exact
+  # block to the late Perl consumer; an explicitly produced empty list is data.
+  for render_module_name in INITRAMFS_PLATFORM_MODULES GRAPHICS_INITRAMFS_MODULES VFIO_INITRAMFS_MODULES VIRT_HOST_INITRAMFS_MODULES; do
+    render_module_present=; render_module_value=
+    eval "render_module_present=\${$render_module_name+x}; render_module_value=\${$render_module_name-}"
+    [ "$render_module_present" != x ] || printf '%s=%s\n' "$render_module_name" "$render_module_value"
+  done
+} >"$work/inputs/modules.map"
+prepare_context 114 prepare_shared_perl_map
+printf 'ACCOUNT_USERNAME=%s\nSOFTWARE_APT_REPO_LOCAL_DEB_MAXIMUM_BYTES=%s\n' \
+  "$ACCOUNT_USERNAME" "$SOFTWARE_APT_REPO_LOCAL_DEB_MAXIMUM_BYTES" >"$work/inputs/perl.map"
+snapshots=false
+if installer_snapshots_enabled; then snapshots=true; fi
+target_work=${work#"$TARGET_ROOT"}
+prepare_run_logged() {
+  prepare_label=$1; prepare_output=$2; prepare_limit=$3
+  shift 3
+  installer_info "$prepare_label"
+  if installer_run_bounded "$prepare_limit" installer_exec_logged "$prepare_output" "$@"; then
+    cat "$prepare_output"
+  else
+    prepare_status=$?
+    [ ! -r "$prepare_output" ] || cat "$prepare_output" >&2
+    installer_fatal_status "$prepare_status" "$prepare_label failed; private candidate retained"
+  fi
+}
+prepare_log_renderer_provenance() (
+  # Advisory identifiers name the already authenticated payload snapshot.
+  # Never print the identity's source URL, account data or map values. A failed
+  # diagnostic must leave the renderer's normal execution/status owner intact.
+  prepare_provenance_work=${1:-}
+  prepare_provenance_release=unavailable
+  prepare_provenance_archive=unavailable
+  prepare_provenance_manifest=unavailable
+  case "${INSTALLER_RELEASE_ID:-}" in
+    ''|*[!a-f0-9]*) ;;
+    *) [ "${#INSTALLER_RELEASE_ID}" -ne 64 ] || prepare_provenance_release=$INSTALLER_RELEASE_ID ;;
+  esac
+  prepare_provenance_identity=
+  prepare_provenance_extra=
+  if [ -n "$prepare_provenance_work" ] &&
+     [ -f "$prepare_provenance_work/identity" ] && [ ! -L "$prepare_provenance_work/identity" ]; then
+    if {
+      IFS= read -r prepare_provenance_identity &&
+      [ "${#prepare_provenance_identity}" -le 8191 ] &&
+      ! IFS= read -r prepare_provenance_extra && [ -z "$prepare_provenance_extra" ]
+    } <"$prepare_provenance_work/identity" 2>/dev/null; then
+      case "$prepare_provenance_identity" in
+        'verified-v1 '*)
+          prepare_provenance_fields=${prepare_provenance_identity#verified-v1 }
+          prepare_provenance_a=${prepare_provenance_fields%% *}
+          prepare_provenance_fields=${prepare_provenance_fields#* }
+          prepare_provenance_m=${prepare_provenance_fields%% *}
+          prepare_provenance_origin=${prepare_provenance_fields#* }
+          if [ "$prepare_provenance_identity" = "verified-v1 $prepare_provenance_a $prepare_provenance_m $prepare_provenance_origin" ] &&
+             [ "${#prepare_provenance_a}" -eq 64 ] && [ "${#prepare_provenance_m}" -eq 64 ]; then
+            case "$prepare_provenance_a$prepare_provenance_m" in
+              *[!a-f0-9]*) ;;
+              *)
+                case "$prepare_provenance_origin" in
+                  ''|*[!A-Za-z0-9:/._+?%#@\ -]*) ;;
+                  *) prepare_provenance_archive=$prepare_provenance_a
+                     prepare_provenance_manifest=$prepare_provenance_m ;;
+                esac ;;
+            esac
+          fi ;;
+      esac
+    fi
+  fi
+  installer_info "target renderer provenance release=$prepare_provenance_release archive_sha256=$prepare_provenance_archive manifest_sha256=$prepare_provenance_manifest renderer=payload-member" || :
+  return 0
+) 2>/dev/null
+# perl-base is part of Debian's base system. Target APT is deliberately
+# unavailable here; no additional interpreter package transaction is needed.
+prepare_context 180 require_base_perl_interpreter
+[ -x "${TARGET_ROOT}${DIR_USR_BIN}/perl" ] || installer_fatal 'base installation did not provide its Perl interpreter'
+# The shared target logger streams redacted stdout/stderr to tty4 and captures
+# exact child status without relying on pipeline status or an optional tee.
+# Rendering uses plain chroot: it needs no debconf frontend or in-target bridge.
+# Appearance selectors classify captured source bytes for marker preservation;
+# they do not select an installed asset. The captured tree includes both role
+# families, so a server preparation must also identify the desktop registry.
+# Actual target publication retains the selected-family guard.
+prepare_log_renderer_provenance "$work" || :
+prepare_context 190 render_target_source_snapshot
+prepare_run_logged 'payload copied; rendering target assets with base-system Perl' \
+  "$work/inputs/render.log" 180 chroot "$TARGET_ROOT" "${DIR_USR_BIN}/env" -i \
+  HOME="$DIR_ROOT_HOME" PATH="${DIR_USR_BIN}:${DIR_BIN}" LC_ALL=C.UTF-8 \
+  "${DIR_USR_BIN}/perl" -f \
+  "$target_work/render.pl" "$target_work" \
+  --scripts "$DIR_REPO_SCRIPTS" --target "$DIR_HOOKS_TARGET" --installer "$DIR_HOOKS_INSTALLER" \
+  --late "$DIR_SCRIPTS_LATE" --desktop "$DIR_SCRIPTS_DESKTOP" \
+  --firstboot "$DIR_SCRIPTS_FIRSTBOOT" \
+  --appearance-registry "$DIR_TARGET_SHARE_LABWC_APPEARANCE/fields.json.tmpl" \
+  --perl-assets "$(installer_repo_file_value catalog/compiled/shared-perl-assets.tsv)" \
+  --profile-assets "$(installer_repo_file_value catalog/compiled/profile-assets.tsv)" \
+  --perl-root "$DIR_PERL5_SITE_PERL" --family "$INSTALLER_HOST_VARIANT" --snapshots "$snapshots" \
+  --recovery "$exact_recovery"
+LC_ALL=C awk -F '\t' -v phase="${INSTALLER_PHASE:-base-stage}" '
+  NF != 3 { exit 1 }
+  { printf "%s\t%s\tplain\t%s\t%s\n", $2, $1, phase, $3 }
+' "$work/inputs/published-assets.tsv" >"$work/inputs/published-ownership.tsv"
+chmod 0600 "$work/inputs/published-ownership.tsv"
+prepare_context 208 commit_target_ownership
+if [ "$exact_recovery" = false ]; then
+  installer_target_ownership_import "$work/inputs/published-ownership.tsv"
+fi
+prepare_context 210 publish_target_render_ready
+mv -T -- "$work" "$stage"
+cp "$stage/identity" "${FILE_INSTALLER_TARGET_RENDER_READY}.tmp"
+chmod 0600 "${FILE_INSTALLER_TARGET_RENDER_READY}.tmp"
+mv -T -- "${FILE_INSTALLER_TARGET_RENDER_READY}.tmp" "$FILE_INSTALLER_TARGET_RENDER_READY"
+installer_info 'target payload and installer helpers rendered before remaining base hooks, kernel/DKMS, pkgsel and late_command'

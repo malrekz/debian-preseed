@@ -1,0 +1,282 @@
+package LabwcSecurityAction::ScannerLog;
+
+use strict;
+use warnings;
+
+use lib '__INSTALLER_PATH_DIR_PERL5_SITE_PERL__/runtime';
+use Managed::Process qw(status_from_wait);
+
+use Errno qw(EINTR);
+use IO::Select;
+use IPC::Open3 qw(open3);
+use Moo;
+use MooX::StrictConstructor;
+use MooX::TypeTiny;
+use Symbol qw(gensym);
+use POSIX qw(WNOHANG);
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC sleep);
+use Sys::Syslog qw(:standard :macros setlogsock);
+use Types::Standard qw(Int Str);
+
+has maximum_line_bytes => (
+    is      => 'ro',
+    isa     => Int,
+    default => sub { 1800 },
+);
+
+has socket_path => (
+    is      => 'ro',
+    isa     => Str,
+    default => sub { '__INSTALLER_LOG_SCANNER_SOCKET__' },
+);
+
+sub _validate_socket_path {
+    my ($self) = @_;
+
+    $self->socket_path()
+        =~ m{\A/run/rsyslog/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+[.]sock\z}
+        or die "managed scanner log socket path is invalid\n";
+    return;
+}
+
+sub _validate_run {
+    my ($self, %args) = @_;
+
+    my $argv = $args{argv};
+    ref($argv) eq 'ARRAY' && @{$argv}
+        or die "scanner logging requires a non-empty argv array\n";
+    defined($argv->[0]) && $argv->[0] =~ m{\A/}
+        or die "scanner logging requires an absolute executable path\n";
+    my $tag = $args{tag};
+    # These are the exact program names routed by 39-security-scanners.conf.
+    # A syntactically valid but unrouted tag would silently lose the scan log.
+    defined($tag) && $tag =~ /\A(?:lynis|rkhunter|chkrootkit|fwupd-security|spectre-meltdown|debsecan|clamav)-scan\z/
+        or die "invalid managed scanner log tag\n";
+    my $label = $args{label};
+    defined($label) && $label =~ /\A[a-z0-9]+(?:[a-z0-9._-]*[a-z0-9])?\z/
+        or die "invalid managed scanner label\n";
+    $self->_validate_socket_path();
+    return ($argv, $tag, $label);
+}
+
+sub _sanitize_line {
+    my ($self, $line) = @_;
+
+    $line = q{} if !defined $line;
+    $line =~ s/[\r\n]+\z//;
+    $line =~ s/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/?/g;
+    return $line;
+}
+
+sub _write_syslog_line {
+    my ($self, $stream, $line) = @_;
+
+    $line = $self->_sanitize_line($line);
+    $line = '(empty line)' if $line eq q{};
+    my $prefix = "stream=$stream message=";
+    my $continuation = ' continued=true';
+    my $available = $self->maximum_line_bytes() - length($prefix);
+    my $chunk_bytes = $available - length($continuation);
+    $chunk_bytes > 0 or die "managed scanner log line limit is too small\n";
+    while (length($line) > $available) {
+        my $chunk = substr($line, 0, $chunk_bytes, q{});
+        syslog(LOG_INFO, '%s', "${prefix}${chunk}${continuation}");
+    }
+    syslog(LOG_INFO, '%s', "${prefix}${line}");
+    return;
+}
+
+sub _flush_complete_lines {
+    my ($self, $stream, $buffer_ref, $flush_all) = @_;
+
+    while ($$buffer_ref =~ s/\A([^\n]*)\n//) {
+        $self->_write_syslog_line($stream, $1);
+    }
+    if ($flush_all && $$buffer_ref ne q{}) {
+        $self->_write_syslog_line($stream, $$buffer_ref);
+        $$buffer_ref = q{};
+    }
+    while (length($$buffer_ref) > $self->maximum_line_bytes()) {
+        my $chunk = substr($$buffer_ref, 0, $self->maximum_line_bytes(), q{});
+        $self->_write_syslog_line($stream, $chunk);
+    }
+    return;
+}
+
+sub _wait_child {
+    my ($pid, $cancel) = @_;
+    while (1) {
+        die "managed scanner interrupted by $cancel->[0]\n" if $cancel->[0];
+        my $waited = waitpid($pid, WNOHANG);
+        return $? if $waited == $pid;
+        next if $waited == -1 && $! == EINTR;
+        die "cannot wait for managed scanner child $pid: $!\n" if $waited == -1;
+        sleep 0.1;
+    }
+}
+
+sub _terminate_child {
+    my ($pid) = @_;
+    # Check ownership before sending a signal. In particular ECHILD must
+    # never turn into a kill of a potentially recycled PID.
+    my $sent = 0;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC);
+    while (1) {
+        my $waited = waitpid($pid, WNOHANG);
+        return 1 if $waited == $pid;
+        next if $waited == -1 && $! == EINTR;
+        return 0 if $waited == -1;
+        my $now = clock_gettime(CLOCK_MONOTONIC);
+        if ($now >= $deadline) {
+            return 0 if $sent == 2;
+            kill($sent ? 'KILL' : 'TERM', $pid);
+            ++$sent;
+            $deadline = $now + 2;
+        }
+        sleep 0.05;
+    }
+}
+
+sub _restore_default_log_socket {
+    my $error = q{};
+
+    eval {
+        closelog();
+        1;
+    } or $error = $@ || "cannot close the managed scanner logger\n";
+    eval {
+        setlogsock(['native', 'unix'])
+            or die "cannot restore the default system log socket\n";
+        1;
+    } or $error ||= $@ || "cannot restore the default system log socket\n";
+    return $error;
+}
+
+sub run {
+    my ($self, %args) = @_;
+
+    my ($argv, $tag, $label) = $self->_validate_run(%args);
+    my ($pid, $stdin, $stdout);
+    my $stderr = gensym();
+    my $status;
+    my $error = q{};
+    my @cancel;
+    local $SIG{INT} = sub { $cancel[0] = 'INT' };
+    local $SIG{TERM} = sub { $cancel[0] = 'TERM' };
+    local $SIG{HUP} = sub { $cancel[0] = 'HUP' };
+    local $SIG{CHLD} = 'DEFAULT';
+
+    eval {
+        -S $self->socket_path()
+            or die "managed scanner log socket is unavailable: " . $self->socket_path() . "\n";
+        setlogsock({
+            type    => 'unix',
+            path    => $self->socket_path(),
+            timeout => 2,
+        }) or die "cannot select the managed scanner log socket\n";
+        openlog($tag, 'pid,ndelay,nowait', LOG_USER);
+        syslog(LOG_INFO, '%s', "scanner=$label event=started");
+
+        $pid = open3($stdin, $stdout, $stderr, @{$argv});
+        close $stdin or die "cannot close scanner input for $argv->[0]: $!\n";
+        undef $stdin;
+
+        my $selector = IO::Select->new($stdout, $stderr);
+        my %stream_for = (
+            fileno($stdout) => 'stdout',
+            fileno($stderr) => 'stderr',
+        );
+        my %buffer_for = (
+            stdout => q{},
+            stderr => q{},
+        );
+        local $SIG{PIPE} = 'IGNORE';
+
+        while ($selector->count()) {
+            die "managed scanner interrupted by $cancel[0]\n" if $cancel[0];
+            for my $handle ($selector->can_read(1)) {
+                my $stream = $stream_for{fileno($handle)};
+                my $chunk = q{};
+                my $bytes = sysread($handle, $chunk, 8192);
+                if (!defined $bytes) {
+                    next if $! == EINTR;
+                    die "cannot read scanner $stream output: $!\n";
+                }
+                if ($bytes == 0) {
+                    $selector->remove($handle);
+                    close $handle
+                        or die "cannot close scanner $stream output: $!\n";
+                    $stdout = undef if $stream eq 'stdout';
+                    $stderr = undef if $stream eq 'stderr';
+                    $self->_flush_complete_lines(
+                        $stream,
+                        \$buffer_for{$stream},
+                        1,
+                    );
+                    next;
+                }
+                if ($stream eq 'stderr') {
+                    print STDERR $chunk
+                        or die "cannot mirror scanner stderr: $!\n";
+                }
+                else {
+                    print STDOUT $chunk
+                        or die "cannot mirror scanner stdout: $!\n";
+                }
+                $buffer_for{$stream} .= $chunk;
+                $self->_flush_complete_lines(
+                    $stream,
+                    \$buffer_for{$stream},
+                    0,
+                );
+            }
+        }
+
+        my $raw = _wait_child($pid, \@cancel);
+        $pid = undef;
+        $status = status_from_wait($raw);
+        syslog(
+            $status == 0 ? LOG_INFO : LOG_WARNING,
+            '%s',
+            "scanner=$label event=completed status=$status",
+        );
+        1;
+    } or $error = $@ || "managed scanner execution failed\n";
+
+    # Close all remaining pipes before waiting for a failed writer. A child
+    # blocked on a full pipe cannot finish while its reader is kept open.
+    for my $handle ($stdin, $stdout, $stderr) {
+        close $handle if defined $handle;
+    }
+    undef $stdin;
+    undef $stdout;
+    undef $stderr;
+    if (defined $pid && !_terminate_child($pid)) {
+        $error .= "managed scanner termination outcome unknown; reconcile the owning operation\n";
+    }
+    if ($error ne q{}) {
+        my $log_error = $self->_sanitize_line($error);
+        $log_error =~ s/\s+\z//;
+        eval {
+            syslog(
+                LOG_ERR,
+                '%s',
+                "scanner=$label event=failed error=$log_error",
+            );
+            1;
+        };
+    }
+    my $cleanup_error = _restore_default_log_socket();
+
+    if ($error ne q{}) {
+        $error =~ s/\s+\z//;
+        die "$error\n";
+    }
+    if ($cleanup_error ne q{}) {
+        $cleanup_error =~ s/\s+\z//;
+        die "$cleanup_error\n";
+    }
+    return $status;
+}
+
+1;

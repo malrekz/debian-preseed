@@ -1,0 +1,717 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""Session-scoped Tomat control. No shell, daemonization, arbitrary PID lookup or root use.
+
+Waybar runs the bounded `watch` formatter; systemd owns the independent
+foreground daemon. The formatter reaps only its own read-only CLI child. All command
+and preset dispatch is closed. The stock Tomat system/user units are masked by
+installation. Config settings are atomic and restart only our transient unit;
+RuntimeDirectoryPreserve=restart keeps the upstream timer state across restart.
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import html
+import json
+import math
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+
+import tomllib
+
+UNIT = "labwc-tomat.service"
+TARGET = "labwc-session.target"
+DESCRIPTION = "Managed Tomat session daemon"
+TOMAT = "__INSTALLER_PATH_DIR_USR__/bin/tomat"
+FUZZEL = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-fuzzel"
+SYSTEMCTL = "__INSTALLER_PATH_DIR_USR__/bin/systemctl"
+MAX_CONFIG = 65_536
+MAX_CUSTOM_SELECTION = 4_096
+PRESETS = {
+    "default": (), "25": ("25", "5"), "50": ("50", "10"), "90": ("90", "15"),
+    # Tomat durations are minutes; 1/6 minute is exactly ten seconds.
+    "test": ("0.1666667", "0.1666667"),
+}
+
+
+def preset_values(name: str, reverse: bool = False) -> tuple[str, ...]:
+    values = PRESETS[name]
+    return values[::-1] if reverse else values
+
+
+CUSTOM_CHOICES = {
+    "work": [("5 minutes", "5"), ("15 minutes", "15"), ("25 minutes", "25"),
+              ("45 minutes", "45"), ("60 minutes", "60"), ("90 minutes", "90"),
+              ("120 minutes", "120")],
+    "break": [("1 minute", "1"), ("5 minutes", "5"), ("10 minutes", "10"),
+              ("15 minutes", "15"), ("20 minutes", "20"), ("30 minutes", "30")],
+    "long_break": [("5 minutes", "5"), ("10 minutes", "10"), ("15 minutes", "15"),
+                   ("20 minutes", "20"), ("30 minutes", "30"), ("45 minutes", "45")],
+    "sessions": [(f"{count} session" + ("" if count == 1 else "s"), str(count))
+                 for count in range(1, 9)],
+}
+PROPERTIES = (
+    f"Description={DESCRIPTION}", f"Requisite={TARGET}", f"After={TARGET}",
+    f"PartOf={TARGET}", "Slice=app.slice", "ExitType=cgroup", "KillMode=control-group",
+    "Restart=on-failure", "RestartSec=3s", "StartLimitIntervalSec=60s", "StartLimitBurst=3",
+    "TimeoutStartSec=10s", "TimeoutStopSec=5s", "UMask=0077", "LimitCORE=0",
+    "RuntimeDirectory=labwc-tomat", "RuntimeDirectoryMode=0700",
+    "RuntimeDirectoryPreserve=restart", "NoNewPrivileges=yes",
+    "RestrictAddressFamilies=AF_UNIX", "RestrictNamespaces=yes",
+    "RestrictSUIDSGID=yes", "RestrictRealtime=yes", "LockPersonality=yes",
+    "MemoryDenyWriteExecute=yes", "SystemCallArchitectures=native",
+    "TasksMax=64", "MemoryHigh=128M", "MemoryMax=256M", "CPUWeight=50",
+    "StandardOutput=journal", "StandardError=journal", "SyslogIdentifier=labwc-tomat",
+    "UnsetEnvironment=DISPLAY XAUTHORITY LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONHOME",
+)
+
+
+class Error(RuntimeError):
+    pass
+
+
+MAX_STATUS = 65_536
+# All markup is constructed here; upstream JSON and user-edited text formats
+# are escaped as data. Keep native state classes and the timer/daemon policy.
+STATUS_ICONS = {
+    "idle": ("__THEME_WAYBAR_BUTTON_TOMAT_IDLE_ICON_GLYPH__", "__THEME_WAYBAR_BUTTON_TOMAT_IDLE_ICON_COLOR__"),
+    "work": ("__THEME_WAYBAR_BUTTON_TOMAT_WORK_ICON_GLYPH__", "__THEME_WAYBAR_BUTTON_TOMAT_WORK_ICON_COLOR__"),
+    "work-paused": ("__THEME_WAYBAR_BUTTON_TOMAT_WORK_ICON_GLYPH__", "__THEME_WAYBAR_BUTTON_TOMAT_WORK_PAUSED_ICON_COLOR__"),
+    "break": ("__THEME_WAYBAR_BUTTON_TOMAT_BREAK_ICON_GLYPH__", "__THEME_WAYBAR_BUTTON_TOMAT_BREAK_ICON_COLOR__"),
+    "break-paused": ("__THEME_WAYBAR_BUTTON_TOMAT_BREAK_ICON_GLYPH__", "__THEME_WAYBAR_BUTTON_TOMAT_BREAK_PAUSED_ICON_COLOR__"),
+    "long-break": ("__THEME_WAYBAR_BUTTON_TOMAT_LONG_BREAK_ICON_GLYPH__", "__THEME_WAYBAR_BUTTON_TOMAT_LONG_BREAK_ICON_COLOR__"),
+    "long-break-paused": ("__THEME_WAYBAR_BUTTON_TOMAT_LONG_BREAK_ICON_GLYPH__", "__THEME_WAYBAR_BUTTON_TOMAT_LONG_BREAK_PAUSED_ICON_COLOR__"),
+}
+STATE_ICONS = {
+    "play": ("__THEME_WAYBAR_BUTTON_TOMAT_PLAY_ICON_GLYPH__", "__THEME_WAYBAR_BUTTON_TOMAT_PLAY_ICON_COLOR__"),
+    "pause": ("__THEME_WAYBAR_BUTTON_TOMAT_PAUSE_ICON_GLYPH__", "__THEME_WAYBAR_BUTTON_TOMAT_PAUSE_ICON_COLOR__"),
+    "stop": ("__THEME_WAYBAR_BUTTON_TOMAT_STOP_ICON_GLYPH__", "__THEME_WAYBAR_BUTTON_TOMAT_STOP_ICON_COLOR__"),
+}
+
+
+def escaped_status_text(value: object) -> str:
+    """Pango receives text, not user-controlled markup or invalid XML scalars."""
+    if not isinstance(value, str) or len(value) > MAX_STATUS:
+        raise Error("invalid Tomat status text")
+    safe = "".join(c if (c in "\t\n\r" or 32 <= ord(c) <= 0xd7ff or
+                           0xe000 <= ord(c) <= 0xfffd or 0x10000 <= ord(c) <= 0x10ffff)
+                   else "\ufffd" for c in value)
+    return html.escape(safe, quote=True)
+
+
+def icon_markup(glyph: str, color: str) -> str:
+    # The installer already validates hash6, but keep this boundary safe when
+    # exercising the formatter independently of the installer.
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        raise Error("invalid managed Tomat icon color")
+    return f"<span foreground='{color}'>{escaped_status_text(glyph)}</span>"
+
+
+def status_markup(value: object) -> dict:
+    if not isinstance(value, dict):
+        raise Error("Tomat status must be a JSON object")
+    state = value.get("class")
+    if not isinstance(state, str) or state not in STATUS_ICONS:
+        raise Error("unsupported Tomat status class")
+    text = value.get("text")
+    if not isinstance(text, str) or len(text) > MAX_STATUS:
+        raise Error("invalid Tomat status text")
+    phase_icon = STATUS_ICONS[state]
+    indicator = STATE_ICONS["stop" if state == "idle" else
+                            "pause" if state.endswith("-paused") else "play"]
+    icons = {}
+    for glyph, color in (phase_icon, indicator):
+        icons.setdefault(glyph, (glyph, color))
+    # Match raw literal glyphs, then escape unmatched spans. Escaped entity
+    # names must not become accidental icons in this reference formatter.
+    pattern = "|".join(re.escape(glyph) for glyph in sorted(icons, key=len, reverse=True))
+    parts = []
+    offset = 0
+    for match in re.finditer(pattern, text):
+        parts.append(escaped_status_text(text[offset:match.start()]))
+        parts.append(icon_markup(*icons[match[0]]))
+        offset = match.end()
+    parts.append(escaped_status_text(text[offset:]))
+    text = "".join(parts)
+    classes = [state]
+    result = {"text": text, "class": classes if len(classes) > 1 else classes[0],
+              "tooltip": escaped_status_text(value.get("tooltip", ""))}
+    if "percentage" in value:
+        percentage = value["percentage"]
+        if type(percentage) not in (float, int) or not 0 <= percentage <= 100 or not math.isfinite(percentage):
+            raise Error("invalid Tomat status percentage")
+        result["percentage"] = percentage
+    return result
+
+
+def watch_status(command: list[str], env: dict[str, str]) -> int:
+    """Stream bounded JSON; inherit the existing cgroup and reap the exact child.
+
+    There is no shell, detached process, new unit, PID-file lookup or daemon
+    restart here. Closed output, malformed input and termination all clean up
+    this read-only watcher. Genuine CLI failures retain their exit status.
+    """
+    process = None
+    stopping = False
+    pending_signal = 0
+    previous = {}
+
+    def interrupted(number, _frame):
+        nonlocal stopping, pending_signal
+        if stopping:
+            return
+        if process is None:
+            # Defer termination during Popen until its exact child is owned.
+            # Raising from a handler inside process creation could orphan it.
+            pending_signal = pending_signal or number
+            return
+        stopping = True
+        raise SystemExit(128 + number)
+
+    try:
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            previous[number] = signal.signal(number, interrupted)
+        process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, close_fds=True)
+        if pending_signal:
+            raise SystemExit(128 + pending_signal)
+        while True:
+            line = process.stdout.readline(MAX_STATUS + 1)
+            if not line:
+                break
+            if len(line) > MAX_STATUS or not line.endswith(b"\n"):
+                raise Error("Tomat status exceeds the bounded JSON-line protocol")
+            try:
+                value = json.loads(line.decode("utf-8"))
+            except (ValueError, RecursionError) as exc:
+                raise Error("invalid Tomat status JSON") from exc
+            print(json.dumps(status_markup(value), ensure_ascii=True, allow_nan=False), flush=True)
+        result = process.wait(timeout=2)
+        return 128 - result if result < 0 else result
+    except BrokenPipeError:
+        # Waybar closed its reader. Do not leave a watcher or retry a failing
+        # stdout flush during interpreter shutdown.
+        with open(os.devnull, "w") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+        return 0
+    finally:
+        stopping = True
+        try:
+            if process is not None:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                process.stdout.close()
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
+
+
+def check_directory(path: Path, uid: int, *, private: bool = False) -> None:
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022:
+        raise Error(f"unsafe directory ownership/type/mode: {path}")
+    if private and info.st_mode & 0o077:
+        raise Error(f"runtime directory must be private: {path}")
+
+
+def validate_config(text: str) -> dict:
+    """Fail visibly rather than letting Tomat silently fall back on parse error."""
+    if len(text.encode("utf-8")) > MAX_CONFIG:
+        raise Error("Tomat configuration is too large")
+    data = tomllib.loads(text)
+    allowed = {
+        "timer": {"work", "break", "long_break", "sessions", "auto_advance"},
+        "sound": {"mode", "volume", "enabled", "system_beep", "use_embedded",
+                  "work_to_break", "break_to_work", "work_to_long_break"},
+        "notification": {"enabled", "icon", "urgency", "work_message",
+                         "break_message", "long_break_message"},
+        "display": {"text_format", "text_format_idle", "icons", "overlays"},
+        "hooks": {"on_break_start", "on_break_end", "on_long_break_start", "on_long_break_end",
+                   "on_stop", "on_skip"},
+    }
+    if set(data) - set(allowed):
+        raise Error("unsupported top-level Tomat configuration key")
+    for name, keys in allowed.items():
+        table = data.get(name, {})
+        if not isinstance(table, dict) or set(table) - keys:
+            raise Error(f"[{name}] must contain only supported TOML keys")
+
+    def strings(table: dict, keys: tuple[str, ...]) -> None:
+        for key in keys:
+            if key in table and (not isinstance(table[key], str) or len(table[key]) > 8192
+                                 or "\x00" in table[key]):
+                raise Error(f"{key} must be a bounded string without NUL")
+    timer = data.get("timer", {})
+    # Match upstream's public duration/session constraints, excluding bool/NaN.
+    for key, default in (("work", 45.0), ("break", 5.0), ("long_break", 15.0)):
+        value = timer.get(key, default)
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value <= 600:
+            raise Error(f"timer.{key} must be a finite duration in (0, 600] minutes")
+    sessions = timer.get("sessions", 3)
+    if type(sessions) is not int or not 1 <= sessions <= 100:
+        raise Error("timer.sessions must be an integer in [1, 100]")
+    if timer.get("auto_advance", "to-break") not in ("all", "none", "to-break", "to-work"):
+        raise Error("unsupported timer.auto_advance")
+    sound = data.get("sound", {})
+    if sound.get("mode", "embedded") not in ("none", "embedded", "system-beep"):
+        raise Error("unsupported sound.mode")
+    for key in ("enabled", "system_beep", "use_embedded"):
+        if key in sound and type(sound[key]) is not bool:
+            raise Error(f"sound.{key} must be boolean")
+    strings(sound, ("work_to_break", "break_to_work", "work_to_long_break"))
+    volume = sound.get("volume", 0.3)
+    if type(volume) not in (int, float) or not math.isfinite(volume) or not 0 <= volume <= 1:
+        raise Error("sound.volume must be between zero and one")
+    notification = data.get("notification", {})
+    if type(notification.get("enabled", True)) is not bool:
+        raise Error("notification.enabled must be boolean")
+    strings(notification, ("icon", "work_message", "break_message", "long_break_message"))
+    if notification.get("urgency", "normal") not in ("low", "normal", "critical"):
+        raise Error("unsupported notification.urgency")
+    display = data.get("display", {})
+    strings(display, ("text_format", "text_format_idle"))
+    if type(display.get("overlays", True)) is not bool:
+        raise Error("display.overlays must be boolean")
+    icons = display.get("icons", {})
+    icon_keys = ("work", "break", "long_break", "play", "pause", "stop")
+    if not isinstance(icons, dict) or set(icons) - set(icon_keys):
+        raise Error("display.icons must contain supported icon names")
+    strings(icons, icon_keys)
+    # Keep managed hooks bounded and non-shell. New arbitrary commands belong
+    # in an explicitly reviewed policy, not in this daemon's authority.
+    for event, hook in data.get("hooks", {}).items():
+        expected = {"on_break_start": ["break"], "on_break_end": ["end"],
+                    "on_long_break_start": ["long-break"],
+                    "on_long_break_end": ["end"], "on_stop": ["end"], "on_skip": ["end"]}
+        if (event not in expected or not isinstance(hook, dict)
+                or set(hook) != {"cmd", "args", "timeout", "capture_output"}
+                or hook.get("cmd") != "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-tomat-hook"
+                or hook.get("args") != expected[event]
+                or type(hook.get("timeout")) is not int or not 1 <= hook["timeout"] <= 5
+                or hook.get("capture_output") is not True):
+            raise Error(f"unapproved or unbounded Tomat hook: {event}")
+    return data
+
+
+def change_setting(text: str, setting: str) -> tuple[str, str]:
+    data = validate_config(text)
+    if setting == "notifications":
+        section, key = "notification", "enabled"
+        value = "false" if data.get(section, {}).get(key, True) else "true"
+        description = "Notifications " + ("enabled" if value == "true" else "disabled")
+    elif setting == "sounds":
+        section, key = "sound", "mode"
+        value = '"embedded"' if data.get(section, {}).get(key, "embedded") == "none" else '"none"'
+        description = "Sounds " + ("disabled" if value == '"none"' else "enabled")
+    elif setting == "overlays":
+        section, key = "display", "overlays"
+        value = "false" if data.get(section, {}).get(key, True) else "true"
+        description = "Break overlays " + ("disabled" if value == "false" else "enabled")
+    else:
+        raise Error("unsupported setting")
+    # Retain unrelated keys and comments; refuse ambiguous quoted/inline table
+    # styles rather than rewriting the user's entire configuration.
+    lines = text.splitlines(keepends=True)
+    section_start = section_end = None
+    in_section = False
+    found = False
+    for index, line in enumerate(lines):
+        table = re.fullmatch(r"\s*\[\s*([a-zA-Z0-9_.-]+)\s*\]\s*(?:#.*)?", line.rstrip("\r\n"))
+        if table:
+            if in_section:
+                section_end = index
+                in_section = False
+            if table[1] == section:
+                section_start = index
+                in_section = True
+        if in_section:
+            match = re.fullmatch(r"(\s*" + key + r"\s*=\s*)(true|false|\"[^\"]*\"|'[^']*')(\s*(?:#.*)?)", line.rstrip("\r\n"))
+            if match:
+                lines[index] = match[1] + value + match[3] + "\n"
+                found = True
+    if not found:
+        if key in data.get(section, {}):
+            raise Error(f"edit {section}.{key} manually: the menu requires a simple table/key assignment")
+        if section_start is None:
+            if section in data:
+                raise Error(f"edit [{section}] manually: inline/quoted table layout is not rewritten")
+            lines.append(f"\n[{section}]\n{key} = {value}\n")
+        else:
+            index = section_end if section_end is not None else len(lines)
+            if index and not lines[index - 1].endswith(("\n", "\r")):
+                lines[index - 1] += "\n"
+            lines.insert(index, f"{key} = {value}\n")
+    result = "".join(lines)
+    validate_config(result)
+    return result, description
+
+
+class Context:
+    def __init__(self) -> None:
+        self.uid = os.getuid()
+        if self.uid == 0 or os.geteuid() != self.uid:
+            raise Error("Tomat must run as the logged-in, unprivileged desktop user")
+        self.home = Path(pwd.getpwuid(self.uid).pw_dir)
+        if not self.home.is_absolute():
+            raise Error("account home is not absolute")
+        self.runtime = Path(f"__INSTALLER_PATH_DIR_RUN_USER__/{self.uid}")
+        if os.environ.get("XDG_RUNTIME_DIR", str(self.runtime)) != str(self.runtime):
+            raise Error("XDG_RUNTIME_DIR does not match the current account")
+        check_directory(self.runtime, self.uid, private=True)
+        for path in (self.home, self.home / ".config", self.home / ".config/tomat"):
+            check_directory(path, self.uid)
+        self.directory = self.home / ".config/tomat"
+        self.config = self.directory / "config.toml"
+        self.env = {
+            "HOME": str(self.home), "USER": pwd.getpwuid(self.uid).pw_name,
+            "LOGNAME": pwd.getpwuid(self.uid).pw_name,
+            "PATH": "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+            "XDG_RUNTIME_DIR": str(self.runtime), "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "XDG_CACHE_HOME": str(self.home / ".cache"),
+            "DBUS_SESSION_BUS_ADDRESS": f"unix:path={self.runtime}/bus",
+            "TOMAT_RUNTIME_DIR": str(self.runtime / "labwc-tomat"),
+            "TOMAT_CONFIG": str(self.config), "TOKIO_WORKER_THREADS": "2",
+        }
+
+    def run(self, argv: list[str], *, timeout: float = 10, check: bool = True) -> subprocess.CompletedProcess:
+        result = subprocess.run(argv, env=self.env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, timeout=timeout, check=False)
+        if len(result.stdout) + len(result.stderr) > MAX_CONFIG:
+            raise Error("command returned excessive output")
+        if check and result.returncode:
+            detail = result.stderr.strip()[:1024] or result.stdout.strip()[:1024]
+            raise Error(f"{Path(argv[0]).name} failed: {detail}")
+        return result
+
+    @contextlib.contextmanager
+    def locked(self):
+        # Outside RuntimeDirectory: systemd may remove the latter on final stop.
+        # O_NONBLOCK refuses a malicious FIFO without waiting for another end.
+        fd = os.open(self.runtime / "labwc-tomat-control.lock",
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.uid
+                    or info.st_mode & 0o077 or info.st_nlink != 1):
+                raise Error("unsafe Tomat controller lock")
+            deadline = time.monotonic() + 12
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise Error("another Tomat control operation is still in progress")
+                    time.sleep(0.05)
+            yield
+        finally:
+            os.close(fd)
+
+    @contextlib.contextmanager
+    def config_file(self):
+        directory_fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            fd = os.open("config.toml", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                         dir_fd=directory_fd)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.uid
+                        or info.st_mode & 0o022 or info.st_size > MAX_CONFIG or info.st_nlink != 1):
+                    raise Error("unsafe Tomat config type, owner, permissions or size")
+                blob = stream.read(MAX_CONFIG + 1)
+            text = blob.decode("utf-8")
+            validate_config(text)
+            yield directory_fd, info, text
+        finally:
+            os.close(directory_fd)
+
+    def show(self) -> dict[str, str]:
+        fields = "LoadState,ActiveState,Transient,Description,MainPID"
+        result = self.run([SYSTEMCTL, "--user", "show", f"--property={fields}", UNIT], check=False)
+        values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        if not values.get("LoadState"):
+            raise Error("cannot query the desktop user manager")
+        return values
+
+    @staticmethod
+    def owned(values: dict[str, str]) -> None:
+        if values.get("Transient") != "yes" or values.get("Description") != DESCRIPTION:
+            raise Error(f"refusing to control an unrelated/static unit named {UNIT}")
+
+    def session_ready(self) -> None:
+        self.run([SYSTEMCTL, "--user", "is-active", "--quiet", TARGET])
+        result = self.run([SYSTEMCTL, "--user", "is-active", "--quiet", "tomat.service"], check=False)
+        if result.returncode == 0:
+            raise Error("the unscoped tomat.service is already active; refusing a competing daemon")
+
+    def ready(self, pid: int) -> None:
+        directory = self.runtime / "labwc-tomat"
+        check_directory(directory, self.uid, private=True)
+        path = directory / "tomat.sock"
+        info = path.lstat()
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != self.uid:
+            raise Error("unsafe Tomat socket")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1)
+            client.connect(str(path))
+            peer_pid, peer_uid, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if peer_uid != self.uid or peer_pid != pid or pid <= 0:
+                raise Error("Tomat socket does not belong to the managed daemon")
+            client.sendall(b'{"command":"status","args":null}\n')
+            data = bytearray()
+            while b"\n" not in data:
+                part = client.recv(4096)
+                if not part or len(data) + len(part) > MAX_CONFIG:
+                    raise Error("invalid or oversized Tomat readiness response")
+                data.extend(part)
+            response = json.loads(data.split(b"\n", 1)[0])
+            if not isinstance(response, dict) or response.get("success") is not True:
+                raise Error("Tomat daemon did not become ready")
+
+    def wait_ready(self) -> None:
+        deadline = time.monotonic() + 8
+        last_error = "not yet listening"
+        while time.monotonic() < deadline:
+            values = self.show()
+            self.owned(values)
+            if values.get("ActiveState") == "failed":
+                raise Error(f"{UNIT} failed; inspect journalctl --user -u {UNIT}")
+            try:
+                self.ready(int(values.get("MainPID", "0")))
+                self.session_ready()
+                return
+            except (OSError, ValueError, Error) as exc:
+                last_error = str(exc)
+                time.sleep(0.1)
+        raise Error(f"Tomat readiness timed out: {last_error}")
+
+    def ensure(self) -> None:
+        self.session_ready()
+        with self.config_file():
+            pass
+        values = self.show()
+        if values["LoadState"] == "not-found":
+            command = ["__INSTALLER_PATH_DIR_USR__/bin/systemd-run", "--user", "--quiet", f"--unit={UNIT}",
+                       "--service-type=exec", "--expand-environment=no"]
+            command += ["--property=" + prop for prop in PROPERTIES]
+            command += ["--setenv=" + key + "=" + value for key, value in self.env.items()]
+            # Deliberately NO --collect: failed units retain their start limit.
+            # Successful final stop still collects this transient unit normally.
+            command += ["--", TOMAT, "daemon", "run"]
+            self.run(command)
+        else:
+            self.owned(values)
+            if values.get("ActiveState") == "failed":
+                raise Error(f"{UNIT} is failed; repair it before systemctl --user reset-failed {UNIT}")
+            if values.get("ActiveState") == "inactive":
+                self.run([SYSTEMCTL, "--user", "start", UNIT])
+        self.wait_ready()
+
+    def setting(self, name: str) -> None:
+        with self.config_file() as (directory_fd, old_stat, text):
+            replacement, message = change_setting(text, name)
+            temporary = ".config.toml." + secrets.token_hex(12)
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                         0o600, dir_fd=directory_fd)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(replacement.encode("utf-8"))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                current = os.stat("config.toml", dir_fd=directory_fd, follow_symlinks=False)
+                if ((current.st_dev, current.st_ino, current.st_mtime_ns, current.st_size)
+                        != (old_stat.st_dev, old_stat.st_ino, old_stat.st_mtime_ns, old_stat.st_size)):
+                    raise Error("config changed concurrently; no settings were overwritten")
+                os.replace(temporary, "config.toml", src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+                os.fsync(directory_fd)
+            finally:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(temporary, dir_fd=directory_fd)
+        # Upstream reads notification/sound/hooks at daemon startup, not SIGHUP.
+        self.owned(self.show())
+        self.run([SYSTEMCTL, "--user", "restart", UNIT])
+        self.wait_ready()
+        self.notify_setting(message)
+
+    def notify_setting(self, message: str) -> None:
+        # Notification delivery is independent of the completed setting change.
+        try:
+            self.run(["__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-notification-send", "--once",
+                      "--app-name=Tomat", "--urgency=low", "--category=tomat.settings",
+                      "--", "Tomat", message], timeout=5)
+        except (Error, OSError, subprocess.SubprocessError):
+            print("labwc-tomat: notification delivery failed", file=sys.stderr)
+        print(message)
+
+    def reverse_enabled(self, directory_fd: int | None = None) -> bool:
+        # Presence of this private, empty menu-preference marker means reverse.
+        # The GTK popup reads the same fixed leaf; upstream config is untouched.
+        path = "reverse.enabled" if directory_fd is not None else self.directory / "reverse.enabled"
+        try:
+            info = os.stat(path, dir_fd=directory_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.uid
+                or info.st_mode & 0o022 or info.st_nlink != 1):
+            raise Error("unsafe Tomat reverse preference")
+        return True
+
+    def toggle_reverse(self) -> None:
+        # Called under the existing control lock. Atomic presence changes let
+        # the next popup/start observe either the previous or the new setting.
+        directory_fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            enabled = not self.reverse_enabled(directory_fd)
+            if enabled:
+                descriptor = os.open("reverse.enabled", os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                                     | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=directory_fd)
+                try:
+                    os.fsync(descriptor)
+                finally:
+                    os.close(descriptor)
+            else:
+                os.unlink("reverse.enabled", dir_fd=directory_fd)
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+        self.notify_setting("Reverse presets " + ("enabled" if enabled else "disabled"))
+
+    def custom_start(self) -> bool:
+        """Choose bounded per-session values; never edit the persistent config."""
+        display = os.environ.get("WAYLAND_DISPLAY", "")
+        if not re.fullmatch(r"wayland-[0-9]+", display):
+            raise Error("no managed Wayland display is available")
+        environment = dict(self.env, WAYLAND_DISPLAY=display,
+                           XDG_SESSION_TYPE="wayland", LABWC_SESSION_OWNER="desktop",
+                           LABWC_SESSION_APP="1")
+        selected = {}
+        for name, prompt in (("work", "Tomat Custom · work time"),
+                             ("break", "Tomat Custom · short break"),
+                             ("long_break", "Tomat Custom · long break"),
+                             ("sessions", "Tomat Custom · sessions before long break")):
+            rows = CUSTOM_CHOICES[name]
+            payload = ("\n".join(label for label, _value in rows) + "\n").encode("utf-8")
+            result = subprocess.run(
+                [FUZZEL, "action", "--dmenu", f"--prompt={prompt}"], input=payload,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=environment,
+                timeout=20, check=False,
+            )
+            if result.returncode == 1:
+                # fuzzel status 1 is an ordinary dismissal.  Keep the
+                # transient launcher out of systemd's failed-unit state.
+                return False
+            if result.returncode != 0:
+                raise Error("Tomat Custom selection was cancelled")
+            if len(result.stdout) > MAX_CUSTOM_SELECTION:
+                raise Error("Tomat Custom selection exceeded its output budget")
+            choice = result.stdout.decode("utf-8", "strict").strip()
+            values = dict(rows)
+            if choice not in values:
+                raise Error("Tomat Custom returned an invalid selection")
+            selected[name] = values[choice]
+        command = [TOMAT, "--quiet", "start", "--work", selected["work"],
+                   "--break", selected["break"], "--long-break", selected["long_break"],
+                   "--sessions", selected["sessions"]]
+        os.execve(TOMAT, command, self.env)
+        return True
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] not in {"watch", "ensure", "start", "toggle", "skip", "stop", "settings", "config", "custom"}:
+        raise Error("usage: labwc-tomat watch|ensure|start [default|25|50|90|test]|toggle|skip|stop|settings notifications|sounds|overlays|reverse|config|custom")
+    action = argv[0]
+    if action == "start":
+        if len(argv) > 2 or (len(argv) == 2 and argv[1] not in PRESETS):
+            raise Error("invalid Tomat start preset")
+    elif action == "settings":
+        if len(argv) != 2 or argv[1] not in {"notifications", "sounds", "overlays", "reverse"}:
+            raise Error("invalid Tomat settings action")
+    elif len(argv) != 1:
+        raise Error("unexpected Tomat arguments")
+    context = Context()
+    if action == "config":
+        # Opening a broken file for repair must not require successful TOML parse
+        # or daemon startup. Use the same managed terminal editor as the
+        # Wayscriber configuration action; this keeps the editing surface
+        # consistent and native Wayland, never Xwayland.
+        context.session_ready()
+        display = os.environ.get("WAYLAND_DISPLAY", "")
+        if not re.fullmatch(r"wayland-[0-9]+", display):
+            raise Error("no managed Wayland display is available")
+        environment = dict(
+            context.env,
+            WAYLAND_DISPLAY=display,
+            XDG_SESSION_TYPE="wayland",
+            LABWC_SESSION_OWNER="desktop",
+            LABWC_SESSION_APP="1",
+        )
+        os.execve(
+            "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-terminal",
+            ["__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-terminal", "--micro", str(context.config)],
+            environment,
+        )
+    if action == "custom":
+        context.ensure()
+        if not context.custom_start():
+            return 0
+    with context.locked():
+        if action == "settings" and argv[1] == "reverse":
+            context.toggle_reverse()
+            return 0
+        context.ensure()
+        if action == "settings":
+            context.setting(argv[1])
+            return 0
+        if action == "start":
+            values = preset_values(argv[1] if len(argv) == 2 else "default", context.reverse_enabled())
+    if action == "ensure":
+        return 0
+    if action == "watch":
+        # Exec the read-only status worker after the existing controller has
+        # validated the session, ensured the daemon and released its lock.
+        # Theme values remain rendered data, not baked into the ELF.
+        watcher = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-tomat-watch"
+        palette = json.dumps({
+            "phase": STATUS_ICONS, "state": STATE_ICONS,
+            "error": ("__THEME_WAYBAR_BUTTON_TOMAT_ERROR_ICON_GLYPH__",
+                      "__THEME_WAYBAR_BUTTON_TOMAT_ERROR_ICON_COLOR__"),
+        }, ensure_ascii=False, separators=(",", ":"))
+        os.execve(watcher, [watcher, "--palette", palette], context.env)
+        return 1
+    elif action == "start":
+        command = [TOMAT, "--quiet", "start"]
+        if values:
+            command += ["--work", values[0], "--break", values[1]]
+    else:
+        command = [TOMAT, "--quiet", action]
+    # CLI controls connect only; they never invoke `daemon start` or stop PIDs.
+    os.execve(TOMAT, command, context.env)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except (Error, OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"labwc-tomat: {exc}", file=sys.stderr)
+        if sys.argv[1:2] == ["watch"]:
+            print(json.dumps({"text": icon_markup("__THEME_WAYBAR_BUTTON_TOMAT_ERROR_ICON_GLYPH__",
+                "__THEME_WAYBAR_BUTTON_TOMAT_ERROR_ICON_COLOR__") + " !",
+                "class": "error", "tooltip": escaped_status_text(str(exc)[:1024])}), flush=True)
+        raise SystemExit(1)

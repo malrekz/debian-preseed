@@ -1,0 +1,145 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""Private firewall menu. Navigation never owns privileged rule mutations."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+
+from labwc_managed_app.integrity import IntegrityError, system_owner
+
+import labwc_desktop_runtime as desktop_runtime
+from labwc_firewall.state import load_state
+from labwc_firewall.validation import FirewallError, validate_rule_fields
+
+PICKER = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-fuzzel"
+ACTION = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-firewall-action"
+STATE_FILE = Path("__INSTALLER_PATH_DIR_ETC__/nftables/firewall-security.rules")
+BACK = "← Back"
+CONFIRM = "Apply validated firewall change"
+TOKEN = "confirmed-firewall-action"
+
+
+def confirm_firewall_change(prompt: str) -> bool:
+    return desktop_runtime.choose_menu(prompt, ["Cancel", CONFIRM]) == CONFIRM
+
+
+def rule_rows() -> dict[str, str]:
+    # The installed state is root-published atomically. Reuse its canonical
+    # grammar, duplicate checks and rule/byte limits instead of an AWK view.
+    info = STATE_FILE.lstat()
+    if (not stat.S_ISREG(info.st_mode) or (info.st_uid, info.st_gid) != system_owner()
+            or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o644):
+        raise FirewallError("unsafe managed firewall state")
+    rows = {}
+    for rule in load_state(STATE_FILE):
+        label = (f"{rule.rule_id}  {rule.direction} {rule.verdict} "
+                 f"{rule.protocol} port {rule.port} scope={rule.scope}")
+        if rule.cidr != "-":
+            label += f" cidr={rule.cidr}"
+        rows[label] = rule.rule_id
+    return rows
+
+
+def run_firewall_action(*argv: str) -> int:
+    # Authentication and the privileged transaction are deliberately not
+    # subject to a menu timeout. Keep the existing polkit/root worker boundary;
+    # neither retry a mutation nor turn uncertain termination into success.
+    result = desktop_runtime.run([ACTION, *argv], timeout=None, interactive=True,
+                                 env=dict(os.environ, LABWC_MENU_ACTION_WAIT="1"))
+    status = result.returncode
+    if status == 75:
+        raise SystemExit(75)
+    if status:
+        print(f"warning: firewall action returned status {status}: {argv[0]}", file=sys.stderr)
+    return status
+
+
+def add_rule(direction: str, verdict: str, scope: str) -> None:
+    protocol = desktop_runtime.choose_menu("Protocol", ["TCP", "UDP", "Cancel"])
+    if protocol not in ("TCP", "UDP"):
+        return
+    port = desktop_runtime.choose_menu("Port number (1-65535)", [], text_input=True)
+    if not port:
+        return
+    cidr = "-"
+    if scope == "ip":
+        cidr = desktop_runtime.choose_menu("IPv4 or IPv6 address/CIDR", [], text_input=True)
+        if not cidr:
+            return
+    # Show exactly the normalized request the existing action validates again.
+    direction, verdict, protocol, port, scope, cidr = validate_rule_fields(
+        direction, verdict, protocol.lower(), port, scope, cidr)
+    summary = f"{verdict} {direction} {protocol}/{port} scope={scope}"
+    if cidr != "-":
+        summary += f" cidr={cidr}"
+    if confirm_firewall_change(summary):
+        run_firewall_action("add-rule", direction, verdict, protocol, str(port), scope, cidr, TOKEN)
+
+
+def traffic_menu(direction: str) -> None:
+    title = direction.capitalize()
+    preposition, any_label = ("from", "Any Source") if direction == "incoming" else ("to", "Any Destination")
+    routes = {
+        f"{verdict.capitalize()} {title} Port {preposition} {label}": (direction, verdict, scope)
+        for verdict in ("allow", "block")
+        for label, scope in ((any_label, "any"), ("LAN", "lan"), ("IP/CIDR", "ip"))
+    }
+    while True:
+        selection = desktop_runtime.choose_menu(f"Firewall — {title} Traffic", [*routes, BACK])
+        if selection in (None, BACK):
+            return
+        try:
+            add_rule(*routes[selection])
+        except FirewallError as error:
+            print(f"warning: {error}", file=sys.stderr)
+
+
+def managed_rules_menu() -> None:
+    while True:
+        selection = desktop_runtime.choose_menu("Firewall — Status & Managed Rules",
+                           ["Show Firewall Status", "Remove Managed Firewall Rule",
+                            "Reset Managed Firewall Rules", BACK])
+        if selection in (None, BACK):
+            return
+        if selection == "Show Firewall Status":
+            run_firewall_action("status")
+        elif selection == "Remove Managed Firewall Rule":
+            rows = rule_rows()
+            if not rows:
+                continue
+            selected = desktop_runtime.choose_menu("Remove managed firewall rule", list(rows))
+            if selected is not None and confirm_firewall_change(f"Remove {rows[selected]}"):
+                run_firewall_action("remove-rule", rows[selected], TOKEN)
+        elif confirm_firewall_change("Remove every managed firewall rule"):
+            run_firewall_action("reset-rules", TOKEN)
+
+
+def main(argv: list[str]) -> int:
+    if argv:
+        raise FirewallError("usage: labwc-firewall-menu")
+    if os.getuid() == 0 or os.geteuid() != os.getuid():
+        raise FirewallError("labwc-firewall-menu must run as the logged-in desktop user")
+    for path in (PICKER, ACTION):
+        if not os.access(path, os.X_OK):
+            raise FirewallError(f"required desktop helper is unavailable: {path}")
+    handlers = {
+        "⮞ Status & Managed Rules": managed_rules_menu,
+        "⮞ Incoming Traffic": lambda: traffic_menu("incoming"),
+        "⮞ Outgoing Traffic": lambda: traffic_menu("outgoing"),
+    }
+    while True:
+        choice = desktop_runtime.choose_menu("Endpoint Security — Firewall Security", [*handlers, BACK])
+        if choice in (None, BACK):
+            return 0
+        handlers[choice]()
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except (FirewallError, IntegrityError, OSError, UnicodeError, subprocess.TimeoutExpired) as error:
+        print(f"fatal: {error}", file=sys.stderr)
+        raise SystemExit(1)

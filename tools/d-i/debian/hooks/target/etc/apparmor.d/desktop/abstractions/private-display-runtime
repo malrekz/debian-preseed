@@ -1,0 +1,26 @@
+# Managed by unattended-installer.
+# Additional fixed private compositor/server assets and namespace-local sockets.
+# Never include in a host-display or host-network payload domain.
+
+#include <abstractions/base>
+__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-private-xwayland mrix,
+__INSTALLER_PATH_DIR_USR_BIN__/labwc mrix,
+__INSTALLER_PATH_DIR_ETC__/labwc/private-display/ r,
+__INSTALLER_PATH_DIR_ETC__/labwc/private-display/{rc.xml,menu.xml,autostart,environment} r,
+__INSTALLER_PATH_DIR_OPT__/xwayland/{,usr/,usr/bin/,usr/lib/,usr/lib/xkbcomp-overlay/,usr/lib/xorg/} r,
+__INSTALLER_PATH_DIR_OPT__/xwayland/usr/bin/Xwayland rix,
+__INSTALLER_PATH_DIR_OPT__/xwayland/usr/bin/xkbcomp r,
+__INSTALLER_PATH_DIR_OPT__/xwayland/usr/lib/xkbcomp-overlay/xkbcomp r,
+__INSTALLER_PATH_DIR_OPT__/xwayland/usr/lib/x86_64-linux-gnu/{,lib*.so*} mr,
+__INSTALLER_PATH_DIR_OPT__/xwayland/usr/lib/xorg/protocol.txt r,
+__INSTALLER_PATH_DIR_USR_SHARE__/xkb/{,**} r,
+owner __INSTALLER_PATH_DIR_TMP__/{,labwc-private-display/,labwc-private-display/**} rwkl,
+owner __INSTALLER_PATH_DIR_TMP__/{.X11-unix/,.X11-unix/X[0-9]*,.X[0-9]*-lock,.tX[0-9]*-lock} rwkl,
+owner __INSTALLER_PATH_DIR_TMP__/xkb-*/{,**} rwkl,
+owner __INSTALLER_PATH_DIR_TMP__/*.xkm rwkl,
+__INSTALLER_PATH_DIR_USR_BIN__/xkbcomp mrix,
+owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/ r,
+owner __INSTALLER_PATH_DIR_TMP__/ rw,
+__INSTALLER_PATH_DIR_DEV__/dri/{,**} r,
+owner @{PROC}/@{pid}/attr/apparmor/current r,
+unix,

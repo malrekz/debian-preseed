@@ -1,0 +1,46 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""Private read-only account navigation; the Perl action validates execution."""
+import os
+import subprocess
+import sys
+
+import labwc_desktop_runtime as desktop_runtime
+
+ACTION = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-security-action"
+BACK = "← Back"
+ACTIONS = {
+    "List User Accounts": "list-users",
+    "List Non-Sudo Users": "list-non-sudo-users",
+    "List Groups": "list-groups",
+    "List Sudo Administrators": "list-sudo-administrators",
+    "List Accounts Without Password": "list-passwordless-accounts",
+    "Audit Sudo Access": "audit-sudo-access",
+}
+
+
+def main(argv):
+    if argv:
+        return 64
+    if os.getuid() == 0 or os.geteuid() != os.getuid():
+        raise desktop_runtime.HelperError("account menu requires the logged-in desktop user")
+    if not os.access(ACTION, os.X_OK):
+        raise desktop_runtime.HelperError("account action helper is unavailable")
+    while True:
+        selection = desktop_runtime.choose_menu("Users & Groups", [*ACTIONS, BACK])
+        if selection in (None, BACK):
+            return 0
+        result = desktop_runtime.run([ACTION, ACTIONS[selection]], timeout=None,
+                                     interactive=True, env=dict(os.environ, LABWC_MENU_ACTION_WAIT="1"))
+        if result.returncode in (3, 75):
+            return result.returncode
+        if result.returncode:
+            print(f"warning: account action returned status {result.returncode}: {ACTIONS[selection]}",
+                  file=sys.stderr)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"fatal: {error}", file=sys.stderr)
+        raise SystemExit(1)

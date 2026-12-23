@@ -1,0 +1,61 @@
+[Unit]
+Description=Apply managed AppArmor profile modes
+Documentation=man:apparmor(7) man:aa-enforce(8) man:aa-complain(8)
+Requires=apparmor.service
+After=apparmor.service
+Before=systemd-user-sessions.service display-manager.service multi-user.target
+ReloadPropagatedFrom=apparmor.service
+
+ConditionSecurity=apparmor
+ConditionPathExists=__INSTALLER_PATH_DIR_ETC__/apparmor/modes.conf
+ConditionFileIsExecutable=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apparmor-modes-run
+
+[Service]
+Type=oneshot
+# The helper is already governed by the apparmor-modes profile.
+# Its writable policy and cache trees are explicitly declared below, so the
+# command must remain inside this unit's filesystem namespace.
+ExecStart=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apparmor-modes-run
+# A matching label/mode does not prove that changed rules are loaded.
+ExecReload=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apparmor-modes-run --force-reload
+RemainAfterExit=yes
+TimeoutStartSec=2min
+TimeoutStopSec=15s
+
+SyslogIdentifier=apparmor-modes
+StandardOutput=journal
+StandardError=journal
+
+User=root
+Group=root
+UMask=0077
+
+# The managed helper profile deliberately transitions into the package-owned
+# AppArmor mode and parser tools. NoNewPrivileges would reject those transitions.
+NoNewPrivileges=false
+PrivateDevices=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+# AppArmor policy loading writes only the securityfs control files beneath
+# this path. Keep every other kernel-tunable path read-only.
+ReadWritePaths=__INSTALLER_PATH_DIR_SYS__/kernel/security/apparmor
+ReadWritePaths=__INSTALLER_PATH_DIR_ETC__/apparmor.d __INSTALLER_PATH_DIR_VAR_LIB__/apparmor/cache
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelTunables=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

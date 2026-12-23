@@ -1,0 +1,16 @@
+#!/bin/sh
+# Last managed finish hook before Debian's 95umount. Archive both complete
+# streams, not the bounded live-log excerpts. Keep credentials redacted.
+set -eu
+umask 077
+runtime=${INSTALLER_RUNTIME_DIR:-/tmp/install-runtime}
+. "$runtime/bootstrap/common-lib.sh" || exit $?
+installer_target_context_init || exit 1
+installer_load_data_env "$DIR_INSTALLER_ENV/host.env" || exit 1
+dest=$(installer_target_log_dir) || exit 1
+[ "$dest" = "$TARGET_ROOT$DIR_VAR_LIB_INSTALLER_STATE" ] || exit 1
+# Use the same publication owner as checkpoints and fatal-error recovery.
+if ! installer_persist_diagnostics strict; then
+  printf '%s\n' 'finish-install: cannot safely archive installer-state diagnostics' >&2
+  exit 1
+fi

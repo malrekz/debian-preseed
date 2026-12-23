@@ -1,0 +1,125 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/luajit -E
+-- Fixed, read-only Waybar launcher-state reader. No shell, external command,
+-- user module, JSON dependency or interpreter startup hook. Linux statx
+-- provides a stable layout on both supported 64-bit Debian architectures.
+package.path, package.cpath = "", ""
+local ffi = require("ffi")
+local bit = require("bit")
+-- This is a tiny one-shot reader: trace compilation cannot amortize its cost.
+jit.off()
+
+ffi.cdef[[
+typedef struct {
+  int64_t sec; uint32_t nsec; int32_t reserved;
+} marker_time;
+typedef struct {
+  uint32_t mask, blksize; uint64_t attributes;
+  uint32_t nlink, uid, gid; uint16_t mode, spare0;
+  uint64_t ino, size, blocks, attributes_mask;
+  marker_time atime, btime, ctime, mtime;
+  uint32_t rdev_major, rdev_minor, dev_major, dev_minor;
+  uint64_t spare[14];
+} marker_statx;
+int statx(int dirfd, const char *path, int flags, unsigned int mask, marker_statx *buf);
+int openat(int dirfd, const char *path, int flags, ...);
+int close(int fd);
+long read(int fd, void *buf, unsigned long count);
+unsigned int getuid(void);
+unsigned int geteuid(void);
+int close_range(unsigned int first, unsigned int last, int flags);
+]]
+local C, band = ffi.C, bit.band
+local AT_FDCWD, AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW = -100, 0x1000, 0x100
+local STATX_BASIC_STATS = 0x7ff
+local O_CLOEXEC, O_NONBLOCK = 0x80000, 0x800
+local directory_flag, nofollow_flag
+if ffi.arch == "x64" then
+  directory_flag, nofollow_flag = 0x10000, 0x20000
+else
+  error("unsupported launcher-state architecture", 0)
+end
+
+local function metadata(fd, name, flags)
+  local info = ffi.new("marker_statx[1]")
+  if C.statx(fd, name, flags, STATX_BASIC_STATS, info) ~= 0
+      or band(info[0].mask, STATX_BASIC_STATS) ~= STATX_BASIC_STATS then
+    return nil
+  end
+  return info
+end
+
+local function same(a, b)
+  return a.dev_major == b.dev_major and a.dev_minor == b.dev_minor
+    and a.ino == b.ino and a.mode == b.mode and a.uid == b.uid
+    and a.nlink == b.nlink and a.size == b.size
+    and a.ctime.sec == b.ctime.sec and a.ctime.nsec == b.ctime.nsec
+    and a.mtime.sec == b.mtime.sec and a.mtime.nsec == b.mtime.nsec
+end
+
+local function marker_active(dirfd, name, uid)
+  local fd = C.openat(dirfd, name, O_CLOEXEC + O_NONBLOCK + nofollow_flag)
+  if fd < 0 then return false end
+  local info = metadata(fd, "", AT_EMPTY_PATH)
+  if not info or info[0].mode ~= 0x8180 or info[0].uid ~= uid
+      or info[0].nlink ~= 1 or info[0].size < 2 or info[0].size > 32 then
+    C.close(fd)
+    return false
+  end
+  -- Read no more than 33 bytes, accounting for EINTR and short reads.
+  local buffer, total, attempts = ffi.new("char[33]"), 0, 0
+  while total < 33 do
+    attempts = attempts + 1
+    if attempts > 64 then C.close(fd); return false end
+    local n = tonumber(C.read(fd, buffer + total, 33 - total))
+    if n < 0 then
+      if ffi.errno() ~= 4 then C.close(fd); return false end
+    elseif n == 0 then
+      break
+    else
+      total = total + n
+    end
+  end
+  local after = metadata(fd, "", AT_EMPTY_PATH)
+  C.close(fd)
+  local current = metadata(dirfd, name, AT_SYMLINK_NOFOLLOW)
+  if not after or not current or total ~= tonumber(info[0].size)
+      or not same(info[0], after[0]) or not same(info[0], current[0]) then
+    return false
+  end
+  local pid = ffi.string(buffer, total):match("^([0-9]+)\n$")
+  -- The existing marker protocol is a positive decimal PID. It is advisory
+  -- display state, not permission to signal or inspect another process.
+  return pid ~= nil and pid:find("[1-9]") ~= nil
+end
+
+local function active(uid)
+  local runtime = "__INSTALLER_PATH_DIR_RUN_USER__/" .. tostring(uid)
+  local dirfd = C.openat(AT_FDCWD, runtime, O_CLOEXEC + directory_flag + nofollow_flag)
+  if dirfd < 0 then return false end
+  local info = metadata(dirfd, "", AT_EMPTY_PATH)
+  local result = false
+  if info and info[0].mode == 0x41c0 and info[0].uid == uid then
+    result = marker_active(dirfd, "labwc-fuzzel.pid", uid)
+          or marker_active(dirfd, "labwc-main-menu.pid", uid)
+  end
+  C.close(dirfd)
+  return result
+end
+
+local uid = C.getuid()
+if #arg ~= 0 or uid == 0 or C.geteuid() ~= uid
+    or ffi.sizeof("marker_statx") ~= 256 then
+  io.stderr:write("labwc-waybar-launcher-state: invalid invocation\n")
+  os.exit(1)
+end
+-- Use the same descriptor boundary as the existing status trampoline. No
+-- procfs enumeration or fallback that leaves an inherited descriptor open.
+if C.close_range(3, 0xffffffff, 0) ~= 0 then
+  io.stderr:write("labwc-waybar-launcher-state: cannot close inherited descriptors\n")
+  os.exit(1)
+end
+if active(uid) then
+  io.write('{"text":"Menu","class":"active","tooltip":"Main menu is open"}\n')
+else
+  io.write('{"text":"Menu","class":"idle","tooltip":"Main menu"}\n')
+end

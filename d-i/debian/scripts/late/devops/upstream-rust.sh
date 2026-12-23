@@ -257,7 +257,8 @@ except BaseException:
   fi
   if [ "$devops_mode" = offline ]; then
     # Native npm/build subprocesses must not bypass the offline downloader.
-    set -- __INSTALLER_PATH_DIR_USR_BIN__/unshare --net -- \
+    devops_unshare=$(target_real_unshare_command) || exit $?
+    set -- "$devops_unshare" --net -- \
       __INSTALLER_PATH_DIR_USR_BIN__/python3 -I -B "$helper_target_path" "$@" --offline
   else
     set -- __INSTALLER_PATH_DIR_USR_BIN__/python3 -I -B "$helper_target_path" "$@"

@@ -1,0 +1,190 @@
+/* Waybar system button rules. Native theme values remain editable per mapping. */
+
+#custom-system {
+  color: __THEME_WAYBAR_BUTTON_SYSTEM_NORMAL_ICON_COLOR__;
+  font-family: "__THEME_WAYBAR_ICON_FONT_FAMILY__", "__THEME_WAYBAR_LEGACY_ICON_FONT_FAMILY__", "__THEME_WAYBAR_FALLBACK_SYMBOL_FONT_FAMILY__", "__THEME_WAYBAR_SYMBOL_FONT_FAMILY__";
+  font-weight: __THEME_WAYBAR_FONT_WEIGHT_HEAVY__;
+}
+
+#quick-controls #bluetooth {
+  border-style: __THEME_WAYBAR_BORDER_STYLE__;
+  border-color: __THEME_WAYBAR_BUTTON_BLUETOOTH_NORMAL_OUTLINE_COLOR__;
+  background: __THEME_WAYBAR_BUTTON_BLUETOOTH_NORMAL_BACKGROUND_COLOR__;
+}
+
+#quick-controls box:hover > #bluetooth, #quick-controls widget:hover > #bluetooth, #quick-controls eventbox:hover > #bluetooth, #quick-controls #bluetooth:hover {
+  background: __THEME_WAYBAR_BUTTON_BLUETOOTH_HOVER_BACKGROUND_COLOR__;
+  border-color: __THEME_WAYBAR_BUTTON_BLUETOOTH_HOVER_OUTLINE_COLOR__;
+  box-shadow: inset 0 0 0 2px __THEME_WAYBAR_BUTTON_BLUETOOTH_HOVER_OUTLINE_COLOR__,
+              inset 0 0 8px 1px __THEME_WAYBAR_BUTTON_BLUETOOTH_HOVER_OUTLINE_COLOR__;
+}
+
+#bluetooth {
+  color: __THEME_WAYBAR_BUTTON_BLUETOOTH_ENABLED_ICON_COLOR__;
+  font-weight: __THEME_WAYBAR_FONT_WEIGHT_EMPHASIS__;
+}
+
+#bluetooth.off {
+  color: __THEME_WAYBAR_BUTTON_BLUETOOTH_DISABLED_ICON_COLOR__;
+}
+
+#bluetooth.no-controller {
+  color: __THEME_WAYBAR_BUTTON_BLUETOOTH_UNAVAILABLE_ICON_COLOR__;
+}
+
+#bluetooth.connected {
+  color: __THEME_WAYBAR_BUTTON_BLUETOOTH_CONNECTED_ICON_COLOR__;
+}
+
+#quick-controls #custom-screenshot {
+  border-style: __THEME_WAYBAR_BORDER_STYLE__;
+  border-color: __THEME_WAYBAR_BUTTON_SCREENSHOT_NORMAL_OUTLINE_COLOR__;
+  background: __THEME_WAYBAR_BUTTON_SCREENSHOT_NORMAL_BACKGROUND_COLOR__;
+}
+
+#quick-controls box:hover > #custom-screenshot, #quick-controls widget:hover > #custom-screenshot, #quick-controls eventbox:hover > #custom-screenshot, #quick-controls #custom-screenshot:hover {
+  background: __THEME_WAYBAR_BUTTON_SCREENSHOT_HOVER_BACKGROUND_COLOR__;
+  border-color: __THEME_WAYBAR_BUTTON_SCREENSHOT_HOVER_OUTLINE_COLOR__;
+  box-shadow: inset 0 0 0 2px __THEME_WAYBAR_BUTTON_SCREENSHOT_HOVER_OUTLINE_COLOR__,
+              inset 0 0 8px 1px __THEME_WAYBAR_BUTTON_SCREENSHOT_HOVER_OUTLINE_COLOR__;
+}
+
+#custom-screenshot {
+  color: __THEME_WAYBAR_BUTTON_SCREENSHOT_IDLE_ICON_COLOR__;
+  font-weight: __THEME_WAYBAR_FONT_WEIGHT_EMPHASIS__;
+}
+
+#custom-screenshot.recording {
+  color: __THEME_WAYBAR_BUTTON_SCREENSHOT_RECORDING_ICON_COLOR__;
+}
+
+box:hover > #custom-screenshot:not(.recording), widget:hover > #custom-screenshot:not(.recording), eventbox:hover > #custom-screenshot:not(.recording), #custom-screenshot:not(.recording):hover {
+  color: __THEME_WAYBAR_BUTTON_SCREENSHOT_IDLE_HOVER_ICON_COLOR__;
+}
+
+box:hover > #custom-screenshot.recording, widget:hover > #custom-screenshot.recording, eventbox:hover > #custom-screenshot.recording, #custom-screenshot.recording:hover {
+  color: __THEME_WAYBAR_BUTTON_SCREENSHOT_RECORDING_HOVER_ICON_COLOR__;
+}
+
+#quick-controls {
+  background: __THEME_WAYBAR_QUICK_CONTROLS_CONTAINER_NORMAL_BACKGROUND_COLOR__;
+  border-style: __THEME_WAYBAR_BORDER_STYLE__;
+  border-color: __THEME_WAYBAR_QUICK_CONTROLS_CONTAINER_NORMAL_OUTLINE_COLOR__;
+  color: __THEME_WAYBAR_QUICK_CONTROLS_CONTAINER_NORMAL_TEXT_COLOR__;
+}
+
+/* The drawer is one wide control; child hit targets remain separate but do
+ * not draw seams between their normal states. */
+#quick-controls .drawer-child {
+  margin-left: 0;
+  margin-right: 0;
+  border-radius: 0;
+  border-color: __THEME_WAYBAR_QUICK_CONTROLS_CONTAINER_NORMAL_BACKGROUND_COLOR__;
+}
+
+#quick-controls #custom-system {
+  border-style: __THEME_WAYBAR_BORDER_STYLE__;
+  border-width: 0;
+  border-color: __THEME_WAYBAR_BUTTON_SYSTEM_NORMAL_OUTLINE_COLOR__;
+  background: __THEME_WAYBAR_BUTTON_SYSTEM_NORMAL_BACKGROUND_COLOR__;
+}
+
+#quick-controls #network {
+  border-style: __THEME_WAYBAR_BORDER_STYLE__;
+  border-color: __THEME_WAYBAR_BUTTON_NETWORK_NORMAL_OUTLINE_COLOR__;
+  background: __THEME_WAYBAR_BUTTON_NETWORK_NORMAL_BACKGROUND_COLOR__;
+}
+
+#quick-controls #custom-keyboard {
+  border-style: __THEME_WAYBAR_BORDER_STYLE__;
+  border-color: __THEME_WAYBAR_BUTTON_KEYBOARD_NORMAL_OUTLINE_COLOR__;
+  background: __THEME_WAYBAR_BUTTON_KEYBOARD_NORMAL_BACKGROUND_COLOR__;
+}
+
+#quick-controls box:hover > #custom-system, #quick-controls widget:hover > #custom-system, #quick-controls eventbox:hover > #custom-system, #quick-controls #custom-system:hover {
+  background: __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_BACKGROUND_COLOR__;
+  border-color: __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_OUTLINE_COLOR__;
+  box-shadow: inset 0 0 0 2px __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_OUTLINE_COLOR__,
+              inset 0 0 8px 1px __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_OUTLINE_COLOR__;
+}
+
+#quick-controls.expanded #custom-system {
+  background: __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_BACKGROUND_COLOR__;
+  border-color: __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_OUTLINE_COLOR__;
+}
+
+#quick-controls box:hover > #network, #quick-controls widget:hover > #network, #quick-controls eventbox:hover > #network, #quick-controls #network:hover {
+  background: __THEME_WAYBAR_BUTTON_NETWORK_HOVER_BACKGROUND_COLOR__;
+  border-color: __THEME_WAYBAR_BUTTON_NETWORK_HOVER_OUTLINE_COLOR__;
+  box-shadow: inset 0 0 0 2px __THEME_WAYBAR_BUTTON_NETWORK_HOVER_OUTLINE_COLOR__,
+              inset 0 0 8px 1px __THEME_WAYBAR_BUTTON_NETWORK_HOVER_OUTLINE_COLOR__;
+}
+
+#quick-controls box:hover > #custom-keyboard, #quick-controls widget:hover > #custom-keyboard, #quick-controls eventbox:hover > #custom-keyboard, #quick-controls #custom-keyboard:hover {
+  background: __THEME_WAYBAR_BUTTON_KEYBOARD_HOVER_BACKGROUND_COLOR__;
+  border-color: __THEME_WAYBAR_BUTTON_KEYBOARD_HOVER_OUTLINE_COLOR__;
+  box-shadow: inset 0 0 0 2px __THEME_WAYBAR_BUTTON_KEYBOARD_HOVER_OUTLINE_COLOR__,
+              inset 0 0 8px 1px __THEME_WAYBAR_BUTTON_KEYBOARD_HOVER_OUTLINE_COLOR__;
+}
+
+#custom-keyboard {
+  color: __THEME_WAYBAR_BUTTON_KEYBOARD_US_ENGLISH_ICON_COLOR__;
+  font-weight: __THEME_WAYBAR_FONT_WEIGHT_EMPHASIS__;
+}
+
+#custom-keyboard.se {
+  color: __THEME_WAYBAR_BUTTON_KEYBOARD_SWEDISH_ICON_COLOR__;
+}
+
+#network.disconnected {
+  color: __THEME_WAYBAR_BUTTON_NETWORK_DISCONNECTED_ICON_COLOR__;
+}
+
+#network.disabled {
+  color: __THEME_WAYBAR_BUTTON_NETWORK_DISABLED_ICON_COLOR__;
+}
+
+#network.wifi {
+  color: __THEME_WAYBAR_BUTTON_NETWORK_WIFI_ICON_COLOR__;
+}
+
+#network.ethernet {
+  color: __THEME_WAYBAR_BUTTON_NETWORK_ETHERNET_ICON_COLOR__;
+}
+
+#network.linked {
+  color: __THEME_WAYBAR_BUTTON_NETWORK_LINKED_ICON_COLOR__;
+}
+
+#quick-controls #custom-settings {
+  border-style: __THEME_WAYBAR_BORDER_STYLE__;
+  border-width: 0;
+  border-color: __THEME_WAYBAR_BUTTON_SYSTEM_NORMAL_OUTLINE_COLOR__;
+  background: __THEME_WAYBAR_BUTTON_SYSTEM_NORMAL_BACKGROUND_COLOR__;
+  color: __THEME_WAYBAR_BUTTON_SETTINGS_NORMAL_ICON_COLOR__;
+  font-family: "__THEME_WAYBAR_ICON_FONT_FAMILY__", "__THEME_WAYBAR_LEGACY_ICON_FONT_FAMILY__", "__THEME_WAYBAR_FALLBACK_SYMBOL_FONT_FAMILY__", "__THEME_WAYBAR_SYMBOL_FONT_FAMILY__";
+  font-weight: __THEME_WAYBAR_FONT_WEIGHT_HEAVY__;
+}
+
+#quick-controls box:hover > #custom-settings, #quick-controls widget:hover > #custom-settings, #quick-controls eventbox:hover > #custom-settings, #quick-controls #custom-settings:hover {
+  background: __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_BACKGROUND_COLOR__;
+  border-color: __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_OUTLINE_COLOR__;
+  box-shadow: inset 0 0 0 2px __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_OUTLINE_COLOR__,
+              inset 0 0 8px 1px __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_OUTLINE_COLOR__;
+}
+
+/* One palette owns every quick-control hover. The child-specific rules above
+ * preserve each module's native state classes; this later rule keeps their
+ * visible fill and outline identical to System and Settings. */
+#quick-controls box:hover > #network, #quick-controls widget:hover > #network, #quick-controls eventbox:hover > #network, #quick-controls #network:hover,
+#quick-controls box:hover > #bluetooth, #quick-controls widget:hover > #bluetooth, #quick-controls eventbox:hover > #bluetooth, #quick-controls #bluetooth:hover,
+#quick-controls box:hover > #custom-keyboard, #quick-controls widget:hover > #custom-keyboard, #quick-controls eventbox:hover > #custom-keyboard, #quick-controls #custom-keyboard:hover,
+#quick-controls box:hover > #custom-screenshot, #quick-controls widget:hover > #custom-screenshot, #quick-controls eventbox:hover > #custom-screenshot, #quick-controls #custom-screenshot:hover,
+#quick-controls box:hover > #custom-system, #quick-controls widget:hover > #custom-system, #quick-controls eventbox:hover > #custom-system, #quick-controls #custom-system:hover,
+#quick-controls box:hover > #custom-settings, #quick-controls widget:hover > #custom-settings, #quick-controls eventbox:hover > #custom-settings, #quick-controls #custom-settings:hover,
+#quick-controls.expanded #custom-system {
+  background: __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_BACKGROUND_COLOR__;
+  border-color: __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_OUTLINE_COLOR__;
+  box-shadow: inset 0 0 0 2px __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_OUTLINE_COLOR__,
+              inset 0 0 8px 1px __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_OUTLINE_COLOR__;
+}

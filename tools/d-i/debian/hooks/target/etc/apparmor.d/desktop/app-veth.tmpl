@@ -1,0 +1,344 @@
+#include <tunables/global>
+
+# Podman uses a fixed configured helper ABI for its rootless uplink. This
+# helper has no capabilities and sends a namespace FD to the constructor.
+profile app-veth-podman __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/app-veth-podman flags=(attach_disconnected, mediate_deleted) {
+  #include <abstractions/base>
+  #include <abstractions/app-veth-client>
+  # The native worker authenticates host ownership via the existing /usr anchor.
+  __INSTALLER_PATH_DIR_USR__/ r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/app-veth-podman mr,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/app-veth-podman-acquire mrix,
+  signal (send) set=(kill) peer=app-veth-podman,
+  signal (receive) set=(chld) peer=app-veth-podman,
+  owner __INSTALLER_PATH_DIR_RUN__/podman-devops/** r,
+  # nsfs bind mounts retain root-owned inode metadata. Permit only Netavark's
+  # rootless namespace endpoint independently of the ordinary devops files.
+  __INSTALLER_PATH_DIR_RUN__/podman-devops/**/rootless-netns/rootless-netns r,
+  /net:\[[0-9]*\] r,
+  __INSTALLER_PATH_DIR_DEV__/pts/[0-9]* rw,
+  signal (receive) peer=unconfined,
+  signal (send) set=(chld) peer=unconfined,
+  ptrace (readby) peer=unconfined,
+  ptrace (readby) peer=app-veth-native,
+  signal (receive) set=(exists,term,kill) peer=app-veth-native,
+}
+
+# Named profiles confine the broker's DNS children and the standalone Stubby
+# service without changing the distribution's global dnsmasq attachment.
+profile app-veth-dns-cache flags=(attach_disconnected, mediate_deleted) {
+  #include <abstractions/base>
+  __INSTALLER_PATH_DIR_USR__/sbin/dnsmasq rix,
+  owner "/memfd:managed-network-config{, (deleted)}" r,
+  signal (receive) set=(term,kill) peer=app-veth-native,
+  signal (send) set=(chld) peer=app-veth-native,
+  ptrace (readby) peer=app-veth-native,
+  __INSTALLER_PATH_DIR_ETC__/{passwd,group,nsswitch.conf,host.conf,hosts,gai.conf} r,
+  @{PROC}__INSTALLER_PATH_DIR_SYS__/net/ipv6/conf/*/mtu r,
+  owner @{PROC}/@{pid}/fd/{,[0-9]*} r,
+  network inet stream,
+  network inet dgram,
+  # Native cache views bind their configured IPv6 loopback/ULA endpoints
+  # and serve both DNS transports. BPF and nftables retain endpoint ACLs.
+  network inet6 stream,
+  network inet6 dgram,
+  network netlink raw,
+  signal (send, receive) peer=app-veth-dns-cache,
+  signal (receive) set=(term,kill,int,hup,usr1) peer=unconfined,
+}
+
+profile app-veth-dns-tls flags=(attach_disconnected, mediate_deleted) {
+  #include <abstractions/base>
+  __INSTALLER_PATH_DIR_USR__/bin/stubby rix,
+  __INSTALLER_PATH_DIR_ETC__/stubby/stubby.yml r,
+  owner "/memfd:managed-network-config{, (deleted)}" r,
+  owner __INSTALLER_PATH_DIR_RUN__/labwc/managed-network/stubby/{,**} rwk,
+  owner @{PROC}/@{pid}/fd/{,[0-9]*} r,
+  signal (receive) set=(term,kill) peer=app-veth-native,
+  signal (send) set=(chld) peer=app-veth-native,
+  ptrace (readby) peer=app-veth-native,
+  __INSTALLER_PATH_DIR_ETC__/stubby/ca/ r,
+  __INSTALLER_PATH_DIR_ETC__/stubby/ca/upstream-custom.pem r,
+  __INSTALLER_PATH_DIR_USR_SHARE__/dns/root.key r,
+  __INSTALLER_PATH_DIR_ETC__/ssl/{,**} r,
+  __INSTALLER_PATH_DIR_ETC__/{passwd,group,nsswitch.conf,host.conf,hosts,resolv.conf,gai.conf} r,
+  __INSTALLER_PATH_DIR_RUN__/systemd/resolve/{resolv.conf,stub-resolv.conf} r,
+  owner __INSTALLER_PATH_DIR_RUN__/stubby/{,**} rw,
+  owner __INSTALLER_PATH_DIR_VAR_CACHE__/{,private/}stubby/{,**} rwk,
+  __INSTALLER_PATH_DIR_RUN__/systemd/notify w,
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  # Stubby's local DNS listener also receives UDP on IPv6 loopback.
+  network inet6 dgram,
+  network unix dgram,
+  signal (send, receive) peer=app-veth-dns-tls,
+  signal (receive) set=(term,kill,int,hup) peer=unconfined,
+}
+
+# Schema-2 native owner. The service must explicitly select this enforced
+# profile and delegate only its own root-owned cgroup subtree. This profile
+# does not authorize an arbitrary payload, shell or vendor command.
+profile app-veth-native __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-veth-broker flags=(attach_disconnected, mediate_deleted) {
+  #include <abstractions/base>
+  capability net_admin,
+  capability sys_admin,
+  capability bpf,
+  capability perfmon,
+  capability setuid,
+  capability setgid,
+  capability setpcap,
+  capability chown,
+  capability dac_override,
+  capability dac_read_search,
+  capability sys_ptrace,
+  capability kill,
+  capability sys_resource,
+  # Fixed loopback-only host stub readiness probes; vendor traffic has
+  # independent service cgroups and BPF/nftables policies.
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  network inet6 dgram,
+  network netlink raw,
+  network netlink dgram,
+  network unix stream,
+  network unix seqpacket,
+  network unix dgram,
+  __INSTALLER_PATH_DIR_USR__/ r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-veth-broker mr,
+  __INSTALLER_PATH_DIR_USR__/bin/stubby rPx -> app-veth-dns-tls,
+  __INSTALLER_PATH_DIR_USR__/sbin/dnsmasq rPx -> app-veth-dns-cache,
+  __INSTALLER_PATH_DIR_USR__/bin/3proxy rPx -> app-veth-private-proxy,
+  __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tproxy rPx -> app-veth-hev-tproxy,
+  __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tunnel rPx -> app-veth-hev-tunnel,
+  __INSTALLER_PATH_DIR_USR__/lib/systemd/systemd-resolved r,
+  change_profile -> app-veth-dns-probe,
+  change_profile -> app-veth-proxy-probe,
+  __INSTALLER_PATH_DIR_ETC__/labwc/managed-network/{,defaults.lua,profiles.lua,backends.lua,proxies.lua,firewall.lua,dns.lua,veth.lua,limits.lua} r,
+  __INSTALLER_PATH_DIR_ETC__/labwc/managed-apps/{,defaults.lua,applications.lua} r,
+  __INSTALLER_PATH_DIR_ETC__/labwc/managed-apps/applications.d/{,*.lua} r,
+  __INSTALLER_PATH_DIR_ETC__/{passwd,group,nsswitch.conf} r,
+  __INSTALLER_PATH_DIR_ETC__/ssl/certs/ca-certificates.crt r,
+  __INSTALLER_PATH_DIR_ETC__/stubby/ca/upstream-custom.pem r,
+  __INSTALLER_PATH_DIR_USR_SHARE__/dns/root.key r,
+  __INSTALLER_PATH_DIR_DEV__/null rw,
+  "/memfd:managed-network-config{, (deleted)}" rw,
+  @{PROC}/@{pid}/attr/current rw,
+  @{PROC}/@{pid}/fd/{,[0-9]*} r,
+  @{PROC}/@{pid}/fdinfo/{,[0-9]*} r,
+  # Peer authentication opens the pinned proc directory; Tunnel queue
+  # qualification reads only numeric fdinfo entries after pidfd/cgroup
+  # ownership checks. No foreign descriptor duplication or write grant.
+  @{PROC}/[0-9]*/ r,
+  @{PROC}/[0-9]*/fdinfo/{,[0-9]*} r,
+  @{PROC}/[0-9]*/fd/[0-9]* r,
+  @{PROC}/[0-9]*/{attr/current,attr/apparmor/current,cgroup,status,exe,ns/net,ns/cgroup} r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-sandbox-supervisor mr,
+  __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-qbittorrent mr,
+  # Dedicated storage admission: inspect only the exact mounted profile and
+  # its lock, never arbitrary torrent data or caller-selected paths.
+  __INSTALLER_PATH_DIR_RUN__/media/ r,
+  __INSTALLER_PATH_DIR_RUN__/media/*/ r,
+  __INSTALLER_PATH_DIR_RUN__/media/*/bittorrent/ r,
+  __INSTALLER_PATH_DIR_RUN__/media/*/bittorrent/.qbittorrent-profile/ r,
+  __INSTALLER_PATH_DIR_RUN__/media/*/bittorrent/.qbittorrent-profile/.launcher.lock rwk,
+  change_profile -> labwc-app,
+  change_profile -> labwc-app//webapp-supervisor,
+  change_profile -> labwc-chatgpt,
+  change_profile -> labwc-qbittorrent,
+  @{PROC}/@{pid}/attr/apparmor/current rw,
+  "/memfd:labwc-sandbox-args{, (deleted)}" r,
+  /pidfd:\[[0-9]*\] r,
+  @{PROC}/sys/kernel/random/boot_id r,
+  / r,
+  /net:\[[0-9]*\] r,
+  # libbpf CO-RE resolves the descriptor-receipt hook against the running kernel.
+  __INSTALLER_PATH_DIR_SYS__/kernel/btf/vmlinux r,
+  __INSTALLER_PATH_DIR_SYS__/kernel/security/lsm r,
+  /sys/fs/cgroup/ r,
+  /sys/fs/cgroup/system.slice/ r,
+  /sys/fs/cgroup/{cgroup.procs,cgroup.threads,cgroup.subtree_control} r,
+  /sys/fs/cgroup/system.slice/{cgroup.procs,cgroup.threads,cgroup.subtree_control} r,
+  /sys/fs/cgroup/system.slice/systemd-resolved.service/{,cgroup.*} r,
+  /sys/fs/cgroup/system.slice/app-veth.service/{,cgroup.*,cpuset.cpus.effective,broker/,broker/cgroup.*,broker/memory.current} r,
+  /sys/fs/cgroup/system.slice/app-veth.service/cgroup.subtree_control rw,
+  /sys/fs/cgroup/system.slice/app-veth.service/broker/{memory.max,memory.high,cpu.weight,cpu.max,cpu.max.burst} rw,
+  /sys/fs/cgroup/system.slice/app-veth.service/broker/{cpu.stat,memory.events,pids.current,pids.max,cpuset.cpus.effective} r,
+  # The native service owner creates and retires only authenticated direct
+  # lease directories with mkdirat/unlinkat(AT_REMOVEDIR). AppArmor directory
+  # mediation requires the trailing slash; control writes remain enumerated.
+  /sys/fs/cgroup/system.slice/app-veth.service/mn-*/ rw,
+  /sys/fs/cgroup/system.slice/app-veth.service/mn-*/{cgroup.type,cgroup.events,cgroup.procs,cgroup.threads,cgroup.subtree_control,cpuset.cpus.effective,pids.current,cpu.stat,memory.current,memory.events} r,
+  # Read-only CPU and uplink discovery. No scheduler or physical NIC writes.
+  /sys/devices/system/cpu/{,possible,online} r,
+  /sys/class/net/*/{wireless,phy80211}/ r,
+  /sys/devices/**/net/*/{wireless,phy80211}/ r,
+  /sys/class/ieee80211/*/ r,
+  /sys/devices/**/ieee80211/*/ r,
+  # Each sysfs queue path is resolved from the namespace-specific mount
+  # and verified against the actual veth kind, ifindex, peer and tag.
+  # attach_disconnected may resolve the detached sysfs root without /sys.
+  /{sys/,}class/net/{,*/} r,
+  /{sys/,}devices/virtual/net/{,*/} r,
+  /{sys/,}devices/virtual/net/*/{ifindex,iflink,ifalias} r,
+  /{sys/,}devices/virtual/net/*/queues/{,rx-[0-9]*/,tx-[0-9]*/} r,
+  /{sys/,}devices/virtual/net/*/queues/rx-[0-9]*/{rps_cpus,rps_flow_cnt} rw,
+  /{sys/,}devices/virtual/net/*/queues/tx-[0-9]*/{xps_cpus,xps_rxqs} rw,
+  @{PROC}/sys/net/core/{,rps_sock_flow_entries} r,
+  # Per-interface DNS routing only; names are runtime administrator
+  # settings, not installer placeholders. The broker verifies each link
+  # identity immediately before and after each write.
+  @{PROC}/sys/net/ipv4/conf/*/{route_localnet,rp_filter} rw,
+  # H forwarding is read-only in the native owner. The same proc leaf
+  # is writable only by the broker's identity-checked, private E worker;
+  # AppArmor path mediation cannot distinguish network namespaces.
+  # IPv6 writes target exact owned H links or private A/E namespaces.
+  @{PROC}/sys/net/ipv4/ip_forward rw,
+  @{PROC}/sys/net/ipv4/conf/*/forwarding r,
+  @{PROC}/sys/net/ipv6/conf/*/disable_ipv6 rw,
+  # Native lease endpoints suppress autonomous address/route state.
+  # The broker verifies each tagged veth and pins private E/A before
+  # namespace-wide forwarding controls; H forwarding is read only in code.
+  @{PROC}/sys/net/ipv6/conf/*/{addr_gen_mode,autoconf,accept_ra,accept_redirects,use_tempaddr,forwarding} rw,
+  deny @{PROC}/sys/net/ipv6/conf/default/{disable_ipv6,addr_gen_mode,autoconf,accept_ra,accept_redirects,use_tempaddr,forwarding} w,
+  deny @{PROC}/sys/net/ipv6/conf/all/{addr_gen_mode,autoconf,accept_ra,accept_redirects,use_tempaddr} w,
+  deny @{PROC}/sys/net/ipv4/conf/{all,default}/{route_localnet,rp_filter} w,
+  # These exact names are written exclusively by the pinned private
+  # namespace tuning worker. No host-global control or wildcard write.
+  @{PROC}/sys/net/{ipv4,netfilter}/ r,
+  @{PROC}/sys/net/ipv4/tcp_available_congestion_control r,
+  @{PROC}/sys/net/ipv4/{ip_early_demux,tcp_early_demux,udp_early_demux,tcp_congestion_control,tcp_ecn,tcp_sack,tcp_dsack,tcp_timestamps,tcp_window_scaling,tcp_mtu_probing,tcp_fastopen,tcp_moderate_rcvbuf,tcp_autocorking,tcp_slow_start_after_idle,tcp_notsent_lowat,tcp_rmem,tcp_wmem,tcp_keepalive_time,tcp_keepalive_intvl,tcp_keepalive_probes,udp_rmem_min} rw,
+  @{PROC}/sys/net/netfilter/{nf_conntrack_acct,nf_conntrack_events,nf_conntrack_timestamp,nf_conntrack_checksum,nf_conntrack_tcp_loose,nf_conntrack_tcp_be_liberal,nf_conntrack_tcp_ignore_invalid_rst,nf_conntrack_tcp_max_retrans,nf_conntrack_udp_timeout,nf_conntrack_udp_timeout_stream,nf_flowtable_tcp_timeout,nf_flowtable_udp_timeout} rw,
+  @{PROC}/sys/net/netfilter/nf_conntrack_tcp_timeout_{syn_sent,syn_recv,established,fin_wait,close_wait,last_ack,time_wait,close,max_retrans,unacknowledged} rw,
+  /sys/fs/cgroup/system.slice/app-veth.service/mn-*/{cgroup.kill,memory.max,memory.high,pids.max,cpu.weight,cpu.max,cpu.max.burst,cpuset.cpus} rw,
+  # Preserve Tor's preexisting MemorySwapMax=0 on the broker-owned workload
+  # leaf. Native code writes only the exact Tor leaf before clone, never
+  # infrastructure, another workload, the original user unit or host swap.
+  /sys/fs/cgroup/system.slice/app-veth.service/mn-*-workload/memory.swap.max rw,
+  # Atomic cgroup leaf placement for authenticated blocked configured and Codex
+  # namespace inits; never mutates unrelated cgroups or service leaves.
+  /sys/fs/cgroup/system.slice/app-veth.service/mn-*-workload/cgroup.procs rw,
+  __INSTALLER_PATH_DIR_RUN__/app-veth/ rw,
+  __INSTALLER_PATH_DIR_RUN__/app-veth/owner.lock rwk,
+  # Legacy endpoint is absence-checked only. Native admission owns its
+  # distinct MN2 socket; recovery cannot unlink a legacy control socket.
+  __INSTALLER_PATH_DIR_RUN__/app-veth/workload.sock rw,
+  __INSTALLER_PATH_DIR_RUN__/labwc/managed-network/ rw,
+  __INSTALLER_PATH_DIR_RUN__/labwc/managed-network/{activation.lock,active,transaction.json,admin.sock,webapp-profiles.json,.active.tmp-*,.transaction.json.tmp-*,.webapp-profiles.json.tmp.*} rwk,
+  # The activation lock authorizes one immutable generated ULA prefix.
+  __INSTALLER_PATH_DIR_VAR_LIB__/app-veth/ rw,
+  __INSTALLER_PATH_DIR_VAR_LIB__/app-veth/{ula-prefix,.ula-prefix.tmp-*} rw,
+  __INSTALLER_PATH_DIR_RUN__/labwc/managed-network/stubby/ r,
+  __INSTALLER_PATH_DIR_RUN__/systemd/ r,
+  # Main broker lifecycle status; no arbitrary notification destinations.
+  __INSTALLER_PATH_DIR_RUN__/systemd/notify w,
+  __INSTALLER_PATH_DIR_RUN__/systemd/resolved.conf.d/ rw,
+  __INSTALLER_PATH_DIR_RUN__/systemd/resolved.conf.d/90-labwc-managed-network.conf rwl,
+  "__INSTALLER_PATH_DIR_RUN__/systemd/resolved.conf.d/#*{, (deleted)}" rwl,
+  __INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,
+  dbus (send, receive) bus=system peer=(name=org.freedesktop.DBus),
+  dbus (send, receive) bus=system interface=org.freedesktop.DBus.Properties member=Get
+    peer=(name=org.freedesktop.systemd1),
+  dbus (send, receive) bus=system interface=org.freedesktop.DBus.Properties member=Get
+    peer=(name=org.freedesktop.resolve1),
+  dbus receive bus=system interface=org.freedesktop.DBus.Properties member=PropertiesChanged
+    peer=(name=org.freedesktop.resolve1),
+  dbus receive bus=system interface=org.freedesktop.DBus.Properties member=PropertiesChanged
+    path=/org/freedesktop/systemd1/unit/systemd_2dresolved_2eservice
+    peer=(name=org.freedesktop.systemd1),
+  # Exact native supervisor and blocked namespace-init domains only.
+  ptrace (read) peer={unconfined,app-veth-dns-tls,app-veth-dns-cache,app-veth-dns-probe,app-veth-private-proxy,app-veth-hev-tproxy,app-veth-hev-tunnel,app-veth-proxy-probe,app-veth-podman,codex-wrapper,codex-wrapper//codex-bwrap,labwc-configured-supervisor,labwc-configured-supervisor//configured-bwrap,labwc-app,labwc-app//webapp-supervisor,labwc-app//webapp-runtime,labwc-app//webapp-wpe-aux,labwc-app//webapp-wpe-bwrap,labwc-webapp-manager,labwc-chatgpt,labwc-qbittorrent,labwc-app//app-bwrap,labwc-app//temporary-bwrap,labwc-app//code-bwrap,labwc-app//tor-bwrap,labwc-app//private-display-bwrap,labwc-app//private-display-code-bwrap,labwc-chatgpt//chatgpt-bwrap,labwc-qbittorrent//qbittorrent-bwrap},
+  signal (send) set=(exists,term,kill) peer={app-veth-podman,codex-wrapper,codex-wrapper//codex-bwrap,labwc-configured-supervisor,labwc-configured-supervisor//configured-bwrap,labwc-app,labwc-app//webapp-supervisor,labwc-app//webapp-runtime,labwc-app//webapp-wpe-aux,labwc-app//webapp-wpe-bwrap,labwc-webapp-manager,labwc-chatgpt,labwc-qbittorrent,labwc-app//app-bwrap,labwc-app//temporary-bwrap,labwc-app//code-bwrap,labwc-app//tor-bwrap,labwc-app//private-display-bwrap,labwc-app//private-display-code-bwrap,labwc-chatgpt//chatgpt-bwrap,labwc-qbittorrent//qbittorrent-bwrap},
+  signal (receive) set=(chld) peer={labwc-app,labwc-app//webapp-supervisor,labwc-chatgpt,labwc-qbittorrent},
+  /user:\[[0-9]*\] r,
+  signal (send) set=(term,kill,hup) peer={unconfined,app-veth-native,app-veth-dns-tls,app-veth-dns-cache,app-veth-dns-probe,app-veth-private-proxy,app-veth-hev-tproxy,app-veth-hev-tunnel,app-veth-proxy-probe},
+  signal (receive) set=(chld,term,kill,int) peer={unconfined,app-veth-native,app-veth-dns-tls,app-veth-dns-cache,app-veth-dns-probe,app-veth-private-proxy,app-veth-hev-tproxy,app-veth-hev-tunnel,app-veth-proxy-probe},
+}
+
+# The broker's compiled readiness callback runs without executable access,
+# cgroup writes, bus access or capabilities after dropping its credentials.
+profile app-veth-dns-probe flags=(attach_disconnected, mediate_deleted) {
+  #include <abstractions/base>
+  @{PROC}/@{pid}/attr/current r,
+  __INSTALLER_PATH_DIR_DEV__/null rw,
+  # Anonymous local SCM_RIGHTS qualification; no filesystem socket grant.
+  network unix seqpacket,
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  network inet6 dgram,
+  signal (receive) set=(term,kill) peer=app-veth-native,
+  signal (send) set=(chld) peer=app-veth-native,
+}
+
+# Private instance roles are not the desktop 3proxy supervisors. The
+# constructor passes a sealed config under the role's own UID and checks
+# the enforcing label before accepting exec. No shell, bus or host config.
+profile app-veth-private-proxy flags=(attach_disconnected, mediate_deleted) {
+  #include <abstractions/base>
+  __INSTALLER_PATH_DIR_USR__/bin/3proxy mr,
+  owner "/memfd:managed-network-config{, (deleted)}" r,
+  owner @{PROC}/@{pid}/fd/3 r,
+  __INSTALLER_PATH_DIR_DEV__/null rw,
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  network inet6 dgram,
+  ptrace (readby) peer=app-veth-native,
+  signal (receive) set=(term,kill) peer=app-veth-native,
+  signal (send) set=(chld) peer=app-veth-native,
+}
+
+profile app-veth-hev-tproxy flags=(attach_disconnected, mediate_deleted) {
+  #include <abstractions/base>
+  __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tproxy mr,
+  owner "/memfd:managed-network-config{, (deleted)}" r,
+  owner @{PROC}/@{pid}/fd/3 r,
+  __INSTALLER_PATH_DIR_DEV__/null rw,
+  capability net_raw,
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  network inet6 dgram,
+  ptrace (readby) peer=app-veth-native,
+  signal (receive) set=(term,kill) peer=app-veth-native,
+  signal (send) set=(chld) peer=app-veth-native,
+}
+
+profile app-veth-hev-tunnel flags=(attach_disconnected, mediate_deleted) {
+  #include <abstractions/base>
+  __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tunnel mr,
+  owner "/memfd:managed-network-config{, (deleted)}" r,
+  owner @{PROC}/@{pid}/fd/3 r,
+  __INSTALLER_PATH_DIR_DEV__/null rw,
+  __INSTALLER_PATH_DIR_DEV__/net/tun rw,
+  capability net_admin,
+  capability net_raw,
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  network inet6 dgram,
+  network netlink raw,
+  ptrace (readby) peer=app-veth-native,
+  signal (receive) set=(term,kill) peer=app-veth-native,
+  signal (send) set=(chld) peer=app-veth-native,
+}
+
+# Native callback runs after the exact private namespace transition and
+# privilege drop. SOCK_DIAG reads listener/relay ownership, never mutates
+# interfaces or opens configuration files. Endpoint grants remain in BPF
+# and nftables, not in this role's AppArmor network-family permission.
+profile app-veth-proxy-probe flags=(attach_disconnected, mediate_deleted) {
+  #include <abstractions/base>
+  @{PROC}/@{pid}/attr/current r,
+  __INSTALLER_PATH_DIR_DEV__/null rw,
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  network inet6 dgram,
+  network netlink raw,
+  ptrace (readby) peer=app-veth-native,
+  signal (receive) set=(term,kill) peer=app-veth-native,
+  signal (send) set=(chld) peer=app-veth-native,
+}

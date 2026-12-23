@@ -1,0 +1,2642 @@
+#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+"""Managed Codex launcher with Bubblewrap and optional isolated networking."""
+
+from __future__ import annotations
+
+import glob
+import grp
+import json
+import os
+from pathlib import Path, PurePosixPath
+import pwd
+import re
+import select
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+
+# The wrapper also has interpreter-driven callers. Set this before importing
+# managed modules; isolated Python ignores PYTHONDONTWRITEBYTECODE.
+sys.dont_write_bytecode = True
+import tempfile
+import time
+from collections.abc import Iterable, MutableMapping, Sequence
+from typing import NoReturn
+
+# Managed by unattended-installer.
+#
+# The wrapper directory is the only managed Codex directory on the host PATH.
+# This remains the public ``codex`` command and starts Codex in a Bubblewrap
+# sandbox unless the caller explicitly supplies the wrapper-only ``--no-bwrap``
+# escape hatch. A saved project installation ID remains mounted in that mode.
+# Sandboxed launches use managed kernel namespace networking.
+# Unix socket MCP/container connections remain available. Release
+# siblings are added only to the sanitized payload PATH.
+
+CODEX_RAW_BINARY = "__INSTALLER_PATH_DIR_DATA__/codex/share/bin/codex"
+CODEX_WRAPPER_DIRECTORY = "__INSTALLER_PATH_DIR_DATA__/codex/lib"
+CODEX_RELEASE_BINARY_DIRECTORY = "__INSTALLER_PATH_DIR_DATA__/codex/share/bin"
+CODEX_STORAGE_ROOT = "__INSTALLER_PATH_DIR_DATA__/codex"
+CODEX_POOL_ROOT = "__INSTALLER_PATH_DIR_POOL__"
+CODEX_USER_ROOT = "__INSTALLER_PATH_DIR_DATA__/codex/usr"
+CODEX_AGENTS_ROOT = "__INSTALLER_PATH_DIR_DATA__/codex/usr/agents"
+CODEX_RUNTIME_HOME = "__INSTALLER_PATH_DIR_DATA__/codex/usr/home"
+CODEX_SKILLS_ROOT = "__INSTALLER_PATH_DIR_DATA__/codex/usr/skills"
+CODEX_LOG_ROOT = "__INSTALLER_PATH_DIR_DATA__/codex/log"
+CODEX_HOST_LOG_ROOT = "__INSTALLER_LOG_CODEX_RUNTIME_DIR__"
+CODEX_SQLITE_ROOT = "__INSTALLER_PATH_DIR_DATA__/codex/sqlite"
+CODEX_RUNTIME_ROOT = "__INSTALLER_PATH_DIR_DATA__/codex/runtime"
+CODEX_SHARED_DOWNLOADS_ROOT = "__INSTALLER_PATH_DIR_DATA__/downloads"
+CODEX_SHARED_TMP_ROOT = "__INSTALLER_PATH_DIR_DATA__/tmp"
+CODEX_MEDIA_ROOT = "__INSTALLER_PATH_DIR_RUN__/media"
+CODEX_DEVOPS_GROUP = "devops"
+BWRAP_BINARY = "__INSTALLER_PATH_DIR_USR__/bin/bwrap"
+PROFILE_SHELL = "/bin/sh"
+CODEX_APP_SERVER_ARGUMENTS = (
+    "app-server",
+    "--listen",
+    "unix://__INSTALLER_PATH_DIR_DATA__/codex/sockets/app-server-backend.sock",
+)
+CODEX_APP_SERVER_SECRET_ENV_NAMES_VARIABLE = (
+    "CODEX_APP_SERVER_SECRET_ENV_NAMES"
+)
+MANAGED_PROFILE_FILENAMES = (
+    "71-devops-de.sh",
+    "72-incus.sh",
+    "75-firmware-workspace.sh",
+)
+INCUS_ENV_NAMES = (
+    "INCUS_CACHE",
+    "INCUS_CONF",
+    "INCUS_MANAGED_ENVIRONMENT_READY",
+)
+FIRMWARE_ENV_NAMES = (
+    "FIRMWARE_POOL_ROOT",
+    "FIRMWARE_WORKSPACE_ROOT",
+    "FIRMWARE_ORIGINAL_DIR",
+    "FIRMWARE_ANALYSIS_DIR",
+    "FIRMWARE_WORKING_DIR",
+    "FIRMWARE_WRITEBACK_DIR",
+    "FIRMWARE_LOG_DIR",
+    "FWOPS_FLASHROM_PROGRAMMER",
+    "FWOPS_FLASHROM_BIN",
+    "FWOPS_FLASHPROG_BIN",
+    "FWOPS_IMSPROG_BIN",
+    "FWOPS_IMSPROG_EDITOR_BIN",
+    "FWOPS_SNANDER_HOME",
+    "FWOPS_SNANDER_BIN",
+    "FWOPS_UEFITOOL_BIN",
+    "FWOPS_UEFIEXTRACT_BIN",
+    "FWOPS_UEFIFIND_BIN",
+    "FWOPS_IFDTOOL_BIN",
+    "FWOPS_CBFSTOOL_BIN",
+    "FWOPS_MTDINFO_BIN",
+    "FWOPS_NANDDUMP_BIN",
+    "FWOPS_NANDWRITE_BIN",
+    "FWOPS_SPI_CONFIG_BIN",
+    "FWOPS_SPI_PIPE_BIN",
+    "FWOPS_PICOCOM_BIN",
+    "FWOPS_BINWALK_BIN",
+    "FWOPS_UART_DEVICE",
+    "FWOPS_UART_BAUD",
+    "FWOPS_ACTIVE",
+    "FWOPS_ENVIRONMENT_READY",
+    "FWOPS_MODE",
+    "MINICOM",
+)
+CODEX_AUTHORITATIVE_ENV_NAMES = {
+    "CODEX_AGENTS",
+    "CODEX_HOME",
+    "CODEX_LOG_DIR",
+    "CODEX_SKILLS",
+    "CODEX_SQLITE_HOME",
+}
+DEVOPS_PRIVATE_RUNTIME_RELATIVE_DIRECTORIES = (
+    "python",
+    "python/pycache",
+    "ansible",
+    "ansible/tmp",
+    "ansible/pc",
+    "ansible/ssh",
+)
+
+DEVOPS_READ_WRITE_HOME_DIRECTORIES = (
+    "Downloads",
+    "Workspace",
+)
+# Non-secret developer configuration and user-installed tools may be updated.
+# Credential files and privileged service sockets are never bound here.
+DEVOPS_MUTABLE_HOME_DIRECTORIES = (
+    ".cmake/packages",
+    ".config/Code/User/snippets",
+    ".config/bat",
+    ".config/bazel",
+    ".config/clangd",
+    ".config/direnv",
+    ".config/l3afpad",
+    ".config/fzf",
+    ".config/git",
+    ".config/micro",
+    ".config/mise",
+    ".config/nano",
+    ".config/nvim",
+    ".config/pip",
+    ".config/powershell",
+    ".config/retroarch",
+    ".config/satty",
+    ".config/sleek",
+    ".config/task",
+    ".config/vim",
+    ".config/yamllint",
+    ".local/bin",
+    ".local/lib",
+    ".local/share/powershell/Modules",
+)
+DEVOPS_READ_ONLY_HOME_FILES = (
+    ".bash_aliases",
+    ".bash_logout",
+    ".bash_profile",
+    ".bashrc",
+    ".config/Code/User/keybindings.json",
+    ".config/Code/User/settings.json",
+    ".config/cargo/config.toml",
+    ".config/containers/containers.conf",
+    ".config/containers/mounts.conf",
+    ".config/containers/policy.json",
+    ".config/containers/registries.conf",
+    ".config/containers/seccomp.json",
+    ".config/containers/storage.conf",
+    ".config/gh/config.yml",
+    ".config/go/env",
+    ".config/mimeapps.list",
+    ".config/obsidian/obsidian.json",
+    ".config/starship.toml",
+    ".config/user-dirs.dirs",
+    ".config/uv/uv.toml",
+    ".config/xdg-terminals.list",
+    ".dircolors",
+    ".gitconfig",
+    ".gitlint",
+    ".lldbinit",
+    ".markdownlint-cli2.cjs",
+    ".markdownlint-cli2.jsonc",
+    ".markdownlint-cli2.mjs",
+    ".markdownlint-cli2.yaml",
+    ".markdownlint.json",
+    ".markdownlint.yaml",
+    ".markdownlint.yml",
+    ".profile",
+    ".profile.d/71-devops-de.sh",
+    ".profile.d/72-incus.sh",
+    ".profile.d/75-firmware-workspace.sh",
+    ".recoll/recoll.conf",
+    ".ripgreprc",
+    ".rustfmt.toml",
+    ".shellcheckrc",
+    ".vimrc",
+    ".zlogin",
+    ".zlogout",
+    ".zprofile",
+    ".zsh_aliases",
+    ".zshenv",
+    ".zshrc",
+)
+AMBIENT_X11_ENV_NAMES = (
+    "DISPLAY",
+    "XAUTHORITY",
+    "WLR_XWAYLAND",
+    "XWAYLAND",
+    "XWAYLAND_PATH",
+    "XWAYLAND_NO_GLAMOR",
+    "XWAYLAND_FORCE_SCALE",
+    "XWAYLAND_RESTART_DELAY",
+    "_XWAYLAND_GLOBAL_OUTPUT_SCALE",
+    "WINDOWID",
+    "SESSION_MANAGER",
+    "DESKTOP_STARTUP_ID",
+)
+SANDBOX_UNSET_ENV_NAMES = (
+    "BASHOPTS",
+    "BASH_ENV",
+    "CONTAINER",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "DBUS_SYSTEM_BUS_ADDRESS",
+    "DBUS_STARTER_ADDRESS",
+    "DBUS_STARTER_BUS_TYPE",
+    "DESKTOP_STARTUP_ID",
+    "DESKTOP_SESSION",
+    "DISPLAY",
+    "ENV",
+    "GDMSESSION",
+    "GNOME_DESKTOP_SESSION_ID",
+    "HOST",
+    "HOSTNAME",
+    "HOSTTYPE",
+    "INVOCATION_ID",
+    "JOURNAL_STREAM",
+    "KDE_FULL_SESSION",
+    "LANGUAGE",
+    "LD_AUDIT",
+    "LD_DEBUG",
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "MACHTYPE",
+    "OLDPWD",
+    "OSTYPE",
+    "PYTHONHOME",
+    "PYTHONINSPECT",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PYTHONUSERBASE",
+    "REMOTEHOST",
+    "SESSION_MANAGER",
+    "SHELLOPTS",
+    "SSH_AGENT_PID",
+    "SSH_AUTH_SOCK",
+    "SSH_CLIENT",
+    "SSH_CONNECTION",
+    "SSH_TTY",
+    "SYSTEMD_EXEC_PID",
+    "WAYLAND_DISPLAY",
+    "WINDOWID",
+    "WLR_XWAYLAND",
+    "XAUTHORITY",
+    "XWAYLAND",
+    "XWAYLAND_FORCE_SCALE",
+    "XWAYLAND_NO_GLAMOR",
+    "XWAYLAND_PATH",
+    "XWAYLAND_RESTART_DELAY",
+    "_XWAYLAND_GLOBAL_OUTPUT_SCALE",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SEAT",
+    "XDG_SESSION_CLASS",
+    "XDG_SESSION_DESKTOP",
+    "XDG_SESSION_ID",
+    "XDG_SESSION_TYPE",
+    "XDG_VTNR",
+    "container",
+)
+SHELL_CONTROL_ENV_NAMES = {
+    "BASHOPTS",
+    "BASH_ENV",
+    "CDPATH",
+    "ENV",
+    "GLOBIGNORE",
+    "IFS",
+    "SHELLOPTS",
+}
+PROFILE_IGNORED_ENV_NAMES = {
+    "HOME",
+    "LOGNAME",
+    "PWD",
+    "SHLVL",
+    "USER",
+    "XDG_RUNTIME_DIR",
+    "_",
+}
+SAFE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+APP_SERVER_SECRET_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
+SAFE_USER_RE = re.compile(r"^[A-Za-z0-9_.@-]+$")
+UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+)
+RENDER_DEVICE_RE = re.compile(r"^renderD(?:0|[1-9][0-9]{0,5})$")
+MAX_PROFILE_ENVIRONMENT_BYTES = 262_144
+MAX_PROFILE_ENVIRONMENT_VARIABLES = 256
+MAX_MANAGED_PATH_ENTRIES = 256
+MAX_BWRAP_INFO_BYTES = 16_384
+MAX_APP_SERVER_SECRET_ENV_NAMES = 64
+MAX_APP_SERVER_SECRET_ENV_NAME_POLICY_BYTES = 8_192
+MAX_APP_SERVER_SECRET_VALUE_BYTES = 65_536
+MAX_APP_SERVER_SECRET_ENVIRONMENT_BYTES = 262_144
+NETWORK_SETUP_TIMEOUT_SECONDS = 15.0
+PROCESS_STOP_TIMEOUT_SECONDS = 2.0
+CODEX_NSSWITCH_CONFIGURATION = (
+    b"passwd: files\n"
+    b"group: files\n"
+    b"shadow: files\n"
+    b"gshadow: files\n"
+    b"hosts: files dns\n"
+    b"networks: files dns\n"
+    b"protocols: files\n"
+    b"services: files\n"
+    b"ethers: files\n"
+    b"rpc: files\n"
+)
+
+# These are runtime settings, not shell/loader controls or arbitrary secrets.
+# Preserve non-proxy runtime settings through managed-profile reconstruction
+# without putting values in the process argument list.
+CLIENT_ENVIRONMENT_NAMES = frozenset({
+    "TERM", "COLORTERM", "TERM_PROGRAM", "NO_COLOR", "FORCE_COLOR",
+    "RUST_LOG", "RUST_BACKTRACE", "SSL_CERT_FILE", "SSL_CERT_DIR",
+})
+
+
+def is_proxy_environment(name: str) -> bool:
+    # Filter both upper/lower-case transport settings and tool-specific
+    # proxy variables, including those introduced by managed profiles.
+    key = name.lower()
+    return key.endswith(("_proxy", "_proxy_command")) or key in {
+        "proxy", "npm_config_noproxy", "npm_config_proxy", "proxy_command",
+    }
+
+
+CODEX_ARGS: list[str] = []
+BWRAP_ARGS: list[str] = []
+CODEX_DEVOPS_ENV_NAMES: list[str] = []
+CODEX_APP_SERVER_ENVIRONMENT: dict[str, str] = {}
+CODEX_APP_SERVER_MODE = False
+CODEX_USE_BWRAP = True
+CODEX_NEW_UUID = False
+CODEX_LOGIN_MODE = False
+CODEX_ISOLATED_NETWORK = False
+CODEX_NETWORK_ENABLED = True
+CODEX_NETWORK_RESOLVER: bytes | None = None
+CODEX_SANDBOX_PATH = ""
+CODEX_CONTROL_DIR = ""
+CODEX_BWRAP_PROCESS: subprocess.Popen[bytes] | None = None
+CODEX_SANDBOX_PID: int | None = None
+CODEX_SANDBOX_PIDFD: int | None = None
+CODEX_NETWORK_LEASE = None
+CODEX_SIGNALLED = False
+
+
+class CodexError(RuntimeError):
+    """A bounded validation or launch failure suitable for user display."""
+
+
+def codex_log(message: str) -> None:
+    print(f"codex-wrapper: {message}", file=sys.stderr)
+
+
+def codex_warn(message: str) -> None:
+    print(f"codex-wrapper: warning: {message}", file=sys.stderr)
+
+
+def codex_die(message: str) -> NoReturn:
+    raise CodexError(message)
+
+
+def codex_control_root() -> str:
+    return f"{CODEX_RUNTIME_ROOT}/.control"
+
+
+def codex_repository_git_root() -> str:
+    return f"{CODEX_USER_ROOT}/.git"
+
+
+def codex_memory_root() -> str:
+    return f"{CODEX_RUNTIME_HOME}/memories"
+
+
+def _path_components_are_safe(value: str) -> bool:
+    if not value.startswith("/") or value == "/":
+        return False
+    if any(character not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/@+-" for character in value):
+        return False
+    components = value.split("/")[1:]
+    return bool(components) and all(component not in {"", ".", ".."} for component in components)
+
+
+def codex_require_abs_path(label: str, value: str) -> None:
+    if not _path_components_are_safe(value):
+        codex_die(f"{label} is not a safe absolute path: {value or 'unset'}")
+
+
+def _validated_managed_path_entries(label: str, value: str) -> tuple[str, ...]:
+    if not value:
+        codex_die(f"{label} is empty")
+    entries = tuple(value.split(":"))
+    if len(entries) > MAX_MANAGED_PATH_ENTRIES:
+        codex_die(f"{label} exceeds {MAX_MANAGED_PATH_ENTRIES} entries")
+    if len(set(entries)) != len(entries):
+        codex_die(f"{label} contains duplicate entries")
+    for entry in entries:
+        if not _path_components_are_safe(entry):
+            codex_die(f"{label} contains an unsafe entry")
+    return entries
+
+
+def codex_require_inherited_devops_path(
+    inherited_path: str,
+    managed_path: str,
+) -> None:
+    inherited_entries = _validated_managed_path_entries(
+        "inherited DevOps PATH", inherited_path
+    )
+    managed_entries = _validated_managed_path_entries(
+        "reconstructed managed DevOps PATH", managed_path
+    )
+    if any(entry not in inherited_entries for entry in managed_entries):
+        codex_die("the inherited DevOps PATH omits managed profile entries")
+
+
+def codex_require_directory(label: str, value: str) -> None:
+    codex_require_abs_path(label, value)
+    if os.path.islink(value) or not os.path.isdir(value):
+        codex_die(f"{label} is missing or is not a real directory: {value}")
+
+
+def codex_require_executable(label: str, value: str) -> None:
+    codex_require_abs_path(label, value)
+    if os.path.islink(value) or not os.path.isfile(value) or not os.access(value, os.X_OK):
+        codex_die(f"{label} is missing, indirect, or not executable: {value}")
+
+
+def _read_bounded_text(path: str, maximum_bytes: int, label: str) -> str:
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(maximum_bytes + 1)
+    except OSError as exc:
+        codex_die(f"cannot read {label}: {exc}")
+    if len(data) > maximum_bytes:
+        codex_die(f"{label} exceeds {maximum_bytes} bytes")
+    try:
+        return data.decode("ascii").strip()
+    except UnicodeDecodeError:
+        codex_die(f"{label} is not ASCII")
+
+
+def codex_require_user_namespace_support() -> None:
+    clone_policy_path = "__INSTALLER_PATH_DIR_PROC__/sys/kernel/unprivileged_userns_clone"
+    if os.path.exists(clone_policy_path):
+        clone_policy = _read_bounded_text(clone_policy_path, 32, "user namespace policy")
+        if clone_policy != "1":
+            codex_die(
+                "unprivileged user namespaces are disabled; "
+                "the managed Codex sysctl policy is not active"
+            )
+    namespace_limit_path = "__INSTALLER_PATH_DIR_PROC__/sys/user/max_user_namespaces"
+    if not os.path.isfile(namespace_limit_path):
+        codex_die("the kernel does not expose user.max_user_namespaces")
+    namespace_limit = _read_bounded_text(
+        namespace_limit_path,
+        32,
+        "user.max_user_namespaces",
+    )
+    if not namespace_limit.isdecimal() or int(namespace_limit) <= 0:
+        codex_die("user.max_user_namespaces must be greater than zero")
+
+
+def codex_generate_uuid() -> str:
+    value = _read_bounded_text(
+        "__INSTALLER_PATH_DIR_PROC__/sys/kernel/random/uuid",
+        64,
+        "runtime identifier",
+    )
+    if UUID_RE.fullmatch(value) is None:
+        codex_die("unable to generate a runtime identifier")
+    return value
+
+
+def codex_parse_arguments(arguments: Sequence[str]) -> tuple[bool, list[str]]:
+    global CODEX_APP_SERVER_MODE, CODEX_ARGS, CODEX_USE_BWRAP, CODEX_ISOLATED_NETWORK
+    global CODEX_NEW_UUID, CODEX_LOGIN_MODE
+    CODEX_USE_BWRAP = True
+    CODEX_NEW_UUID = False
+    # Desktop Codex always enrolls via the authoritative managed-network profile.
+    # --isolated-network is a topology assertion requiring a private/isolated profile.
+    CODEX_ISOLATED_NETWORK = False
+    # Wrapper switches are a prefix, never tokens extracted from a Codex prompt
+    # or a child command. A literal -- terminates wrapper option processing.
+    index = 0
+    while index < len(arguments):
+        argument = arguments[index]
+        if argument == "--no-bwrap":
+            CODEX_USE_BWRAP = False
+        elif argument == "--new-uuid":
+            CODEX_NEW_UUID = True
+        elif argument == "--isolated-network":
+            CODEX_ISOLATED_NETWORK = True
+        else:
+            break
+        index += 1
+    CODEX_ARGS = list(arguments[index:])
+    CODEX_LOGIN_MODE = bool(CODEX_ARGS and CODEX_ARGS[0] == "login")
+    CODEX_APP_SERVER_MODE = tuple(CODEX_ARGS) == CODEX_APP_SERVER_ARGUMENTS
+    if CODEX_APP_SERVER_MODE and not CODEX_USE_BWRAP:
+        codex_die("the managed app-server service requires Bubblewrap isolation")
+    return CODEX_USE_BWRAP, [*CODEX_ARGS]
+
+
+def codex_podman_socket_arguments() -> list[str]:
+    """Bind only the pre-existing managed Podman API socket into private /run."""
+    config = Path("__INSTALLER_PATH_DIR_ETC__/podman-devops/client.conf")
+    if not config.is_file():
+        return []
+    try:
+        service = pwd.getpwnam("devops")
+        directory = Path("__INSTALLER_PATH_DIR_RUN__/podman-devops")
+        parent = directory.lstat()
+    except (KeyError, FileNotFoundError):
+        # An absent optional service must not prevent a confined Codex launch.
+        codex_warn("managed Podman runtime is absent; continuing without its API")
+        return []
+    except OSError as exc:
+        codex_die(f"managed Podman API state is unavailable: {exc}")
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != service.pw_uid
+            or stat.S_IMODE(parent.st_mode) != 0o710):
+        codex_die("managed Podman runtime directory is unsafe")
+    socket_path = directory / "podman.sock"
+    try:
+        metadata = socket_path.lstat()
+    except FileNotFoundError:
+        codex_warn("managed Podman socket is absent; continuing without its API")
+        return []
+    except OSError as exc:
+        codex_die(f"managed Podman API state is unavailable: {exc}")
+    if (not stat.S_ISSOCK(metadata.st_mode) or metadata.st_uid != service.pw_uid
+            or metadata.st_gid != service.pw_gid or metadata.st_nlink != 1
+            or stat.S_IMODE(metadata.st_mode) != 0o660):
+        codex_die("managed Podman API socket is unsafe")
+    return ["--dir", str(directory), "--bind", str(socket_path), str(socket_path)]
+
+
+def codex_socket_arguments() -> list[str]:
+    """Use the shared validated Codex control/MCP socket bind policy."""
+    try:
+        from labwc_managed_app.network_client import codex_socket_arguments as bind_arguments
+    except ModuleNotFoundError as exc:
+        # The installer-side mount-plan tests load this wrapper without the
+        # target package. A real sandbox later imports Lease from the same
+        # package and fails closed if the deployed package is absent.
+        if exc.name != "labwc_managed_app.network_client":
+            raise
+        return []
+    return bind_arguments()
+
+
+def _app_server_secret_environment_name_is_safe(name: str) -> bool:
+    if APP_SERVER_SECRET_ENV_NAME_RE.fullmatch(name) is None or is_proxy_environment(name) or name.startswith("DBUS_"):
+        return False
+    if (
+        name in SHELL_CONTROL_ENV_NAMES
+        or name in SANDBOX_UNSET_ENV_NAMES
+        or name in CODEX_AUTHORITATIVE_ENV_NAMES
+        or name in PROFILE_IGNORED_ENV_NAMES
+        or name in {"PATH", "CREDENTIALS_DIRECTORY", CODEX_APP_SERVER_SECRET_ENV_NAMES_VARIABLE}
+    ):
+        return False
+    return not name.startswith(
+        (
+            "BASH_FUNC_",
+            "DYLD_",
+            "GCONV_",
+            "LD_",
+            "MALLOC_",
+            "PERL",
+            "PYTHON",
+            "RUBY",
+        )
+    )
+
+
+def _read_app_server_credentials(names: Sequence[str]) -> dict[str, str]:
+    """Read the bounded service credential after exec, without a shell or env fallback.
+
+    The credential accepts one NAME=value per line, optional enclosing single
+    or double quotes, and backslash escapes as in a single-line EnvironmentFile.
+    Multiline values are deliberately unavailable for MCP environment secrets.
+    """
+    directory = os.environ.pop("CREDENTIALS_DIRECTORY", "")
+    if not directory or not os.path.isabs(directory):
+        codex_die("app-server requires its systemd credential directory")
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        fd = os.open("codex-mcp.env", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                     dir_fd=directory_fd)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            limit = MAX_APP_SERVER_SECRET_ENVIRONMENT_BYTES + MAX_APP_SERVER_SECRET_ENV_NAME_POLICY_BYTES
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > limit):
+                codex_die("app-server credential has unsafe ownership, mode, type or size")
+            data = stream.read(limit + 1)
+            if len(data) > limit:
+                codex_die("app-server credential exceeds its byte limit")
+    finally:
+        os.close(directory_fd)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeError:
+        codex_die("app-server credential is not UTF-8")
+    values: dict[str, str] = {}
+    for line in text.split("\n"):
+        line = line.strip(" \t\r")
+        if not line or line.startswith(("#", ";")):
+            continue
+        name, separator, value = line.partition("=")
+        name, value = name.strip(), value.strip(" \t")
+        if not separator or name not in names or name in values:
+            codex_die("app-server credential has an unknown, duplicate or malformed assignment")
+        quote = value[:1] if value.startswith(("'", '"')) else ""
+        if quote:
+            if len(value) < 2 or not value.endswith(quote):
+                codex_die("app-server credential has invalid quoting")
+            value = value[1:-1]
+        decoded = []
+        index = 0
+        while index < len(value):
+            char = value[index]
+            if quote and char == quote:
+                codex_die("app-server credential has an unescaped quote")
+            if char == "\\" and quote != "'":
+                index += 1
+                if index == len(value):
+                    codex_die("app-server credential has a trailing escape")
+                char = value[index]
+                if quote == '"' and char not in '\\"$`':
+                    decoded.append("\\")
+            decoded.append(char)
+            index += 1
+        value = "".join(decoded)
+        if any(ord(char) < 32 or ord(char) == 127 for char in value):
+            codex_die("app-server credential contains a control character")
+        values[name] = value
+    return values
+
+
+def codex_capture_app_server_environment() -> dict[str, str]:
+    global CODEX_APP_SERVER_ENVIRONMENT
+    CODEX_APP_SERVER_ENVIRONMENT = {}
+    policy = os.environ.pop(CODEX_APP_SERVER_SECRET_ENV_NAMES_VARIABLE, "")
+    if not CODEX_APP_SERVER_MODE:
+        if policy:
+            codex_die(
+                "app-server secret environment policy requires the managed app-server invocation"
+            )
+        return {}
+    try:
+        policy_bytes = policy.encode("ascii")
+    except UnicodeEncodeError:
+        codex_die("app-server secret environment policy must be ASCII")
+    if len(policy_bytes) > MAX_APP_SERVER_SECRET_ENV_NAME_POLICY_BYTES:
+        codex_die("app-server secret environment policy exceeds 8 KiB")
+    if not policy:
+        return {}
+
+    names = policy.split(":")
+    if len(names) > MAX_APP_SERVER_SECRET_ENV_NAMES:
+        codex_die("app-server secret environment policy exceeds 64 names")
+    if any(not name for name in names):
+        codex_die("app-server secret environment policy contains an empty name")
+    if len(set(names)) != len(names):
+        codex_die("app-server secret environment policy contains duplicate names")
+    if any(not _app_server_secret_environment_name_is_safe(name) for name in names):
+        codex_die("app-server secret environment policy contains an unsafe name")
+    # Ambient values are never an alternative to the execution credential.
+    for name in names:
+        os.environ.pop(name, None)
+    credentials = _read_app_server_credentials(names)
+
+    total_bytes = 0
+    captured: dict[str, str] = {}
+    for name in names:
+        if not _app_server_secret_environment_name_is_safe(name):
+            codex_die(f"app-server secret environment name is unsafe: {name}")
+        value = credentials.get(name)
+        if value in {None, ""}:
+            continue
+        if "\r" in value or "\n" in value:
+            codex_die(
+                f"app-server secret environment value contains a line break: {name}"
+            )
+        try:
+            value_bytes = value.encode("utf-8")
+        except UnicodeEncodeError:
+            codex_die(
+                f"app-server secret environment value is not valid UTF-8: {name}"
+            )
+        if len(value_bytes) > MAX_APP_SERVER_SECRET_VALUE_BYTES:
+            codex_die(
+                f"app-server secret environment value exceeds 64 KiB: {name}"
+            )
+        total_bytes += len(value_bytes)
+        if total_bytes > MAX_APP_SERVER_SECRET_ENVIRONMENT_BYTES:
+            codex_die("app-server secret environment exceeds 256 KiB")
+        captured[name] = value
+
+    CODEX_APP_SERVER_ENVIRONMENT = captured
+    return dict(captured)
+
+
+def codex_restore_app_server_environment() -> None:
+    for name, value in CODEX_APP_SERVER_ENVIRONMENT.items():
+        if name in os.environ:
+            codex_die(
+                f"app-server secret environment collides with managed profile policy: {name}"
+            )
+        os.environ[name] = value
+
+
+def codex_clear_app_server_environment() -> None:
+    global CODEX_APP_SERVER_ENVIRONMENT
+    for name in CODEX_APP_SERVER_ENVIRONMENT:
+        os.environ.pop(name, None)
+    CODEX_APP_SERVER_ENVIRONMENT = {}
+
+
+def _same_file_if_present(first: str, second: str) -> bool:
+    try:
+        return os.path.exists(first) and os.path.exists(second) and os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
+def codex_sanitize_path(raw_path: str | None = None) -> str:
+    global CODEX_SANDBOX_PATH
+    source = raw_path if raw_path is not None else os.environ.get(
+        "PATH", "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/bin:/bin"
+    )
+    entries: list[str] = []
+    for entry in source.split(":"):
+        if not entry.startswith("/") or entry in {
+            CODEX_WRAPPER_DIRECTORY,
+            CODEX_RELEASE_BINARY_DIRECTORY,
+        }:
+            continue
+        if _same_file_if_present(entry, CODEX_WRAPPER_DIRECTORY) or _same_file_if_present(
+            entry, CODEX_RELEASE_BINARY_DIRECTORY
+        ):
+            continue
+        if not _path_components_are_safe(entry) or entry in entries:
+            continue
+        entries.append(entry)
+    # A user-manager or MCP process can inherit a minimal PATH. Keep its
+    # validated toolchain order, then supply every standard Debian tool path.
+    for entry in ("__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__", "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__", "__INSTALLER_PATH_DIR_USR__/sbin", "__INSTALLER_PATH_DIR_USR__/bin", "/sbin", "/bin"):
+        if entry not in entries:
+            entries.append(entry)
+    entries.append(CODEX_RELEASE_BINARY_DIRECTORY)
+    CODEX_SANDBOX_PATH = ":".join(entries)
+    os.environ["PATH"] = "__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin"
+    return CODEX_SANDBOX_PATH
+
+
+def _access(path: str, mode: int) -> bool:
+    try:
+        return os.access(path, mode, effective_ids=True)
+    except TypeError:
+        return os.access(path, mode)
+
+
+def codex_require_account_owned_searchable_directory(label: str, path: str) -> None:
+    codex_require_directory(label, path)
+    if os.path.realpath(path) != path:
+        codex_die(f"{label} must not traverse symlinks: {path}")
+    metadata = os.stat(path, follow_symlinks=False)
+    if metadata.st_uid != os.getuid():
+        codex_die(f"{label} must remain owned by the invoking account")
+    if not _access(path, os.X_OK):
+        codex_die(f"{label} must remain searchable by the invoking account")
+
+
+def codex_require_account_owned_readable_directory(label: str, path: str) -> None:
+    codex_require_account_owned_searchable_directory(label, path)
+    mode = stat.S_IMODE(os.stat(path, follow_symlinks=False).st_mode)
+    if mode & 0o022:
+        codex_die(f"{label} must not be writable by group or other")
+    if not _access(path, os.R_OK):
+        codex_die(f"{label} must remain readable by the invoking account")
+
+
+def codex_require_account_owned_directory(label: str, path: str) -> None:
+    codex_require_account_owned_readable_directory(label, path)
+    if not _access(path, os.W_OK):
+        codex_die(f"{label} must remain writable by the invoking account")
+
+
+def codex_require_account_owned_home_directory(label: str, path: str) -> None:
+    codex_require_account_owned_searchable_directory(label, path)
+    if not _access(path, os.R_OK | os.W_OK):
+        codex_die(f"{label} must remain readable and writable by the invoking account")
+
+
+def codex_require_private_account_directory(label: str, path: str) -> None:
+    codex_require_account_owned_directory(label, path)
+    mode = stat.S_IMODE(os.stat(path, follow_symlinks=False).st_mode)
+    if mode != 0o700:
+        codex_die(f"{label} must remain mode 0700")
+
+
+def _group_name(group_id: int) -> str:
+    try:
+        return grp.getgrgid(group_id).gr_name
+    except KeyError:
+        return str(group_id)
+
+
+def codex_require_managed_directory(
+    label: str,
+    path: str,
+    expected_owner: int,
+    expected_group: str,
+    expected_mode: int,
+    require_write: bool = True,
+) -> None:
+    if not isinstance(expected_owner, int) or isinstance(expected_owner, bool) or expected_owner < 0:
+        codex_die(f"{label} expected owner is malformed")
+    if SAFE_USER_RE.fullmatch(expected_group) is None:
+        codex_die(f"{label} expected group is malformed")
+    if not isinstance(expected_mode, int) or isinstance(expected_mode, bool) or not 0 <= expected_mode <= 0o7777:
+        codex_die(f"{label} expected mode is malformed")
+    if not isinstance(require_write, bool):
+        codex_die(f"{label} write requirement is malformed")
+    codex_require_directory(label, path)
+    if os.path.realpath(path) != path:
+        codex_die(f"{label} must not traverse symlinks: {path}")
+    metadata = os.stat(path, follow_symlinks=False)
+    actual_group = _group_name(metadata.st_gid)
+    actual_mode = stat.S_IMODE(metadata.st_mode)
+    if (
+        metadata.st_uid != expected_owner
+        or actual_group != expected_group
+        or actual_mode != expected_mode
+    ):
+        codex_die(
+            f"{label} must remain owner {expected_owner}, group {expected_group}, "
+            f"and mode {expected_mode:o}: {path}"
+        )
+    if not _access(path, os.R_OK | os.X_OK):
+        codex_die(f"{label} must remain readable and searchable: {path}")
+    if require_write and not _access(path, os.W_OK):
+        codex_die(f"{label} must remain writable by the invoking account: {path}")
+
+
+def codex_require_devops_shared_account_directory(label: str, path: str) -> None:
+    codex_require_managed_directory(
+        label,
+        path,
+        os.getuid(),
+        CODEX_DEVOPS_GROUP,
+        0o2770,
+        True,
+    )
+
+
+def _parse_profile_environment(data: bytes) -> dict[str, str]:
+    if len(data) > MAX_PROFILE_ENVIRONMENT_BYTES:
+        codex_die("managed DevOps environment exceeds the 256 KiB limit")
+    records = data.split(b"\0")
+    if records and records[-1] == b"":
+        records.pop()
+    if len(records) > MAX_PROFILE_ENVIRONMENT_VARIABLES:
+        codex_die("managed DevOps environment exceeds 256 variables")
+    parsed: dict[str, str] = {}
+    for raw_record in records:
+        if b"=" not in raw_record:
+            codex_die("managed DevOps environment contains a malformed record")
+        raw_name, raw_value = raw_record.split(b"=", 1)
+        try:
+            name = raw_name.decode("ascii")
+            value = raw_value.decode("utf-8", "surrogateescape")
+        except UnicodeDecodeError:
+            codex_die("managed DevOps environment contains an unsafe variable name")
+        if SAFE_NAME_RE.fullmatch(name) is None:
+            codex_die("managed DevOps environment contains an unsafe variable name")
+        if name in parsed:
+            codex_die("managed DevOps environment contains a duplicate variable")
+        parsed[name] = value
+    return parsed
+
+
+_PROFILE_APPLY_SCRIPT = r'''
+devops_profile=$1
+incus_profile=$2
+firmware_profile=$3
+
+. "$devops_profile" >&2
+command -v devops_de_apply_environment >__INSTALLER_PATH_DIR_DEV__/null 2>&1 || {
+  printf '%s\n' 'managed DevOps environment function is unavailable' >&2
+  exit 1
+}
+command -v devops_de_environment_is_active >__INSTALLER_PATH_DIR_DEV__/null 2>&1 || {
+  printf '%s\n' 'managed DevOps environment validator is unavailable' >&2
+  exit 1
+}
+devops_de_apply_environment >&2 || {
+  printf '%s\n' 'managed DevOps environment activation failed' >&2
+  exit 1
+}
+devops_de_environment_is_active || {
+  printf '%s\n' 'managed DevOps environment marker is missing' >&2
+  exit 1
+}
+
+if [ "$incus_profile" != - ]; then
+  INCUS_PROFILE_DEFER_APPLY=1
+  export INCUS_PROFILE_DEFER_APPLY
+  . "$incus_profile" >&2
+  unset INCUS_PROFILE_DEFER_APPLY
+  command -v incus_profile_apply_environment >__INSTALLER_PATH_DIR_DEV__/null 2>&1 || {
+    printf '%s\n' 'managed Incus environment function is unavailable' >&2
+    exit 1
+  }
+  command -v incus_profile_environment_is_active >__INSTALLER_PATH_DIR_DEV__/null 2>&1 || {
+    printf '%s\n' 'managed Incus environment validator is unavailable' >&2
+    exit 1
+  }
+  incus_profile_apply_environment >&2 || {
+    printf '%s\n' 'managed Incus environment activation failed' >&2
+    exit 1
+  }
+  incus_profile_environment_is_active || {
+    printf '%s\n' 'managed Incus environment is inconsistent' >&2
+    exit 1
+  }
+fi
+
+if [ "$firmware_profile" != - ]; then
+  . "$firmware_profile" >&2
+  case "${FWOPS_ACTIVE:-}" in
+    1)
+      command -v fwops_environment_is_active >__INSTALLER_PATH_DIR_DEV__/null 2>&1 || {
+        printf '%s\n' 'managed firmware environment validator is unavailable' >&2
+        exit 1
+      }
+      fwops_environment_is_active || {
+        printf '%s\n' 'managed firmware environment is inconsistent' >&2
+        exit 1
+      }
+      ;;
+    '') ;;
+    *)
+      printf '%s\n' 'managed firmware environment marker is malformed' >&2
+      exit 1
+      ;;
+  esac
+fi
+exec __INSTALLER_PATH_DIR_USR__/bin/env -0
+'''
+_PROFILE_VALIDATE_SCRIPT = r'''
+devops_profile=$1
+incus_profile=$2
+firmware_profile=$3
+
+. "$devops_profile" >&2
+command -v devops_de_environment_is_active >__INSTALLER_PATH_DIR_DEV__/null 2>&1 || {
+  printf '%s\n' 'managed DevOps environment validator is unavailable' >&2
+  exit 1
+}
+devops_de_environment_is_active || {
+  printf '%s\n' 'managed DevOps environment marker is missing' >&2
+  exit 1
+}
+
+if [ "$incus_profile" != - ]; then
+  INCUS_PROFILE_DEFER_APPLY=1
+  export INCUS_PROFILE_DEFER_APPLY
+  . "$incus_profile" >&2
+  unset INCUS_PROFILE_DEFER_APPLY
+  command -v incus_profile_environment_is_active >__INSTALLER_PATH_DIR_DEV__/null 2>&1 || {
+    printf '%s\n' 'managed Incus environment validator is unavailable' >&2
+    exit 1
+  }
+  incus_profile_environment_is_active || {
+    printf '%s\n' 'managed Incus environment is inconsistent' >&2
+    exit 1
+  }
+fi
+
+if [ "$firmware_profile" != - ]; then
+  . "$firmware_profile" >&2
+  case "${FWOPS_ACTIVE:-}" in
+    1)
+      command -v fwops_environment_is_active >__INSTALLER_PATH_DIR_DEV__/null 2>&1 || {
+        printf '%s\n' 'managed firmware environment validator is unavailable' >&2
+        exit 1
+      }
+      fwops_environment_is_active || {
+        printf '%s\n' 'managed firmware environment is inconsistent' >&2
+        exit 1
+      }
+      ;;
+    '') ;;
+    *)
+      printf '%s\n' 'managed firmware environment marker is malformed' >&2
+      exit 1
+      ;;
+  esac
+fi
+'''
+_FIRMWARE_VALIDATE_SCRIPT = r'''
+firmware_profile=$3
+[ "$firmware_profile" != - ] || {
+  printf '%s\n' 'managed firmware profile is unavailable' >&2
+  exit 1
+}
+. "$firmware_profile" >&2
+command -v fwops_environment_is_active >__INSTALLER_PATH_DIR_DEV__/null 2>&1 || {
+  printf '%s\n' 'managed firmware environment validator is unavailable' >&2
+  exit 1
+}
+fwops_environment_is_active || {
+  printf '%s\n' 'managed firmware environment is inconsistent' >&2
+  exit 1
+}
+'''
+
+
+def codex_require_managed_profile(
+    profile_directory: str,
+    filename: str,
+    *,
+    required: bool,
+) -> str | None:
+    if filename not in MANAGED_PROFILE_FILENAMES:
+        codex_die("managed profile filename is not approved")
+    path = f"{profile_directory}/{filename}"
+    codex_require_abs_path(f"managed profile {filename}", path)
+    if not os.path.lexists(path):
+        if required:
+            codex_die(f"required managed profile is missing: {path}")
+        return None
+    if os.path.islink(path) or not os.path.isfile(path):
+        codex_die(f"managed profile is not a direct regular file: {path}")
+    if os.path.realpath(path) != path:
+        codex_die(f"managed profile must not traverse symlinks: {path}")
+    metadata = os.stat(path, follow_symlinks=False)
+    mode = stat.S_IMODE(metadata.st_mode)
+    if metadata.st_uid != os.getuid():
+        codex_die(f"managed profile must remain owned by the invoking account: {path}")
+    if metadata.st_nlink != 1:
+        codex_die(f"managed profile must remain single-link: {path}")
+    if mode & 0o022:
+        codex_die(f"managed profile must not be writable by group or other: {path}")
+    if metadata.st_size > MAX_PROFILE_ENVIRONMENT_BYTES:
+        codex_die(f"managed profile exceeds the 256 KiB source limit: {path}")
+    if not _access(path, os.R_OK):
+        codex_die(f"managed profile must remain readable by the invoking account: {path}")
+    return path
+
+
+def codex_discover_managed_profiles(home: str) -> tuple[str, str | None, str | None]:
+    profile_directory = f"{home}/.profile.d"
+    codex_require_account_owned_readable_directory(
+        "managed profile directory", profile_directory
+    )
+    devops_profile = codex_require_managed_profile(
+        profile_directory, MANAGED_PROFILE_FILENAMES[0], required=True
+    )
+    assert devops_profile is not None
+    incus_profile = codex_require_managed_profile(
+        profile_directory, MANAGED_PROFILE_FILENAMES[1], required=False
+    )
+    firmware_profile = codex_require_managed_profile(
+        profile_directory, MANAGED_PROFILE_FILENAMES[2], required=False
+    )
+    return devops_profile, incus_profile, firmware_profile
+
+
+def _profile_shell_arguments(
+    profile_paths: tuple[str, str | None, str | None],
+) -> list[str]:
+    return [path if path is not None else "-" for path in profile_paths]
+
+
+def _run_profile_shell(
+    script: str,
+    profile_paths: tuple[str, str | None, str | None],
+    environment: dict[str, str],
+) -> bytes:
+    try:
+        completed = subprocess.run(
+            [
+                PROFILE_SHELL,
+                "-eu",
+                "-c",
+                script,
+                "codex-environment",
+                *_profile_shell_arguments(profile_paths),
+            ],
+            check=False,
+            env=environment,
+            stdout=subprocess.PIPE,
+            timeout=15,
+        )
+    except subprocess.TimeoutExpired:
+        codex_die("managed profile environment activation timed out")
+    except OSError as exc:
+        codex_die(f"cannot execute the managed profile shell: {exc}")
+    if completed.returncode != 0:
+        codex_die("managed profile environment activation failed")
+    return completed.stdout
+
+
+def _present_environment_names(names: Iterable[str]) -> set[str]:
+    return {name for name in names if name in os.environ}
+
+
+def codex_validate_optional_profile_state(
+    profile_paths: tuple[str, str | None, str | None],
+) -> dict[str, str]:
+    _devops_profile, incus_profile, firmware_profile = profile_paths
+    incus_present = _present_environment_names(INCUS_ENV_NAMES)
+    if incus_profile is None:
+        if incus_present:
+            codex_die("inherited Incus variables exist without the managed Incus profile")
+    elif incus_present:
+        if incus_present != set(INCUS_ENV_NAMES):
+            codex_die("the inherited Incus environment is partial")
+        if os.environ.get("INCUS_MANAGED_ENVIRONMENT_READY") != "1":
+            codex_die("the inherited Incus environment marker is malformed")
+
+    firmware_present = _present_environment_names(FIRMWARE_ENV_NAMES)
+    if firmware_profile is None:
+        if firmware_present:
+            codex_die(
+                "inherited firmware variables exist without the managed firmware profile"
+            )
+        return {}
+    if not firmware_present:
+        return {}
+    if firmware_present != set(FIRMWARE_ENV_NAMES):
+        codex_die("the inherited firmware environment is partial")
+    if (
+        os.environ.get("FWOPS_ACTIVE") != "1"
+        or os.environ.get("FWOPS_ENVIRONMENT_READY") != "1"
+    ):
+        codex_die("the inherited firmware environment marker is malformed")
+    _run_profile_shell(_FIRMWARE_VALIDATE_SCRIPT, profile_paths, dict(os.environ))
+    return {name: os.environ[name] for name in FIRMWARE_ENV_NAMES}
+
+
+def _managed_environment_names(snapshot: dict[str, str]) -> list[str]:
+    selected: list[str] = []
+    for name in snapshot:
+        if (name in PROFILE_IGNORED_ENV_NAMES or name in CLIENT_ENVIRONMENT_NAMES
+                or name == "PATH" or is_proxy_environment(name) or name.startswith("DBUS_")):
+            continue
+        if name in SHELL_CONTROL_ENV_NAMES:
+            codex_die("managed profile environment exports a shell-control variable")
+        if name in CODEX_AUTHORITATIVE_ENV_NAMES:
+            continue
+        selected.append(name)
+    return selected
+
+
+def codex_collect_devops_environment(
+    profile_paths: tuple[str, str | None, str | None],
+    clean_snapshot: dict[str, str],
+    *,
+    preserve_path: str | None,
+) -> list[str]:
+    global CODEX_DEVOPS_ENV_NAMES
+    selected = _managed_environment_names(clean_snapshot)
+    if preserve_path is not None:
+        # labwc-build assigns its account-private general scratch directory to
+        # GOTMPDIR for ordinary compiler launches. Go's managed profile owns a
+        # separate go/tmp directory, so canonicalize this one derived value
+        # before validating the inherited active shell. The replacement is
+        # still taken only from the validated profile snapshot below.
+        if "GOTMPDIR" in clean_snapshot:
+            os.environ["GOTMPDIR"] = clean_snapshot["GOTMPDIR"]
+        # The profile is the authoritative environment source. Do not compare
+        # every inherited variable against the originally generated snapshot.
+        # Users may add or change ordinary profile exports, while the bounded
+        # parser, shell-control filters and marker checks above still protect
+        # the execution boundary.
+        _run_profile_shell(_PROFILE_VALIDATE_SCRIPT, profile_paths, dict(os.environ))
+        codex_require_inherited_devops_path(
+            preserve_path, clean_snapshot["PATH"]
+        )
+
+    replacement = {name: value for name, value in clean_snapshot.items()
+                   if not is_proxy_environment(name)}
+    if preserve_path is not None:
+        replacement["PATH"] = preserve_path
+    os.environ.clear()
+    os.environ.update(replacement)
+    CODEX_DEVOPS_ENV_NAMES = selected
+    return [*selected]
+
+
+def codex_activate_devops_environment() -> None:
+    try:
+        actual_user = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        codex_die("cannot resolve the invoking account name")
+    requested_user = os.environ.get("USER", "")
+    if SAFE_USER_RE.fullmatch(requested_user) is None or requested_user in {".", ".."}:
+        codex_die("the invoking account name is unsafe")
+    if requested_user != actual_user:
+        codex_die("USER does not match the invoking account")
+    if os.environ.get("LOGNAME", requested_user) != actual_user:
+        codex_die("LOGNAME does not match the invoking account")
+    home = os.environ.get("HOME", "")
+    codex_require_abs_path("HOME", home)
+    codex_require_account_owned_home_directory("HOME", home)
+    profile_paths = codex_discover_managed_profiles(home)
+    firmware_environment = codex_validate_optional_profile_state(profile_paths)
+
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "")
+    codex_require_private_account_directory("current user runtime directory", runtime_dir)
+    clean_environment = {
+        "HOME": home,
+        "USER": actual_user,
+        "LOGNAME": actual_user,
+        "XDG_RUNTIME_DIR": runtime_dir,
+        "PATH": "__INSTALLER_PATH_DIR_USR_LOCAL_SBIN__:__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin",
+    }
+    clean_environment.update(firmware_environment)
+    clean_snapshot = _parse_profile_environment(
+        _run_profile_shell(_PROFILE_APPLY_SCRIPT, profile_paths, clean_environment)
+    )
+    if (
+        clean_snapshot.get("DEVOPS_DE_ACTIVE") != "1"
+        or clean_snapshot.get("DEVOPS_DE_ENVIRONMENT_READY") != "1"
+        or not clean_snapshot.get("PATH")
+    ):
+        codex_die("managed DevOps environment reconstruction is incomplete")
+    if profile_paths[1] is not None and any(
+        clean_snapshot.get(name, "") == "" for name in INCUS_ENV_NAMES
+    ):
+        codex_die("managed Incus environment reconstruction is incomplete")
+    if firmware_environment and any(
+        clean_snapshot.get(name, "") == "" for name in FIRMWARE_ENV_NAMES
+    ):
+        codex_die("managed firmware environment reconstruction is incomplete")
+
+    marker_names = ("DEVOPS_DE_ACTIVE", "DEVOPS_DE_ENVIRONMENT_READY")
+    marker_presence = tuple(name in os.environ for name in marker_names)
+    marker_values = tuple(os.environ.get(name, "") for name in marker_names)
+    if marker_presence == (False, False):
+        preserved_path = None
+    elif marker_presence == (True, True) and marker_values == ("1", "1"):
+        preserved_path = os.environ.get("PATH", "")
+        if not preserved_path:
+            codex_die("the inherited DevOps PATH is empty")
+    else:
+        codex_die("the inherited DevOps environment is incomplete")
+    codex_collect_devops_environment(
+        profile_paths,
+        clean_snapshot,
+        preserve_path=preserved_path,
+    )
+
+
+def codex_append_devops_environment() -> None:
+    for name in CODEX_DEVOPS_ENV_NAMES:
+        if name.startswith("DBUS_"):
+            codex_die("D-Bus environment is not admitted to the headless sandbox")
+        BWRAP_ARGS.extend(("--setenv", name, os.environ[name]))
+
+
+def codex_client_environment() -> dict[str, str]:
+    selected = {}
+    total_bytes = 0
+    for name in sorted(CLIENT_ENVIRONMENT_NAMES):
+        if name not in os.environ or name.startswith("DBUS_"):
+            continue
+        value = os.environ[name]
+        try:
+            length = len(value.encode("utf-8"))
+        except UnicodeEncodeError:
+            codex_die(f"client environment value is not valid UTF-8: {name}")
+        if length > 65536 or any(char in value for char in "\x00\r\n"):
+            codex_die(f"client environment value is oversized or multiline: {name}")
+        total_bytes += length
+        if total_bytes > 262144:
+            codex_die("client environment exceeds 256 KiB")
+        selected[name] = value
+    return selected
+
+
+def codex_log_directory() -> str:
+    return CODEX_LOG_ROOT if CODEX_USE_BWRAP else CODEX_HOST_LOG_ROOT
+
+
+def codex_payload_argv() -> list[str]:
+    # Use Codex's native setting as well as the wrapper's environment. This
+    # also enables its file logger when no user config has selected a log_dir.
+    return [CODEX_RAW_BINARY, "--config",
+            "log_dir=" + json.dumps(codex_log_directory()), *CODEX_ARGS]
+
+
+def codex_prepare_environment() -> None:
+    client_environment = codex_client_environment()
+    codex_activate_devops_environment()
+    os.environ.update(client_environment)
+    for name in tuple(os.environ):
+        if is_proxy_environment(name):
+            os.environ.pop(name, None)
+    os.environ.update(
+        {
+            "CODEX_AGENTS": CODEX_AGENTS_ROOT,
+            "CODEX_HOME": CODEX_RUNTIME_HOME,
+            "CODEX_LOG_DIR": codex_log_directory(),
+            "CODEX_SKILLS": CODEX_SKILLS_ROOT,
+            "CODEX_SQLITE_HOME": CODEX_SQLITE_ROOT,
+            "SHELL": "/bin/zsh",
+        }
+    )
+    codex_sanitize_path()
+
+
+def codex_require_managed_work_areas() -> None:
+    account_uid = os.getuid()
+    user = os.environ["USER"]
+    current_group_ids = set(os.getgroups()) | {os.getgid()}
+    for home_directory in DEVOPS_READ_WRITE_HOME_DIRECTORIES:
+        codex_require_account_owned_home_directory(
+            f"managed {home_directory} directory",
+            f"{os.environ['HOME']}/{home_directory}",
+        )
+    codex_require_managed_directory(
+        "pool root", CODEX_POOL_ROOT, 0, CODEX_DEVOPS_GROUP, 0o3775, True
+    )
+    devops_group_id = os.stat(CODEX_POOL_ROOT, follow_symlinks=False).st_gid
+    if devops_group_id not in current_group_ids:
+        codex_die("the invoking account is not a member of the managed devops group")
+    for pool_label in ("cache", "build", "db"):
+        pool_root = f"{CODEX_POOL_ROOT}/{pool_label}"
+        codex_require_managed_directory(
+            f"pool {pool_label} root",
+            pool_root,
+            0,
+            CODEX_DEVOPS_GROUP,
+            0o2770,
+            True,
+        )
+        codex_require_managed_directory(
+            f"pool {pool_label} account directory",
+            f"{pool_root}/{user}",
+            account_uid,
+            CODEX_DEVOPS_GROUP,
+            0o2770,
+            True,
+        )
+    codex_require_managed_directory(
+        "managed Codex storage root",
+        CODEX_STORAGE_ROOT,
+        0,
+        CODEX_DEVOPS_GROUP,
+        0o3770,
+        True,
+    )
+    codex_require_managed_directory(
+        "managed shared temporary root", CODEX_SHARED_TMP_ROOT, 0, CODEX_DEVOPS_GROUP, 0o3770, True
+    )
+    codex_require_managed_directory(
+        "managed shared downloads root",
+        CODEX_SHARED_DOWNLOADS_ROOT,
+        account_uid,
+        user,
+        0o2750,
+        True,
+    )
+
+
+def codex_prepare_repository_metadata() -> None:
+    codex_require_managed_directory(
+        "Codex repository metadata",
+        codex_repository_git_root(),
+        os.getuid(),
+        CODEX_DEVOPS_GROUP,
+        0o750,
+        True,
+    )
+
+
+def codex_prepare_memory_area() -> None:
+    codex_require_account_owned_directory("Codex repository root", CODEX_USER_ROOT)
+    codex_require_devops_shared_account_directory("Codex home", CODEX_RUNTIME_HOME)
+    codex_require_devops_shared_account_directory("Codex memory directory", codex_memory_root())
+
+
+def codex_prepare_control_state() -> None:
+    control_root = codex_control_root()
+    codex_require_devops_shared_account_directory("Codex runtime root", CODEX_RUNTIME_ROOT)
+    if os.path.lexists(control_root):
+        codex_require_private_account_directory("Codex runtime control root", control_root)
+    else:
+        try:
+            os.mkdir(control_root, 0o700)
+            os.chmod(control_root, 0o700, follow_symlinks=False)
+        except FileExistsError:
+            # Concurrent CLI and app-server startup: validate the winner below.
+            pass
+        except OSError as exc:
+            codex_die(f"cannot create the Codex runtime control root: {exc}")
+    codex_require_private_account_directory("Codex runtime control root", control_root)
+
+
+def _write_file(path: str, data: bytes, mode: int = 0o600) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        descriptor = os.open(path, flags, mode)
+        with os.fdopen(descriptor, "wb", closefd=True) as handle:
+            handle.write(data)
+            handle.flush()
+        os.chmod(path, mode, follow_symlinks=False)
+    except OSError as exc:
+        codex_die(f"cannot create runtime identity file {path}: {exc}")
+
+
+def _shell_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def codex_render_payload_launcher(
+    target: str,
+    *,
+    bwrap_binary: str = BWRAP_BINARY,
+    process_status_path: str = "__INSTALLER_PATH_DIR_PROC__/self/status",
+) -> None:
+    codex_require_abs_path("nested Bubblewrap binary", bwrap_binary)
+    codex_require_abs_path("payload process status path", process_status_path)
+    script = f'''#!__INSTALLER_PATH_DIR_USR__/bin/python3 -IB
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+BWRAP_BINARY = {bwrap_binary!r}
+PROCESS_STATUS_PATH = {process_status_path!r}
+MAX_STATUS_BYTES = 65536
+MAX_DIAGNOSTIC_BYTES = 8192
+
+
+def fatal(message: str) -> "NoReturn":
+    print(f"codex-payload: fatal: {{message}}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def capability_fields() -> dict[str, int]:
+    try:
+        with open(PROCESS_STATUS_PATH, "rb") as handle:
+            payload = handle.read(MAX_STATUS_BYTES + 1)
+    except OSError as exc:
+        fatal(f"cannot read process capabilities: {{exc}}")
+    if len(payload) > MAX_STATUS_BYTES:
+        fatal("process capability status exceeds 64 KiB")
+    fields: dict[str, int] = {{}}
+    for raw_line in payload.splitlines():
+        if b":" not in raw_line:
+            continue
+        raw_name, raw_value = raw_line.split(b":", 1)
+        try:
+            name = raw_name.decode("ascii")
+        except UnicodeDecodeError:
+            continue
+        if name not in {{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"}}:
+            continue
+        try:
+            fields[name] = int(raw_value.strip(), 16)
+        except ValueError:
+            fatal(f"process capability field is malformed: {{name}}")
+    required = {{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"}}
+    if set(fields) != required:
+        fatal("process capability status is incomplete")
+    return fields
+
+
+def validate_outer_capabilities() -> None:
+    fields = capability_fields()
+    for name in ("CapInh", "CapPrm", "CapEff", "CapAmb"):
+        if fields[name] != 0:
+            fatal(f"outer payload retains active capabilities: {{name}}")
+    # New user namespaces establish their own capability set. Do not infer
+    # namespace support from the parent's CapBnd; exercise it below instead.
+    with open(PROCESS_STATUS_PATH, encoding="ascii") as status:
+        if not any(line.split() == ["NoNewPrivs:", "1"] for line in status):
+            fatal("Bubblewrap did not set no_new_privs")
+
+
+def nested_bubblewrap_probe() -> None:
+    try:
+        descriptor, marker = tempfile.mkstemp(prefix=".codex-nested-bwrap-", dir="__INSTALLER_PATH_DIR_TMP__")
+        os.close(descriptor)
+    except OSError as exc:
+        fatal(f"cannot create nested Bubblewrap probe marker: {{exc}}")
+
+    probe = (
+        "from pathlib import Path; import sys; "
+        "hidden=Path(sys.argv[1]); "
+        "assert not hidden.exists(); "
+        "target=Path('__INSTALLER_PATH_DIR_TMP__/work/tool-write'); "
+        "target.write_bytes(b'ok'); "
+        "assert target.read_bytes() == b'ok'; "
+        "assert Path('__INSTALLER_PATH_DIR_PROC__/self/status').is_file(); "
+        "assert Path('__INSTALLER_PATH_DIR_PROC__/self/fd').is_dir()"
+    )
+    command = [
+        BWRAP_BINARY,
+        "--die-with-parent",
+        "--new-session",
+        "--unshare-user",
+        "--unshare-pid",
+        "--unshare-uts",
+        "--unshare-ipc",
+        "--unshare-net",
+        "--uid",
+        str(os.getuid()),
+        "--gid",
+        str(os.getgid()),
+        "--ro-bind",
+        "/",
+        "/",
+        "--proc",
+        "__INSTALLER_PATH_DIR_PROC__",
+        "--tmpfs",
+        "__INSTALLER_PATH_DIR_TMP__",
+        "--perms",
+        "0700",
+        "--dir",
+        "__INSTALLER_PATH_DIR_TMP__/work",
+        "--chdir",
+        "__INSTALLER_PATH_DIR_TMP__/work",
+        "--cap-drop",
+        "ALL",
+        "--",
+        "__INSTALLER_PATH_DIR_USR__/bin/python3",
+        "-I",
+        "-B",
+        "-c",
+        probe,
+        marker,
+    ]
+    if command.count("--unshare-user") != 1 or command.count("--unshare-pid") != 1:
+        fatal("nested Bubblewrap probe namespace policy is malformed")
+    proc_indexes = [index for index, value in enumerate(command) if value == "--proc"]
+    if len(proc_indexes) != 1 or command[proc_indexes[0] + 1] != "__INSTALLER_PATH_DIR_PROC__":
+        fatal("nested Bubblewrap probe procfs policy is malformed")
+    try:
+        completed = subprocess.run(
+            command,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired:
+        fatal("nested Bubblewrap probe timed out")
+    except OSError as exc:
+        fatal(f"cannot execute nested Bubblewrap probe: {{exc}}")
+    finally:
+        try:
+            os.unlink(marker)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            fatal(f"cannot remove nested Bubblewrap probe marker: {{exc}}")
+    if completed.returncode != 0:
+        diagnostic = completed.stderr[:MAX_DIAGNOSTIC_BYTES].decode(
+            "utf-8", "replace"
+        ).replace("\\n", " ").replace("\\r", " ").strip()
+        if len(completed.stderr) > MAX_DIAGNOSTIC_BYTES:
+            diagnostic += " [truncated]"
+        fatal(
+            "nested Bubblewrap probe failed "
+            f"(status {{completed.returncode}}): {{diagnostic or 'no diagnostic'}}"
+        )
+
+
+def main(arguments: list[str]) -> int:
+    if not arguments:
+        fatal("raw Codex executable argument is missing")
+    validate_outer_capabilities()
+    nested_bubblewrap_probe()
+    raw_binary = arguments[0]
+    os.execve(raw_binary, [raw_binary, *arguments[1:]], dict(os.environ))
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
+'''
+    _write_file(target, script.encode("utf-8"), 0o600)
+
+
+def codex_require_private_runtime_file(label: str, path: str, missing_hint: str) -> None:
+    codex_require_abs_path(label, path)
+    try:
+        metadata = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        codex_die(f"{label} is missing; {missing_hint}")
+    if (
+        not stat.S_ISREG(metadata.st_mode)
+        or os.path.realpath(path) != path
+        # Bubblewrap's anonymous data mounts have zero links.
+        or metadata.st_nlink > 1
+        or metadata.st_uid != os.getuid()
+        or stat.S_IMODE(metadata.st_mode) != 0o600
+        or not _access(path, os.R_OK)
+    ):
+        codex_die(f"{label} must be a direct, account-owned mode 0600 file without hard links")
+
+
+def codex_select_project_uuid() -> str | None:
+    from labwc_managed_app.project_identity import ProjectIdentityError, select_project_uuid
+    try:
+        return select_project_uuid(
+            os.getcwd(), rotate=CODEX_NEW_UUID,
+            state_directory=f"{CODEX_RUNTIME_ROOT}/project-identities",
+        )
+    except ProjectIdentityError as exc:
+        codex_die(str(exc))
+
+
+def codex_prepare_installation_id_target() -> str:
+    from labwc_managed_app.project_identity import ProjectIdentityError, ensure_installation_id_target
+    destination = f"{CODEX_RUNTIME_HOME}/installation_id"
+    try:
+        ensure_installation_id_target(destination)
+    except ProjectIdentityError as exc:
+        codex_die(str(exc))
+    return destination
+
+
+def codex_installation_id_bind_arguments(installation_id_fd: int | None) -> list[str]:
+    if installation_id_fd is None:
+        return []  # No project override: leave the native installation_id alone.
+    destination = codex_prepare_installation_id_target()
+    # Codex 0.159.0 opens this file O_RDWR|O_CREAT and requires mode 0644,
+    # even when the UUID is valid. Give it Bubblewrap's disposable copy;
+    # neither the saved project record nor the native ID is the backing file.
+    return ["--perms", "0644", "--bind-data", str(installation_id_fd), destination]
+
+
+def codex_prepare_identity_files(uid: int, gid: int) -> str:
+    global CODEX_CONTROL_DIR
+    try:
+        CODEX_CONTROL_DIR = tempfile.mkdtemp(prefix="launch.", dir=codex_control_root())
+        os.chmod(CODEX_CONTROL_DIR, 0o700, follow_symlinks=False)
+        # Offline systemd verification allocates manager test state here. Bind
+        # this private per-launch directory into the sandbox's masked /run.
+        os.mkdir(f"{CODEX_CONTROL_DIR}/systemd", 0o700)
+    except OSError as exc:
+        codex_die(f"unable to allocate wrapper control directory: {exc}")
+    launch_uuid = codex_generate_uuid()
+    machine_id = launch_uuid.replace("-", "")
+    fake_hostname = f"codex-{machine_id[:12]}"
+    group_ids = sorted(set(os.getgroups()) | {gid})
+    group_lines = ["root:x:0:", f"codex:x:{gid}:codex"]
+    group_lines.extend(
+        f"codex-g{group_id}:x:{group_id}:codex"
+        for group_id in group_ids
+        if group_id != gid
+    )
+    files: dict[str, bytes] = {
+        "machine-id": f"{machine_id}\n".encode(),
+        "hostname": f"{fake_hostname}\n".encode(),
+        "hostid": bytes.fromhex(machine_id[:8]),
+        "hosts": (
+            f"127.0.0.1 localhost\n127.0.1.1 {fake_hostname}\n"
+            "::1 localhost ip6-localhost ip6-loopback\n"
+        ).encode(),
+        # Fail closed until the MN2 broker delivers the typed resolver receipt
+        # and we update this bound inode before unblocking the payload.
+        "resolv.conf": b"# Networking is disabled.\n",
+        "nsswitch.conf": CODEX_NSSWITCH_CONFIGURATION,
+        "passwd": (
+            "root:x:0:0:root:__INSTALLER_PATH_DIR_ROOT_HOME__:__INSTALLER_PATH_DIR_USR__/sbin/nologin\n"
+            f"codex:x:{uid}:{gid}:Codex Runtime:{os.environ['HOME']}:/bin/zsh\n"
+        ).encode(),
+        "group": ("\n".join(group_lines) + "\n").encode(),
+        "empty": b"",
+    }
+    for name, data in files.items():
+        _write_file(f"{CODEX_CONTROL_DIR}/{name}", data, 0o600)
+    codex_render_payload_launcher(f"{CODEX_CONTROL_DIR}/payload-launcher.py")
+    return CODEX_CONTROL_DIR
+
+
+def codex_append_ro_bind_if_present(source_path: str, destination_path: str) -> None:
+    if os.path.lexists(source_path):
+        BWRAP_ARGS.extend(("--ro-bind", source_path, destination_path))
+
+
+def _validate_home_relative_path(relative_path: str) -> tuple[str, ...]:
+    if not relative_path or relative_path.startswith("/") or "\n" in relative_path or "\r" in relative_path:
+        codex_die(f"HOME-relative bind path is unsafe: {relative_path}")
+    components = tuple(relative_path.split("/"))
+    if any(component in {"", ".", ".."} for component in components):
+        codex_die(f"HOME-relative bind path contains unsupported syntax: {relative_path}")
+    if str(PurePosixPath(*components)) != relative_path:
+        codex_die(f"HOME-relative bind path is not normalized: {relative_path}")
+    return components
+
+
+def codex_append_home_bind_if_present(relative_path: str, *, writable: bool = False) -> None:
+    components = _validate_home_relative_path(relative_path)
+    home = os.environ["HOME"]
+    source_path = f"{home}/{relative_path}"
+    if not os.path.lexists(source_path):
+        return
+    if os.path.islink(source_path) or not (os.path.isfile(source_path) or os.path.isdir(source_path)):
+        codex_die(f"HOME-relative bind source must be a direct regular file or directory: {source_path}")
+    source_real = os.path.realpath(source_path)
+    if source_real != source_path or not source_real.startswith(f"{home}/"):
+        codex_die(f"HOME-relative bind source escapes HOME or traverses a symlink: {source_path}")
+    metadata = os.stat(source_path, follow_symlinks=False)
+    if metadata.st_uid != os.getuid():
+        codex_die(f"HOME-relative bind source must remain owned by the invoking account: {source_path}")
+    required_access = os.R_OK | (os.X_OK if os.path.isdir(source_path) else 0)
+    if not _access(source_path, required_access):
+        codex_die(f"HOME-relative bind source is not readable or searchable: {source_path}")
+    current_path = home
+    for component in components[:-1]:
+        current_path = f"{current_path}/{component}"
+        codex_require_account_owned_searchable_directory(
+            "HOME-relative bind parent", current_path
+        )
+        BWRAP_ARGS.extend(("--dir", current_path))
+    if writable and not _access(source_path, os.W_OK):
+        codex_die(f"developer configuration is not writable: {source_path}")
+    BWRAP_ARGS.extend(("--bind" if writable else "--ro-bind", source_path, source_path))
+
+
+def codex_resolve_existing_mount_file(destination_path: str) -> str | None:
+    codex_require_abs_path("Bubblewrap mount destination", destination_path)
+    if not os.path.lexists(destination_path):
+        return None
+    resolved_destination = os.path.realpath(destination_path) if os.path.islink(destination_path) else destination_path
+    codex_require_abs_path("resolved Bubblewrap mount destination", resolved_destination)
+    if os.path.islink(resolved_destination) or not os.path.isfile(resolved_destination):
+        return None
+    return resolved_destination
+
+
+def codex_append_tmpfs_parent_dirs(destination_path: str) -> None:
+    codex_require_abs_path("Bubblewrap mount destination", destination_path)
+    path = PurePosixPath(destination_path)
+    if len(path.parts) < 4 or path.parts[1] != "run":
+        return
+    current = "__INSTALLER_PATH_DIR_RUN__"
+    for component in path.parts[2:-1]:
+        current = f"{current}/{component}"
+        BWRAP_ARGS.extend(("--dir", current))
+
+
+def codex_append_ro_bind_to_existing_path(source_path: str, destination_path: str) -> None:
+    resolved_destination = codex_resolve_existing_mount_file(destination_path)
+    if resolved_destination is None:
+        return
+    codex_append_tmpfs_parent_dirs(resolved_destination)
+    BWRAP_ARGS.extend(("--ro-bind", source_path, resolved_destination))
+
+
+def codex_append_required_ro_bind_to_existing_path(
+    label: str,
+    source_path: str,
+    destination_path: str,
+) -> None:
+    codex_require_abs_path(f"{label} source", source_path)
+    if os.path.islink(source_path) or not os.path.isfile(source_path):
+        codex_die(f"{label} source is missing or indirect: {source_path}")
+    resolved_destination = codex_resolve_existing_mount_file(destination_path)
+    if resolved_destination is None:
+        codex_die(f"{label} destination is missing or does not resolve to a regular file: {destination_path}")
+    codex_append_tmpfs_parent_dirs(resolved_destination)
+    BWRAP_ARGS.extend(("--ro-bind", source_path, resolved_destination))
+
+
+def codex_append_tmpfs_if_present(destination_path: str) -> None:
+    if os.path.isdir(destination_path) and not os.path.islink(destination_path):
+        BWRAP_ARGS.extend(("--tmpfs", destination_path))
+
+
+def codex_append_device_bind_if_present(device_path: str) -> None:
+    codex_require_abs_path("managed accelerator device", device_path)
+    if not os.path.lexists(device_path):
+        return
+    if os.path.islink(device_path):
+        codex_die(f"managed accelerator device must not be a symlink: {device_path}")
+    metadata = os.stat(device_path, follow_symlinks=False)
+    if not (stat.S_ISDIR(metadata.st_mode) or stat.S_ISCHR(metadata.st_mode)):
+        codex_die(f"managed accelerator path must be a directory or character device: {device_path}")
+    if metadata.st_uid != 0:
+        codex_die(f"managed accelerator path must remain root-owned: {device_path}")
+    BWRAP_ARGS.extend(("--dev-bind", device_path, device_path))
+
+
+def codex_append_accelerator_device_binds() -> None:
+    render_device_paths = sorted(glob.glob("__INSTALLER_PATH_DIR_DEV__/dri/renderD[0-9]*"))
+    nvidia_device_paths = sorted(glob.glob("__INSTALLER_PATH_DIR_DEV__/nvidia[0-9]*"))
+    for device_path in render_device_paths:
+        if RENDER_DEVICE_RE.fullmatch(os.path.basename(device_path)) is None:
+            codex_die(f"managed DRM render-node name is invalid: {device_path}")
+    if render_device_paths:
+        BWRAP_ARGS.extend(("--dir", "__INSTALLER_PATH_DIR_DEV__/dri"))
+    device_paths = (
+        *render_device_paths,
+        "__INSTALLER_PATH_DIR_DEV__/kfd",
+        "__INSTALLER_PATH_DIR_DEV__/accel",
+        "__INSTALLER_PATH_DIR_DEV__/nvidia-caps",
+        "__INSTALLER_PATH_DIR_DEV__/nvidiactl",
+        "__INSTALLER_PATH_DIR_DEV__/nvidia-uvm",
+        "__INSTALLER_PATH_DIR_DEV__/nvidia-uvm-tools",
+        *nvidia_device_paths,
+    )
+    present_count = sum(os.path.lexists(path) for path in device_paths)
+    if present_count > 64:
+        codex_die("managed accelerator device count exceeds 64")
+    for device_path in device_paths:
+        codex_append_device_bind_if_present(device_path)
+
+
+def codex_append_selective_home_access() -> None:
+    home = os.environ["HOME"]
+    BWRAP_ARGS.extend(("--tmpfs", home))
+    for relative in DEVOPS_READ_WRITE_HOME_DIRECTORIES:
+        BWRAP_ARGS.extend(("--perms", "0700", "--dir", f"{home}/{relative}"))
+    BWRAP_ARGS.extend(("--dir", f"{home}/.config", "--dir", f"{home}/.local"))
+    for relative in DEVOPS_READ_WRITE_HOME_DIRECTORIES:
+        path = f"{home}/{relative}"
+        BWRAP_ARGS.extend(("--bind", path, path))
+    for relative in DEVOPS_READ_ONLY_HOME_FILES:
+        codex_append_home_bind_if_present(relative)
+    for relative in DEVOPS_MUTABLE_HOME_DIRECTORIES:
+        codex_append_home_bind_if_present(relative, writable=True)
+
+
+def _path_is_within(path: str, root: str) -> bool:
+    return path == root or path.startswith(f"{root}/")
+
+
+def codex_media_volume_is_mounted(path: str | None, descriptor: int) -> bool:
+    # Reject untriggered automounts at EVERY ancestor before looking below it.
+    # At the volume also match the exact mountpoint and pinned mount ID: an
+    # empty/stale mountpoint must never expose the underlying host filesystem.
+    fdinfo = _read_bounded_text(f"__INSTALLER_PATH_DIR_PROC__/self/fdinfo/{descriptor}", 4096, "media directory identity")
+    mount_ids = [line.split()[1] for line in fdinfo.splitlines()
+                 if line.startswith("mnt_id:") and len(line.split()) == 2]
+    if len(mount_ids) != 1 or not mount_ids[0].isdecimal():
+        return False
+    mountinfo = _read_bounded_text("__INSTALLER_PATH_DIR_PROC__/self/mountinfo", 1048576, "media mount table")
+    for line in mountinfo.splitlines():
+        before, separator, after = line.partition(" - ")
+        fields, filesystem = before.split(), after.split()
+        if separator and len(fields) >= 6 and len(filesystem) >= 3 and fields[0] == mount_ids[0]:
+            return filesystem[0] != "autofs" and (path is None or fields[4] == path)
+    return False
+
+
+def codex_open_media_workspace() -> tuple[str, int] | None:
+    try:
+        return _codex_open_media_workspace()
+    except (OSError, CodexError):
+        codex_warn("optional media workspace unavailable; continuing without it")
+        return None
+
+
+def _codex_open_media_workspace() -> tuple[str, int] | None:
+    """Pin the optional account media tree; never create it on an unmounted disk."""
+    user = os.environ.get("USER", "")
+    if SAFE_USER_RE.fullmatch(user) is None or user in {".", ".."}:
+        codex_die("the media workspace account name is unsafe")
+    codex_require_abs_path("media root", CODEX_MEDIA_ROOT)
+    volume = f"{CODEX_MEDIA_ROOT}/{user}/warehouse"
+    path = f"{volume}/extra"
+    # O_PATH obtains an untriggered autofs directory itself without mounting it.
+    # Verify its mount type before the next openat; O_RDONLY could automount at
+    # open time, before the check. The same handles pin the eventual bwrap bind.
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    descriptor = os.open("/", flags)
+    try:
+        if not codex_media_volume_is_mounted(None, descriptor):
+            return None
+        for component in PurePosixPath(path).parts[1:]:
+            try:
+                child = os.open(component, flags, dir_fd=descriptor)
+            except FileNotFoundError:
+                return None
+            os.close(descriptor)
+            descriptor = child
+            expected_mountpoint = volume if component == "warehouse" else None
+            if not codex_media_volume_is_mounted(expected_mountpoint, descriptor):
+                return None
+        # DAC/ACL remains authoritative, including group-writable shared media.
+        if not os.access(".", os.R_OK | os.W_OK | os.X_OK, dir_fd=descriptor, effective_ids=True):
+            codex_die("the media workspace is not readable, writable and searchable")
+        result = (path, descriptor)
+        descriptor = None
+        return result
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def codex_select_sandbox_cwd(host_cwd: str | None = None, *,
+                             media_workspace: tuple[str, int] | None = None) -> str:
+    cwd = os.path.realpath(host_cwd if host_cwd is not None else os.getcwd())
+    if not os.path.isabs(cwd) or "\x00" in cwd:
+        codex_die("physical working directory is not an absolute path")
+    if _path_is_within(cwd, CODEX_RUNTIME_ROOT):
+        codex_die(
+            f"cannot preserve a working directory under {CODEX_RUNTIME_ROOT}: "
+            "managed runtime control state is masked in the sandbox"
+        )
+    allowed_roots = (
+        f"{os.environ['HOME']}/Downloads",
+        f"{os.environ['HOME']}/Workspace",
+        "__INSTALLER_PATH_DIR_TMP__",
+        CODEX_POOL_ROOT,
+        CODEX_STORAGE_ROOT,
+        CODEX_SHARED_DOWNLOADS_ROOT,
+        CODEX_SHARED_TMP_ROOT,
+        *((media_workspace[0],) if media_workspace is not None else ()),
+    )
+    if any(_path_is_within(cwd, root) for root in allowed_roots):
+        return cwd
+    return f"{os.environ['HOME']}/Workspace"
+
+
+def validate_private_procfs(arguments: Sequence[str]) -> None:
+    if arguments.count("--unshare-pid") != 1:
+        codex_die("Codex Bubblewrap must create exactly one private PID namespace")
+    proc_indexes = [index for index, value in enumerate(arguments) if value == "--proc"]
+    if len(proc_indexes) != 1:
+        codex_die("Codex Bubblewrap must declare exactly one private procfs mount")
+    index = proc_indexes[0]
+    if index + 1 >= len(arguments) or arguments[index + 1] != "__INSTALLER_PATH_DIR_PROC__":
+        codex_die("Codex Bubblewrap private procfs must be mounted at __INSTALLER_PATH_DIR_PROC__")
+    # Every /proc pathname apart from the proc mount itself would be an
+    # accidental overmount (or host bind) in this argument builder.
+    for position, value in enumerate(arguments):
+        if value.startswith("__INSTALLER_PATH_DIR_PROC__/") or (value == "__INSTALLER_PATH_DIR_PROC__" and position != index + 1):
+            codex_die("Codex Bubblewrap must not bind or mask the private procfs")
+
+
+def codex_build_bwrap_args(uid: int, gid: int, installation_id_fd: int | None, *,
+                           media_workspace: tuple[str, int] | None = None,
+                           host_network: bool = False) -> list[str]:
+    global BWRAP_ARGS
+    sandbox_cwd = codex_select_sandbox_cwd(media_workspace=media_workspace)
+    hostname = _read_bounded_text(f"{CODEX_CONTROL_DIR}/hostname", 128, "synthetic hostname")
+    synthetic_path = CODEX_SANDBOX_PATH
+    BWRAP_ARGS = [
+        BWRAP_BINARY,
+        "--die-with-parent",
+        "--new-session",
+        "--unshare-user",
+        "--unshare-pid",
+        "--unshare-uts",
+        "--unshare-ipc",
+        *([] if host_network else ["--unshare-net"]),
+        "--unshare-cgroup",
+        "--uid",
+        str(uid),
+        "--gid",
+        str(gid),
+        "--hostname",
+        hostname,
+        # No host or ambient capabilities: a child user namespace can still
+        # acquire namespace-local mount capabilities. Verify that with the
+        # nested probe rather than retaining CAP_SYS_ADMIN in the payload.
+        "--cap-drop",
+        "ALL",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "__INSTALLER_PATH_DIR_DEV__",
+        "--proc",
+        "__INSTALLER_PATH_DIR_PROC__",
+        "--tmpfs",
+        "__INSTALLER_PATH_DIR_HOME__",
+        "--ro-bind",
+        "__INSTALLER_PATH_DIR_DATA__",
+        "__INSTALLER_PATH_DIR_DATA__",
+        "--bind",
+        CODEX_POOL_ROOT,
+        CODEX_POOL_ROOT,
+        "--ro-bind",
+        "__INSTALLER_PATH_DIR_SYS__",
+        "__INSTALLER_PATH_DIR_SYS__",
+        "--tmpfs",
+        "__INSTALLER_PATH_DIR_RUN__",
+        "--bind",
+        f"{CODEX_CONTROL_DIR}/systemd",
+        "__INSTALLER_PATH_DIR_RUN__/systemd",
+        "--perms",
+        "0700",
+        "--dir",
+        f"__INSTALLER_PATH_DIR_RUN_USER__/{uid}",
+        "--dir",
+        "__INSTALLER_PATH_DIR_RUN__/codex-synthetic-bin",
+        "--ro-bind",
+        f"{CODEX_CONTROL_DIR}/payload-launcher.py",
+        "__INSTALLER_PATH_DIR_RUN__/codex-synthetic-bin/payload-launcher.py",
+        "--tmpfs",
+        "__INSTALLER_PATH_DIR_VAR_LOG__",
+        "--tmpfs",
+        "__INSTALLER_PATH_DIR_VAR__/tmp",
+    ]
+    sandbox_runtime_root = f"__INSTALLER_PATH_DIR_RUN_USER__/{uid}"
+    for relative_path in DEVOPS_PRIVATE_RUNTIME_RELATIVE_DIRECTORIES:
+        BWRAP_ARGS.extend(
+            (
+                "--perms",
+                "0700",
+                "--dir",
+                f"{sandbox_runtime_root}/{relative_path}",
+            )
+        )
+    for hidden_path in (
+        "__INSTALLER_PATH_DIR_VAR_LIB__/AccountsService",
+        "__INSTALLER_PATH_DIR_VAR_LIB__/NetworkManager",
+        "__INSTALLER_PATH_DIR_ETC__/NetworkManager",
+        "__INSTALLER_PATH_DIR_ETC__/netplan",
+        "__INSTALLER_PATH_DIR_SYSTEMD_ETC__/network",
+        "__INSTALLER_PATH_DIR_ETC__/ssh",
+        "__INSTALLER_PATH_DIR_BOOT__",
+        "/efi",
+        "/media",
+        "/mnt",
+        "__INSTALLER_PATH_DIR_ROOT_HOME__",
+        "__INSTALLER_PATH_DIR_SRV__",
+        "__INSTALLER_PATH_DIR_USR__/lib/modules",
+        "__INSTALLER_PATH_DIR_VAR_LIB__/bluetooth",
+        "__INSTALLER_PATH_DIR_VAR_LIB__/connman",
+        "__INSTALLER_PATH_DIR_VAR_LIB__/iwd",
+        "__INSTALLER_PATH_DIR_VAR_LIB__/systemd/rfkill",
+        "__INSTALLER_PATH_DIR_SYS__/block",
+        "__INSTALLER_PATH_DIR_SYS__/bus/scsi/devices",
+        "__INSTALLER_PATH_DIR_SYS__/class/block",
+        "__INSTALLER_PATH_DIR_SYS__/class/dmi/id",
+        "__INSTALLER_PATH_DIR_SYS__/class/net",
+        "__INSTALLER_PATH_DIR_SYS__/class/nvme",
+        "__INSTALLER_PATH_DIR_SYS__/devices/virtual/block",
+        "__INSTALLER_PATH_DIR_SYS__/devices/virtual/dmi/id",
+        "__INSTALLER_PATH_DIR_SYS__/devices/virtual/net",
+        "__INSTALLER_PATH_DIR_SYS__/firmware",
+    ):
+        codex_append_tmpfs_if_present(hidden_path)
+    codex_append_ro_bind_if_present("__INSTALLER_PATH_DIR_ETC__/ssh/ssh_config", "__INSTALLER_PATH_DIR_ETC__/ssh/ssh_config")
+    codex_append_ro_bind_if_present("__INSTALLER_PATH_DIR_ETC__/ssh/ssh_config.d", "__INSTALLER_PATH_DIR_ETC__/ssh/ssh_config.d")
+    for label, source_name, destination in (
+        ("synthetic machine identity", "machine-id", "__INSTALLER_PATH_DIR_ETC__/machine-id"),
+        ("synthetic hostname", "hostname", "__INSTALLER_PATH_DIR_ETC__/hostname"),
+        ("synthetic hosts file", "hosts", "__INSTALLER_PATH_DIR_ETC__/hosts"),
+        ("isolated resolver configuration", "resolv.conf", "__INSTALLER_PATH_DIR_ETC__/resolv.conf"),
+        ("isolated name-service policy", "nsswitch.conf", "__INSTALLER_PATH_DIR_ETC__/nsswitch.conf"),
+        ("synthetic account database", "passwd", "__INSTALLER_PATH_DIR_ETC__/passwd"),
+        ("synthetic group database", "group", "__INSTALLER_PATH_DIR_ETC__/group"),
+    ):
+        codex_append_required_ro_bind_to_existing_path(
+            label, f"{CODEX_CONTROL_DIR}/{source_name}", destination
+        )
+    for source_name, destination in (
+        ("hostid", "__INSTALLER_PATH_DIR_ETC__/hostid"),
+        ("empty", "__INSTALLER_PATH_DIR_ETC__/shadow"),
+        ("empty", "__INSTALLER_PATH_DIR_ETC__/gshadow"),
+        ("empty", "__INSTALLER_PATH_DIR_ETC__/subuid"),
+        ("empty", "__INSTALLER_PATH_DIR_ETC__/subgid"),
+        ("empty", "__INSTALLER_PATH_DIR_ETC__/fstab"),
+        ("empty", "__INSTALLER_PATH_DIR_ETC__/crypttab"),
+        ("empty", "__INSTALLER_PATH_DIR_ETC__/machine-info"),
+    ):
+        codex_append_ro_bind_to_existing_path(
+            f"{CODEX_CONTROL_DIR}/{source_name}", destination
+        )
+    BWRAP_ARGS.extend(
+        (
+            "--bind", "__INSTALLER_PATH_DIR_TMP__", "__INSTALLER_PATH_DIR_TMP__",
+            "--bind", CODEX_STORAGE_ROOT, CODEX_STORAGE_ROOT,
+            "--bind", CODEX_SHARED_DOWNLOADS_ROOT, CODEX_SHARED_DOWNLOADS_ROOT,
+            "--bind", CODEX_SHARED_TMP_ROOT, CODEX_SHARED_TMP_ROOT,
+            # Persist runtime state; protect auth and replace installation_id
+            # after every broader writable bind below.
+            "--bind", CODEX_RUNTIME_HOME, CODEX_RUNTIME_HOME,
+            "--bind", CODEX_HOST_LOG_ROOT, CODEX_LOG_ROOT,
+            "--bind", CODEX_SQLITE_ROOT, CODEX_SQLITE_ROOT,
+            # Synthetic control files have already been rebound. Mask persistent
+            # control state before starting the payload.
+            "--tmpfs", CODEX_RUNTIME_ROOT,
+        )
+    )
+    BWRAP_ARGS.extend(codex_podman_socket_arguments())
+    BWRAP_ARGS.extend(codex_socket_arguments())
+    # Never expose credential sources, including for interactive invocations.
+    BWRAP_ARGS.extend(("--tmpfs", f"{CODEX_STORAGE_ROOT}/credentials"))
+    # Release code stays immutable. The checked-out usr/etc is account-owned;
+    # the deployed administrator configuration is separately rooted at __INSTALLER_PATH_DIR_ETC__/codex.
+    for protected in (f"{CODEX_STORAGE_ROOT}/lib", f"{CODEX_STORAGE_ROOT}/share"):
+        codex_append_ro_bind_if_present(protected, protected)
+    for protected in (f"{CODEX_STORAGE_ROOT}/config.schema.json", f"{CODEX_STORAGE_ROOT}/.codex-release"):
+        codex_append_ro_bind_if_present(protected, protected)
+    codex_append_ro_bind_to_existing_path(
+        f"{CODEX_CONTROL_DIR}/machine-id", "__INSTALLER_PATH_DIR_VAR_LIB__/dbus/machine-id"
+    )
+    # Do not overmount individual /proc paths. Locked submounts make a
+    # subsequent unprivileged procfs mount "too revealing" (EPERM). The fresh
+    # PID namespace limits process visibility; AppArmor and capability dropping
+    # restrict writes. CPU/memory/kernel information must remain accurate for
+    # build parallelism, compiler selection, and nested container tooling.
+    if media_workspace is not None:
+        media_path, media_fd = media_workspace
+        codex_append_tmpfs_parent_dirs(f"{media_path}/.mountpoint")
+        # Forky's Bubblewrap supports --bind-fd and verifies the mounted inode
+        # against this descriptor before allowing the payload to execute.
+        BWRAP_ARGS.extend(("--bind-fd", str(media_fd), media_path))
+    codex_append_selective_home_access()
+    codex_append_accelerator_device_binds()
+    BWRAP_ARGS.extend(codex_installation_id_bind_arguments(installation_id_fd))
+    auth_path = f"{CODEX_RUNTIME_HOME}/auth.json"
+    if not CODEX_LOGIN_MODE or os.path.lexists(auth_path):
+        codex_require_private_runtime_file(
+            "Codex authentication state", auth_path, "run codex login first"
+        )
+    if not CODEX_LOGIN_MODE:
+        BWRAP_ARGS.extend(("--ro-bind", auth_path, auth_path))
+    for name in SANDBOX_UNSET_ENV_NAMES:
+        BWRAP_ARGS.extend(("--unsetenv", name))
+    codex_append_devops_environment()
+    BWRAP_ARGS.extend(("--setenv", "DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/codex-no-session-bus",
+                       "--setenv", "DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/run/codex-no-system-bus"))
+    BWRAP_ARGS.extend(
+        (
+            "--setenv", "HOME", os.environ["HOME"],
+            "--setenv", "USER", "codex",
+            "--setenv", "LOGNAME", "codex",
+            "--setenv", "SHELL", "/bin/zsh",
+            "--setenv", "HOSTNAME", hostname,
+            "--setenv", "LANG", "C.UTF-8",
+            "--setenv", "LC_ALL", "C.UTF-8",
+            "--setenv", "TZ", "UTC",
+            "--setenv", "CODEX_AGENTS", CODEX_AGENTS_ROOT,
+            "--setenv", "CODEX_HOME", CODEX_RUNTIME_HOME,
+            "--setenv", "CODEX_LOG_DIR", CODEX_LOG_ROOT,
+            "--setenv", "CODEX_SKILLS", CODEX_SKILLS_ROOT,
+            "--setenv", "CODEX_SQLITE_HOME", CODEX_SQLITE_ROOT,
+            "--setenv", "XDG_RUNTIME_DIR", f"__INSTALLER_PATH_DIR_RUN_USER__/{uid}",
+            "--setenv", "TMPDIR", "__INSTALLER_PATH_DIR_TMP__",
+            "--setenv", "PATH", synthetic_path,
+            "--setenv", "PWD", sandbox_cwd,
+            "--chdir", sandbox_cwd,
+        )
+    )
+    validate_private_procfs(BWRAP_ARGS)
+    return [*BWRAP_ARGS]
+
+
+def codex_parse_sandbox_pid(info: bytes | str) -> int:
+    try:
+        document = json.loads(info)
+    except (json.JSONDecodeError, TypeError, UnicodeDecodeError):
+        codex_die("Bubblewrap returned malformed sandbox process information")
+    sandbox_pid = document.get("child-pid") if isinstance(document, dict) else None
+    if (not isinstance(sandbox_pid, int) or isinstance(sandbox_pid, bool)
+            or not 1 < sandbox_pid <= 2_147_483_647):
+        codex_die("Bubblewrap did not report a valid sandbox process id")
+    return sandbox_pid
+
+
+def _pid_alive(process_id: int | None) -> bool:
+    if process_id is None:
+        return False
+    try:
+        os.kill(process_id, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _read_json_fd(fd: int, process: subprocess.Popen[bytes]) -> bytes:
+    deadline = time.monotonic() + NETWORK_SETUP_TIMEOUT_SECONDS
+    data = bytearray()
+    os.set_blocking(fd, False)
+    while time.monotonic() < deadline:
+        if len(data) > MAX_BWRAP_INFO_BYTES:
+            codex_die("Bubblewrap process information exceeds the 16 KiB limit")
+        try:
+            json.loads(data.decode("utf-8"))
+            return bytes(data)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            pass
+        if len(data) > MAX_BWRAP_INFO_BYTES:
+            codex_die("Bubblewrap process information exceeds the 16 KiB limit")
+        remaining = max(0.0, deadline - time.monotonic())
+        readable, _, _ = select.select((fd,), (), (), min(0.1, remaining))
+        if readable:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            data.extend(chunk)
+        elif process.poll() is not None:
+            break
+    if len(data) > MAX_BWRAP_INFO_BYTES:
+        codex_die("Bubblewrap process information exceeds the 16 KiB limit")
+    return bytes(data)
+
+
+def _close_fd(fd: int | None) -> None:
+    if fd is None:
+        return
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _terminate_process(process: subprocess.Popen[bytes] | None) -> bool:
+    if process is None or process.poll() is not None:
+        return True
+    try:
+        process.terminate()
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=PROCESS_STOP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=PROCESS_STOP_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            return False
+    return True
+
+
+def decode_codex_network_policy(raw: bytes) -> tuple[str, str, str]:
+    """Consume only the fixed, bounded MN2 native policy query snapshot."""
+    if not raw or len(raw) > 4096:
+        codex_die("invalid native Codex policy snapshot size")
+    def unique_fields(pairs):
+        fields = {}
+        for name, value in pairs:
+            if name in fields:
+                raise ValueError("duplicate policy field")
+            fields[name] = value
+        return fields
+    try:
+        packet = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+        if (type(packet) is not dict or set(packet) != {"version", "generation", "policyRevision", "topology"}
+                or packet["version"] != "codex-network-v2"
+                or type(packet["generation"]) is not str
+                or type(packet["policyRevision"]) is not str
+                or packet["topology"] not in ("host", "private", "isolated")):
+            raise ValueError("unexpected schema")
+        generation = packet["generation"]
+        policy_revision = packet["policyRevision"]
+        topology = packet["topology"]
+        if (re.fullmatch(r"[0-9a-f]{64}", generation) is None
+                or re.fullmatch(r"[0-9a-f]{64}", policy_revision) is None):
+            raise ValueError("invalid policy digest")
+    except (ValueError, UnicodeError, RecursionError):
+        codex_die("invalid native Codex policy snapshot")
+    return generation, policy_revision, topology
+
+
+def codex_read_native_network_policy() -> tuple[str, str, str]:
+    worker = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-veth-acquire"
+    try:
+        metadata = os.lstat(worker)
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
+                or metadata.st_nlink != 1 or metadata.st_mode & 0o022
+                or not metadata.st_mode & stat.S_IXUSR):
+            codex_die("unsafe native Codex policy worker")
+        result = subprocess.run([worker, "--codex-policy"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, timeout=7, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        codex_die(f"native Codex network policy unavailable: {type(exc).__name__}")
+    return decode_codex_network_policy(result.stdout)
+
+
+def codex_commit_resolver_in_place(resolver_bytes: bytes) -> None:
+    """Update the already-bound control-dir resolv.conf inode before payload release."""
+    path = f"{CODEX_CONTROL_DIR}/resolv.conf"
+    fd = os.open(path, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        os.fchmod(fd, 0o600)
+        view = memoryview(resolver_bytes)
+        written = 0
+        while written < len(view):
+            written += os.write(fd, view[written:])
+    finally:
+        os.close(fd)
+
+
+def codex_wait_for_payload(process: subprocess.Popen[bytes], lease) -> int:
+    """Fail closed on lease loss, without periodic process polling."""
+    from labwc_managed_app.network_client import poll_readable
+    if lease is None:
+        return process.wait()
+    status = process.poll()
+    if status is not None:
+        return status
+    try:
+        monitor = os.pidfd_open(process.pid)
+    except ProcessLookupError:
+        return process.wait()
+    try:
+        while True:
+            lease.check()
+            ready = poll_readable((monitor, *lease.poll_readers()))
+            if monitor in ready:
+                return process.wait()
+            # The next check consumes bounded updates or rejects broker EOF.
+            # Unlike the desktop reconnect loop, Codex retains its existing
+            # strict termination behavior on lease loss.
+    finally:
+        os.close(monitor)
+
+
+def _signal_sandbox(signum: int) -> None:
+    # The pinned handle cannot target a recycled PID during delayed cleanup.
+    if CODEX_SANDBOX_PIDFD is not None:
+        try:
+            signal.pidfd_send_signal(CODEX_SANDBOX_PIDFD, signum)
+        except (ProcessLookupError, PermissionError):
+            pass  # The supervising Popen process is still stopped below.
+
+
+CODEX_CLEANUP_OUTCOME_UNKNOWN = False
+
+
+def codex_cleanup() -> bool:
+    global CODEX_BWRAP_PROCESS, CODEX_CONTROL_DIR, CODEX_SANDBOX_PID, CODEX_SANDBOX_PIDFD, CODEX_NETWORK_LEASE, CODEX_SIGNALLED
+    global CODEX_CLEANUP_OUTCOME_UNKNOWN
+    if CODEX_CLEANUP_OUTCOME_UNKNOWN:
+        return False
+    # A signal arriving during normal finally cleanup must not interrupt teardown.
+    CODEX_SIGNALLED = True
+    codex_clear_app_server_environment()
+    try:
+        _signal_sandbox(signal.SIGTERM)
+        stopped = _terminate_process(CODEX_BWRAP_PROCESS)
+        _signal_sandbox(signal.SIGKILL)
+        if CODEX_SANDBOX_PIDFD is not None:
+            from labwc_managed_app.network_client import poll_readable
+            stopped = bool(poll_readable((CODEX_SANDBOX_PIDFD,), PROCESS_STOP_TIMEOUT_SECONDS)) and stopped
+    except (OSError, ValueError, subprocess.SubprocessError):
+        stopped = False
+    if not stopped:
+        CODEX_CLEANUP_OUTCOME_UNKNOWN = True
+        print("codex-wrapper: teardown outcome unknown; owning service reconciliation required; "
+              f"control state retained at {CODEX_CONTROL_DIR}", file=sys.stderr)
+        return False
+    if CODEX_NETWORK_LEASE is not None:
+        try:
+            CODEX_NETWORK_LEASE.close()
+        except (OSError, ValueError, RuntimeError):
+            CODEX_CLEANUP_OUTCOME_UNKNOWN = True
+            print("codex-wrapper: lease retirement outcome unknown; control state retained", file=sys.stderr)
+            return False
+    _close_fd(CODEX_SANDBOX_PIDFD)
+    CODEX_SANDBOX_PIDFD = None
+    CODEX_BWRAP_PROCESS = None
+    CODEX_SANDBOX_PID = None
+    CODEX_NETWORK_LEASE = None
+    if CODEX_CONTROL_DIR:
+        control_dir = CODEX_CONTROL_DIR
+        CODEX_CONTROL_DIR = ""
+        if os.path.isdir(control_dir) and not os.path.islink(control_dir):
+            try:
+                shutil.rmtree(control_dir)
+            except OSError as exc:
+                print(f"warning: cannot remove Codex control state: {exc}", file=sys.stderr)
+    return True
+
+
+def codex_handle_signal(signum: int, _frame: object = None) -> None:
+    global CODEX_SIGNALLED
+    if CODEX_SIGNALLED:
+        return  # Let the first signal unwind through the bounded cleanup once.
+    CODEX_SIGNALLED = True
+    _signal_sandbox(signum)
+    if CODEX_BWRAP_PROCESS is not None and CODEX_BWRAP_PROCESS.poll() is None:
+        try:
+            CODEX_BWRAP_PROCESS.send_signal(signum)
+        except ProcessLookupError:
+            pass
+    raise SystemExit(128 + signum)
+
+
+def codex_run_sandboxed(installation_id_fd: int | None) -> int:
+    global CODEX_BWRAP_PROCESS, CODEX_SANDBOX_PID, CODEX_SANDBOX_PIDFD, CODEX_NETWORK_LEASE
+    global CODEX_NETWORK_ENABLED, CODEX_NETWORK_RESOLVER
+    from labwc_managed_app.network_client import NativeLease, pin_sandbox_init
+    policy_generation, policy_revision, policy_topology = codex_read_native_network_policy()
+    if CODEX_ISOLATED_NETWORK and policy_topology not in ("private", "isolated"):
+        codex_die(f"--isolated-network conflicts with selected Codex profile topology ({policy_topology})")
+    CODEX_NETWORK_ENABLED = True
+    CODEX_NETWORK_RESOLVER = None
+    uid, gid = os.getuid(), os.getgid()
+    codex_prepare_control_state()
+    codex_prepare_identity_files(uid, gid)
+    descriptors = set()
+    media_workspace = codex_open_media_workspace()
+    if media_workspace is not None:
+        descriptors.add(media_workspace[1])
+    try:
+        command = codex_build_bwrap_args(uid, gid, installation_id_fd,
+            media_workspace=media_workspace, host_network=(policy_topology == "host"))
+        info_read, info_write = os.pipe()
+        descriptors.update((info_read, info_write))
+        block_read, block_write = os.pipe()
+        descriptors.update((block_read, block_write))
+        gate_read, gate_write = os.pipe()
+        descriptors.update((gate_read, gate_write))
+        gate = ("import os,sys; fd=int(sys.argv[1]); marker=os.read(fd,1); os.close(fd); "
+                "sys.exit(1) if marker != b'1' else os.execv(sys.argv[2],sys.argv[2:])")
+        bwrap_command = [*command, "--info-fd", str(info_write), "--block-fd", str(block_read),
+            "--", "__INSTALLER_PATH_DIR_USR__/bin/python3", "-I", "-B", "-c", gate, str(gate_read),
+            "__INSTALLER_PATH_DIR_USR__/bin/python3", "-I", "-B", "__INSTALLER_PATH_DIR_RUN__/codex-synthetic-bin/payload-launcher.py",
+            *codex_payload_argv()]
+        CODEX_BWRAP_PROCESS = subprocess.Popen(bwrap_command, close_fds=True,
+            pass_fds=(info_write, block_read, gate_read,
+                      *((media_workspace[1],) if media_workspace is not None else ()),
+                      *((installation_id_fd,) if installation_id_fd is not None else ())))
+        if media_workspace is not None:
+            os.close(media_workspace[1])
+            descriptors.remove(media_workspace[1])
+        codex_clear_app_server_environment()
+        for fd in (info_write, block_read, gate_read):
+            _close_fd(fd)
+            descriptors.remove(fd)
+        info = _read_json_fd(info_read, CODEX_BWRAP_PROCESS)
+        CODEX_SANDBOX_PID = codex_parse_sandbox_pid(info)
+        if CODEX_BWRAP_PROCESS.poll() is not None:
+            codex_die("Bubblewrap exited during sandbox setup")
+        CODEX_SANDBOX_PIDFD = pin_sandbox_init(CODEX_SANDBOX_PID)
+        CODEX_NETWORK_LEASE = NativeLease.for_pid(CODEX_SANDBOX_PID, CODEX_SANDBOX_PIDFD, "codex")
+        if (CODEX_NETWORK_LEASE.generation != policy_generation
+                or CODEX_NETWORK_LEASE.policy_revision != policy_revision):
+            codex_die("managed Codex network policy revision changed during admission")
+        if CODEX_ISOLATED_NETWORK and CODEX_NETWORK_LEASE.topology not in ("private", "isolated"):
+            codex_die(f"--isolated-network conflicts with selected Codex profile topology ({CODEX_NETWORK_LEASE.topology})")
+        CODEX_NETWORK_ENABLED = CODEX_NETWORK_LEASE.topology != "isolated"
+        CODEX_NETWORK_RESOLVER = CODEX_NETWORK_LEASE.resolver_bytes
+        codex_commit_resolver_in_place(CODEX_NETWORK_RESOLVER)
+        CODEX_NETWORK_LEASE.check()
+        if CODEX_BWRAP_PROCESS.poll() is not None:
+            codex_die("Bubblewrap exited before private network readiness")
+        os.write(block_write, b"1")
+        os.write(gate_write, b"1")
+        for fd in (block_write, gate_write, info_read):
+            _close_fd(fd)
+            descriptors.remove(fd)
+        status = codex_wait_for_payload(CODEX_BWRAP_PROCESS, CODEX_NETWORK_LEASE)
+        CODEX_BWRAP_PROCESS = None
+        CODEX_SANDBOX_PID = None
+        return status if status >= 0 else 128 - status
+    except CodexError:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        codex_die(f"sandbox setup failed: {exc}")
+    finally:
+        # The monitor can exit when Codex exits while namespace PID 1 still
+        # owns inherited stdio/MCP helpers. Terminate the pinned init on every
+        # path before releasing its network lease or closing the pidfd.
+        for fd in descriptors:
+            _close_fd(fd)
+        if not codex_cleanup():
+            codex_die("sandbox teardown outcome unknown; recovery state retained")
+
+
+def codex_run_identity_only(installation_id_fd: int | None) -> int:
+    """Keep host filesystem access and writable login state, while always enforcing MN2 network/DNS."""
+    global CODEX_BWRAP_PROCESS, CODEX_SANDBOX_PID, CODEX_SANDBOX_PIDFD, CODEX_NETWORK_LEASE
+    global CODEX_NETWORK_ENABLED, CODEX_NETWORK_RESOLVER
+    from labwc_managed_app.network_client import NativeLease, pin_sandbox_init
+    policy_generation, policy_revision, policy_topology = codex_read_native_network_policy()
+    if CODEX_ISOLATED_NETWORK and policy_topology not in ("private", "isolated"):
+        codex_die(f"--isolated-network conflicts with selected Codex profile topology ({policy_topology})")
+    for name in AMBIENT_X11_ENV_NAMES:
+        os.environ.pop(name, None)
+    os.environ["PATH"] = CODEX_SANDBOX_PATH
+    codex_require_devops_shared_account_directory("Codex home", CODEX_RUNTIME_HOME)
+    codex_prepare_control_state()
+    _write_file(f"{CODEX_CONTROL_DIR}/resolv.conf", b"# Networking is disabled.\n", 0o600)
+    descriptors = set()
+    try:
+        info_read, info_write = os.pipe()
+        descriptors.update((info_read, info_write))
+        block_read, block_write = os.pipe()
+        descriptors.update((block_read, block_write))
+        gate_read, gate_write = os.pipe()
+        descriptors.update((gate_read, gate_write))
+        gate = ("import os,sys; fd=int(sys.argv[1]); marker=os.read(fd,1); os.close(fd); "
+                "sys.exit(1) if marker != b'1' else os.execv(sys.argv[2],sys.argv[2:])")
+        command = [
+            BWRAP_BINARY, "--die-with-parent",
+            "--unshare-user", "--unshare-pid",
+            *([] if policy_topology == "host" else ["--unshare-net"]),
+            "--uid", str(os.getuid()), "--gid", str(os.getgid()),
+            "--dev-bind", "/", "/", "--proc", "__INSTALLER_PATH_DIR_PROC__",
+            "--ro-bind", f"{CODEX_CONTROL_DIR}/resolv.conf", "__INSTALLER_PATH_DIR_ETC__/resolv.conf",
+            *(codex_installation_id_bind_arguments(installation_id_fd) if installation_id_fd is not None else []),
+            "--info-fd", str(info_write), "--block-fd", str(block_read),
+            "--", "__INSTALLER_PATH_DIR_USR__/bin/python3", "-I", "-B", "-c", gate, str(gate_read),
+            *codex_payload_argv(),
+        ]
+        CODEX_BWRAP_PROCESS = subprocess.Popen(
+            command, close_fds=True,
+            pass_fds=(info_write, block_read, gate_read,
+                      *((installation_id_fd,) if installation_id_fd is not None else ()))
+        )
+        for fd in (info_write, block_read, gate_read):
+            _close_fd(fd)
+            descriptors.remove(fd)
+        info = _read_json_fd(info_read, CODEX_BWRAP_PROCESS)
+        CODEX_SANDBOX_PID = codex_parse_sandbox_pid(info)
+        if CODEX_BWRAP_PROCESS.poll() is not None:
+            codex_die("Bubblewrap exited during network setup")
+        CODEX_SANDBOX_PIDFD = pin_sandbox_init(CODEX_SANDBOX_PID)
+        CODEX_NETWORK_LEASE = NativeLease.for_pid(CODEX_SANDBOX_PID, CODEX_SANDBOX_PIDFD, "codex")
+        if (CODEX_NETWORK_LEASE.generation != policy_generation
+                or CODEX_NETWORK_LEASE.policy_revision != policy_revision):
+            codex_die("managed Codex network policy revision changed during admission")
+        if CODEX_ISOLATED_NETWORK and CODEX_NETWORK_LEASE.topology not in ("private", "isolated"):
+            codex_die(f"--isolated-network conflicts with selected Codex profile topology ({CODEX_NETWORK_LEASE.topology})")
+        CODEX_NETWORK_ENABLED = CODEX_NETWORK_LEASE.topology != "isolated"
+        CODEX_NETWORK_RESOLVER = CODEX_NETWORK_LEASE.resolver_bytes
+        codex_commit_resolver_in_place(CODEX_NETWORK_RESOLVER)
+        CODEX_NETWORK_LEASE.check()
+        if CODEX_BWRAP_PROCESS.poll() is not None:
+            codex_die("Bubblewrap exited before private network readiness")
+        os.write(block_write, b"1")
+        os.write(gate_write, b"1")
+        for fd in (block_write, gate_write, info_read):
+            _close_fd(fd)
+            descriptors.remove(fd)
+        status = codex_wait_for_payload(CODEX_BWRAP_PROCESS, CODEX_NETWORK_LEASE)
+        CODEX_BWRAP_PROCESS = None
+        CODEX_SANDBOX_PID = None
+        return status if status >= 0 else 128 - status
+    except CodexError:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        codex_die(f"network setup failed: {exc}")
+    finally:
+        for fd in descriptors:
+            _close_fd(fd)
+        if not codex_cleanup():
+            codex_die("teardown outcome unknown; recovery state retained")
+
+
+def main(arguments: Sequence[str]) -> int:
+    if os.getuid() == 0 or os.geteuid() != os.getuid():
+        codex_die("run Codex as the managed unprivileged account, not root/setuid")
+    codex_parse_arguments(arguments)
+    codex_capture_app_server_environment()
+    codex_prepare_environment()
+    codex_restore_app_server_environment()
+    codex_require_executable("raw Codex binary", CODEX_RAW_BINARY)
+    codex_require_devops_shared_account_directory(
+        "managed Codex host log directory", CODEX_HOST_LOG_ROOT
+    )
+    project_uuid = codex_select_project_uuid()
+    codex_require_executable("Bubblewrap", BWRAP_BINARY)
+    codex_require_user_namespace_support()
+    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
+        signal.signal(signum, codex_handle_signal)
+    if CODEX_USE_BWRAP:
+        codex_require_managed_work_areas()
+        codex_require_devops_shared_account_directory("Codex log directory", CODEX_LOG_ROOT)
+        codex_require_devops_shared_account_directory("Codex SQLite directory", CODEX_SQLITE_ROOT)
+        codex_prepare_repository_metadata()
+        codex_prepare_memory_area()
+    else:
+        codex_warn("--no-bwrap opts out of filesystem sandboxing only; managed network policy and DNS remain enforced")
+    try:
+        if project_uuid is None:
+            if CODEX_USE_BWRAP:
+                return codex_run_sandboxed(None)
+            return codex_run_identity_only(None)
+        # Copy the saved UUID to anonymous data, independent of later rotations.
+        with os.fdopen(
+            os.memfd_create("codex-installation-id", os.MFD_CLOEXEC), "w+b"
+        ) as installation_id:
+            installation_id.write(f"{project_uuid}\n".encode("ascii"))
+            installation_id.seek(0)
+            if CODEX_USE_BWRAP:
+                return codex_run_sandboxed(installation_id.fileno())
+            return codex_run_identity_only(installation_id.fileno())
+    finally:
+        if not codex_cleanup():
+            codex_die("teardown outcome unknown; recovery state retained")
+
+
+def _entrypoint() -> int:
+    os.umask(0o077)
+    try:
+        return main(sys.argv[1:])
+    except CodexError as exc:
+        codex_cleanup()
+        print(f"codex-wrapper: fatal: {exc}", file=sys.stderr)
+        return 76 if CODEX_CLEANUP_OUTCOME_UNKNOWN else 1
+    except OSError as exc:
+        codex_cleanup()
+        print(f"codex-wrapper: fatal: operating-system error: {exc}", file=sys.stderr)
+        return 76 if CODEX_CLEANUP_OUTCOME_UNKNOWN else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_entrypoint())

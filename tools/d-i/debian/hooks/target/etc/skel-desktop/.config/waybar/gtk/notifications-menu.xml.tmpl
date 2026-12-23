@@ -1,0 +1,258 @@
+<?xml version='1.0' encoding='utf-8'?>
+<interface>
+  <requires lib="gtk+" version="3.22" />
+  <object class="GtkAccelGroup" id="menu_accel_group" />
+  <object class="GtkMenu" id="menu">
+    <property name="accel-group">menu_accel_group</property>
+    <property name="reserve-toggle-size">False</property>
+    <child>
+      <object class="GtkMenuItem" id="notifications_center">
+        <property name="visible">True</property>
+        <child>
+          <object class="GtkBox">
+            <property name="visible">True</property>
+            <property name="spacing">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ROW_SPACING__</property>
+            <property name="orientation">horizontal</property>
+            <child>
+              <object class="GtkImage" id="notifications_center_icon">
+                <property name="visible">True</property>
+                <property name="icon-name">__THEME_WAYBAR_DROPDOWN_NOTIFICATIONS_CENTER_ICON_NAME__</property>
+                <property name="pixel-size">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_SIZE__</property>
+                <property name="width-request">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_WIDTH__</property>
+                <property name="use-fallback">True</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkLabel" id="notifications_center_label">
+                <property name="visible">True</property>
+                <property name="label">Open notifications center</property>
+                <property name="xalign">0</property>
+                <property name="hexpand">True</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="GtkMenuItem" id="notifications_restore">
+        <property name="visible">True</property>
+        <child>
+          <object class="GtkBox">
+            <property name="visible">True</property>
+            <property name="spacing">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ROW_SPACING__</property>
+            <property name="orientation">horizontal</property>
+            <child>
+              <object class="GtkImage" id="notifications_restore_icon">
+                <property name="visible">True</property>
+                <property name="icon-name">__THEME_WAYBAR_DROPDOWN_NOTIFICATIONS_RESTORE_ICON_NAME__</property>
+                <property name="pixel-size">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_SIZE__</property>
+                <property name="width-request">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_WIDTH__</property>
+                <property name="use-fallback">True</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkLabel" id="notifications_restore_label">
+                <property name="visible">True</property>
+                <property name="label">Restore most recent notification</property>
+                <property name="xalign">0</property>
+                <property name="hexpand">True</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="GtkSeparatorMenuItem">
+        <property name="visible">True</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkMenuItem">
+        <property name="visible">True</property>
+        <child>
+          <object class="GtkBox">
+            <property name="visible">True</property>
+            <property name="spacing">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ROW_SPACING__</property>
+            <property name="orientation">horizontal</property>
+            <child>
+              <object class="GtkImage" id="notifications_submenu_do_not_disturb_icon">
+                <property name="visible">True</property>
+                <property name="icon-name">__THEME_WAYBAR_DROPDOWN_NOTIFICATIONS_SUBMENU_DO_NOT_DISTURB_ICON_NAME__</property>
+                <property name="pixel-size">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_SIZE__</property>
+                <property name="width-request">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_WIDTH__</property>
+                <property name="use-fallback">True</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkLabel" id="notifications_submenu_do_not_disturb_label">
+                <property name="visible">True</property>
+                <property name="label">Do not disturb</property>
+                <property name="xalign">0</property>
+                <property name="hexpand">True</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child type="submenu">
+          <object class="GtkMenu">
+            <property name="accel-group">menu_accel_group</property>
+            <style><class name="submenu"/></style>
+            <property name="reserve-toggle-size">False</property>
+            <child>
+              <object class="GtkMenuItem" id="notifications_dnd_on">
+                <property name="visible">True</property>
+                <child>
+                  <object class="GtkBox">
+                    <property name="visible">True</property>
+                    <property name="spacing">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ROW_SPACING__</property>
+                    <property name="orientation">horizontal</property>
+                    <child>
+                      <object class="GtkImage" id="notifications_dnd_on_icon">
+                        <property name="visible">True</property>
+                        <property name="icon-name">__THEME_WAYBAR_DROPDOWN_NOTIFICATIONS_DND_ON_ICON_NAME__</property>
+                        <property name="pixel-size">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_SIZE__</property>
+                        <property name="width-request">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_WIDTH__</property>
+                        <property name="use-fallback">True</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkLabel" id="notifications_dnd_on_label">
+                        <property name="visible">True</property>
+                        <property name="label">Enable</property>
+                        <property name="xalign">0</property>
+                        <property name="hexpand">True</property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkMenuItem" id="notifications_dnd_off">
+                <property name="visible">True</property>
+                <child>
+                  <object class="GtkBox">
+                    <property name="visible">True</property>
+                    <property name="spacing">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ROW_SPACING__</property>
+                    <property name="orientation">horizontal</property>
+                    <child>
+                      <object class="GtkImage" id="notifications_dnd_off_icon">
+                        <property name="visible">True</property>
+                        <property name="icon-name">__THEME_WAYBAR_DROPDOWN_NOTIFICATIONS_DND_OFF_ICON_NAME__</property>
+                        <property name="pixel-size">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_SIZE__</property>
+                        <property name="width-request">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_WIDTH__</property>
+                        <property name="use-fallback">True</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkLabel" id="notifications_dnd_off_label">
+                        <property name="visible">True</property>
+                        <property name="label">Disable</property>
+                        <property name="xalign">0</property>
+                        <property name="hexpand">True</property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkMenuItem" id="notifications_dnd">
+                <property name="visible">True</property>
+                <child>
+                  <object class="GtkBox">
+                    <property name="visible">True</property>
+                    <property name="spacing">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ROW_SPACING__</property>
+                    <property name="orientation">horizontal</property>
+                    <child>
+                      <object class="GtkImage" id="notifications_dnd_icon">
+                        <property name="visible">True</property>
+                        <property name="icon-name">__THEME_WAYBAR_DROPDOWN_NOTIFICATIONS_DND_ICON_NAME__</property>
+                        <property name="pixel-size">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_SIZE__</property>
+                        <property name="width-request">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_WIDTH__</property>
+                        <property name="use-fallback">True</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkLabel" id="notifications_dnd_label">
+                        <property name="visible">True</property>
+                        <property name="label">Toggle</property>
+                        <property name="xalign">0</property>
+                        <property name="hexpand">True</property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="GtkSeparatorMenuItem">
+        <property name="visible">True</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkMenuItem" id="notifications_dismiss">
+        <property name="visible">True</property>
+        <child>
+          <object class="GtkBox">
+            <property name="visible">True</property>
+            <property name="spacing">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ROW_SPACING__</property>
+            <property name="orientation">horizontal</property>
+            <child>
+              <object class="GtkImage" id="notifications_dismiss_icon">
+                <property name="visible">True</property>
+                <property name="icon-name">__THEME_WAYBAR_DROPDOWN_NOTIFICATIONS_DISMISS_ICON_NAME__</property>
+                <property name="pixel-size">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_SIZE__</property>
+                <property name="width-request">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_WIDTH__</property>
+                <property name="use-fallback">True</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkLabel" id="notifications_dismiss_label">
+                <property name="visible">True</property>
+                <property name="label">Dismiss active (save to history)</property>
+                <property name="xalign">0</property>
+                <property name="hexpand">True</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="GtkMenuItem" id="notifications_clear">
+        <property name="visible">True</property>
+        <child>
+          <object class="GtkBox">
+            <property name="visible">True</property>
+            <property name="spacing">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ROW_SPACING__</property>
+            <property name="orientation">horizontal</property>
+            <child>
+              <object class="GtkImage" id="notifications_clear_icon">
+                <property name="visible">True</property>
+                <property name="icon-name">__THEME_WAYBAR_DROPDOWN_NOTIFICATIONS_CLEAR_ICON_NAME__</property>
+                <property name="pixel-size">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_SIZE__</property>
+                <property name="width-request">__INSTALLER_LABWC_WAYBAR_SHARED_MENU_ICON_WIDTH__</property>
+                <property name="use-fallback">True</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkLabel" id="notifications_clear_label">
+                <property name="visible">True</property>
+                <property name="label">Clear active (do not save)</property>
+                <property name="xalign">0</property>
+                <property name="hexpand">True</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+  </object>
+</interface>

@@ -3290,7 +3290,7 @@ proc candidateLiteralSelfTest*(): bool =
   if projectLiteral("return {schema=2, nested={b={{ok=true}}, a={1,2}}}","fixture") !=
       """{"nested":{"a":[1,2],"b":[{"ok":true}]},"schema":2}""": return false
   let node = parseManagedJson(projectLiteral(
-    "return {schema=2,display={window_id=''},network={enabled=true,profile='custom',proxy='profile'}}","fixture"),immutableFileBytes)
+    "return {schema=2,display={backend='wayland'},network={enabled=true,profile='custom',proxy='profile'}}","fixture"),immutableFileBytes)
   let selectors = parseSelectors(node,"fixture")
   if selectors.network != "custom" or selectors.disabled or selectors.forbidProxy: return false
   var rejected = false
@@ -3326,12 +3326,12 @@ proc candidateLiteralSelfTest*(): bool =
   candidate.transport.perUid[capPending]=1
   candidate.transport.classes["offline"][capPending]=1
   validateDeploymentSelection(candidate,selectors,"fixture",validated)
-  if "custom" notin validated:return false
+  if selectorCacheKey(selectors) notin validated:return false
   candidate.transport.topologies["tor-private"]=Topology(kind:tkApplicationEgressHost,
     owner:okTor,sharing:skIdentityGeneration)
   candidate.transport.profiles["tor-fixture"]=NetworkProfile(namespace:"tor-private")
   let tor=ProfileSelectors(network:"tor-fixture")
-  validated.incl(tor.network) # exercise identity validation even on cache hits
+  validated.incl(selectorCacheKey(tor)) # exercise identity validation even on cache hits
   validateDeploymentSelection(candidate,tor,"tor-browser",validated)
   # Schema 2 LAN access must derive from compiled firewall zone grants, never policy names.
   block:
@@ -3364,7 +3364,7 @@ proc candidateLiteralSelfTest*(): bool =
     owner:okBroker,sharing:skLease)
   candidate.transport.profiles["ordinary-fixture"]=NetworkProfile(namespace:"ordinary")
   let ordinary=ProfileSelectors(network:"ordinary-fixture")
-  validated.incl(ordinary.network)
+  validated.incl(selectorCacheKey(ordinary))
   try:
     validateDeploymentSelection(candidate,ordinary,"tor-browser",validated)
     return false

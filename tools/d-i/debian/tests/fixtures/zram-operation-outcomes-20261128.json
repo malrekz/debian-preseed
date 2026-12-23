@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "outcomes": [
+    {"errno": 0, "retryable": false, "accepted": true, "effective_state": "accepted"},
+    {"errno": 11, "retryable": true, "accepted": false, "effective_state": "failed"},
+    {"errno": 16, "retryable": false, "accepted": false, "effective_state": "failed"},
+    {"errno": 22, "retryable": false, "accepted": false, "effective_state": "failed"},
+    {"errno": 12, "retryable": false, "accepted": false, "effective_state": "failed"}
+  ],
+  "rules": {
+    "eagain": "one bounded retry after renewed admission",
+    "ebusy_enomem_einval": "no blind retry",
+    "accounting": "kernel-observed 4 KiB backing deltas remain distinct from physical NAND amplification"
+  }
+}

@@ -1,0 +1,37 @@
+# Included ONLY when NVIDIA tuning passes flag, selected-class, and PCI gates.
+__INSTALLER_PATH_DIR_ETC__/hardware-tuning/nvidia.json r,
+__INSTALLER_PATH_DIR_RUN__/hardware-tuning/nvidia.{json,lock} rwk,
+__INSTALLER_PATH_DIR_RUN__/hardware-tuning/.nvidia.json.tuning-* rw,
+# NVML power/clock setters require host administrator capability; the socket
+# broker deliberately does NOT have this AppArmor capability permission.
+capability sys_admin,
+# Fixed package executable only; the native worker constructs closed operations.
+__INSTALLER_PATH_DIR_USR__/bin/nvidia-smi mrix,
+__INSTALLER_PATH_DIR_USR_LIB__/nvidia/current/nvidia-smi mrix,
+__INSTALLER_PATH_DIR_DEV__/null rw,
+signal (send, receive) peer=hardware-tuning-worker,
+__INSTALLER_PATH_DIR_DEV__/nvidiactl rw,
+__INSTALLER_PATH_DIR_DEV__/nvidia[0-9]* rw,
+__INSTALLER_PATH_DIR_DEV__/nvidia-uvm rw,
+# Receipt discovery enumerates these nodes but never writes through them.
+__INSTALLER_PATH_DIR_DEV__/{nvidia-modeset,nvidia-uvm-tools} r,
+__INSTALLER_PATH_DIR_DEV__/nvidia-caps/ rw,
+__INSTALLER_PATH_DIR_DEV__/nvidia-caps/nvidia-cap[0-9]* rw,
+# Dynamic majors are validated by a separate root preparation service. Only
+# the hardware worker consumes its exact numeric grants, never the broker.
+include if exists "__INSTALLER_PATH_DIR_RUN__/hardware-tuning-policy/nvidia-char"
+__INSTALLER_PATH_DIR_RUN__/hardware-tuning-policy/ r,
+__INSTALLER_PATH_DIR_RUN__/hardware-tuning-policy/nvidia.json r,
+__INSTALLER_PATH_DIR_RUN__/hardware-tuning-policy/nvidia-recovery.json r,
+__INSTALLER_PATH_DIR_RUN__/hardware-tuning-policy/nvidia-char r,
+__INSTALLER_PATH_DIR_DEV__/ r,
+__INSTALLER_PATH_DIR_DEV__/char/ r,
+__INSTALLER_PATH_DIR_PROC__/driver/nvidia/ r,
+__INSTALLER_PATH_DIR_PROC__/driver/nvidia/** r,
+__INSTALLER_PATH_DIR_PROC__/{devices,modules,meminfo} r,
+__INSTALLER_PATH_DIR_PROC__/sys/vm/mmap_min_addr r,
+# The kernel restricts thread-name writes to the calling thread group.
+owner __INSTALLER_PATH_DIR_PROC__/@{pid}/task/@{tid}/comm rw,
+__INSTALLER_PATH_DIR_SYS__/ r,
+__INSTALLER_PATH_DIR_SYS__/** r,
+# No X11, Coolbits, raw MSRs, GPU reset, or firmware/sysfs writes.

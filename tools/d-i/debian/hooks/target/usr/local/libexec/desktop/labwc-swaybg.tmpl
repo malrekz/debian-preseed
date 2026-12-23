@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+if [ -r __INSTALLER_PATH_DIR_ETC__/labwc/desktop.conf ]; then
+  # shellcheck disable=SC1091
+  . __INSTALLER_PATH_DIR_ETC__/labwc/desktop.conf
+fi
+
+case "${LABWC_ENABLE_SWAYBG:-true}" in
+  true|yes|1|on) ;;
+  *) exit 0 ;;
+esac
+
+wallpaper_path=${LABWC_WALLPAPER_PATH:-__THEME_TARGET_PATH_LABWC_WALLPAPER_DESKTOP_SWAYBG__}
+# One supervisor owns the background for the whole graphical session. Changes
+# arrive through the validated state file; selections never restart the unit.
+exec __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-wallpaper-supervisor "$wallpaper_path"

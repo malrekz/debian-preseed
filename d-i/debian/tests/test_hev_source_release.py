@@ -56,7 +56,8 @@ class HevSourceTests(unittest.TestCase):
         self.assertLess(builder.index("installer_artifact_restore_wait"), builder.index("source_network_acquisition_allowed"))
         self.assertLess(builder.index("source_network_acquisition_allowed"), builder.index("download pinned"))
         self.assertLess(builder.index("authenticate and extract"), builder.index("installer_artifact_publish_verified"))
-        self.assertIn("__INSTALLER_PATH_DIR_USR_BIN__/unshare --net --", builder)
+        self.assertIn("hev_unshare=$(target_real_unshare_command) || exit $?", builder)
+        self.assertIn('"$hev_unshare" --net --', builder)
         self.assertIn("verify amd64", builder)
         offline = (seed / "scripts/common/modules/offline-snapshot.sh").read_text()
         inventory = offline.split("offline_selection_direct_artifacts() (", 1)[1].split("\n)\n", 1)[0]
