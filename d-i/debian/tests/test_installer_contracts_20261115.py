@@ -621,14 +621,25 @@ software_download Fixture https://fixture.invalid/archive /fixture.bin artifact 
         script.write_text('\n'.join(functions) + '''
 desktop_xwayland_fail() { exit 99; }
 desktop_xwayland_assert_public_runtime_absent() { printf 'checked\n'; }
+capture_in_target() { printf '%s\n' "$XWAYLAND_STATUS"; }
 run_in_target_quiet() { printf 'purged\n'; }
 TARGET_SUITE=$1
+XWAYLAND_STATUS=$2
 desktop_xwayland_remove_public_runtime
 ''')
-        for suite, expected in (('trixie', 'checked\n'), ('forky', 'purged\nchecked\n')):
-            result = self.run_private(['/bin/sh', '-eu', str(script), suite])
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout, expected)
+        cases = (
+            ('trixie', 'install ok installed', 'checked\n'),
+            ('forky', '', 'checked\n'),
+            ('forky', 'unknown ok not-installed', 'checked\n'),
+            ('forky', 'deinstall ok not-installed', 'checked\n'),
+            ('forky', 'install ok installed', 'purged\nchecked\n'),
+            ('forky', 'deinstall ok config-files', 'purged\nchecked\n'),
+        )
+        for suite, status, expected in cases:
+            with self.subTest(suite=suite, status=status):
+                result = self.run_private(['/bin/sh', '-eu', str(script), suite, status])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected)
 
     def test_late_unshare_reuses_the_dispatcher_publication_path(self):
         plan = (SEED / 'scripts/common/modules/installation-plan.sh').read_text()
@@ -811,6 +822,118 @@ desktop_xwayland_repository_deb_for "$FIXTURE_ROOT" libtwo
             duplicate.unlink()
             second.symlink_to(first)
             self.assertNotEqual(self.invoke(script, root).returncode, 0)
+
+    def test_batched_target_package_check_validates_all_packages_in_one_call(self):
+        source = (SEED / 'scripts/desktop/xwayland.sh').read_text()
+        function = re.search(
+            r'^desktop_xwayland_require_target_packages\(\) \{\n.*?^\}',
+            source, re.M | re.S).group()
+        driver = r'''
+desktop_xwayland_fail() { printf '%s\n' "$*" >&2; exit 81; }
+XWAYLAND_TARGET_ARCHITECTURE=amd64
+capture_in_target() {
+    printf 'call\n' >>"$FIXTURE_ROOT/calls"
+    printf '%s\n' "$PAYLOAD"
+}
+desktop_xwayland_require_target_packages libc6 xkb-data
+'''
+        cases = (
+            ('ok', 'libc6|amd64|install ok installed\nxkb-data|all|install ok installed', 0),
+            ('multiarch_ok', 'libc6|i386|install ok installed\nlibc6|amd64|install ok installed\nxkb-data|all|install ok installed', 0),
+            ('wrong_arch', 'libc6|i386|install ok installed\nxkb-data|all|install ok installed', 81),
+            ('config_files', 'libc6|amd64|deinstall ok config-files\nxkb-data|all|install ok installed', 81),
+            ('missing', 'libc6|amd64|install ok installed', 81),
+        )
+        with tempfile.TemporaryDirectory(prefix='private-xwayland-pkgs-') as temporary:
+            root = Path(temporary)
+            for label, payload, expected_rc in cases:
+                with self.subTest(case=label):
+                    (root / 'calls').unlink(missing_ok=True)
+                    result = subprocess.run(
+                        ['/bin/sh', '-eu', '-c', function + '\n' + driver],
+                        env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C',
+                             'FIXTURE_ROOT': str(root), 'PAYLOAD': payload},
+                        capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, expected_rc, result.stderr)
+                    self.assertEqual((root / 'calls').read_text(), 'call\n')
+
+    def test_batched_repository_inspection_and_extraction_use_one_call_each(self):
+        source = (SEED / 'scripts/desktop/xwayland.sh').read_text()
+        extracted = []
+        for name, opener, closer in (
+            ('desktop_xwayland_validate_sha256', r'\{', r'\}'),
+            ('desktop_xwayland_validate_token', r'\{', r'\}'),
+            ('desktop_xwayland_append_package_receipt', r'\{', r'\}'),
+            ('desktop_xwayland_inspect_repository_debs', r'\(', r'\)'),
+            ('desktop_xwayland_validate_repository_records', r'\{', r'\}'),
+            ('desktop_xwayland_extract_private_debs', r'\{', r'\}'),
+        ):
+            match = re.search(
+                r'^' + name + r'\(\) ' + opener + r'\n.*?^' + closer,
+                source, re.M | re.S)
+            self.assertIsNotNone(match, name)
+            extracted.append(match.group())
+        sha1 = 'a' * 64
+        sha2 = 'b' * 64
+        raw_ok = (
+            'DEB /fixture/packages/libone_1.0_amd64.deb\n'
+            'Version: 1.0\nArchitecture: amd64\nPackage: libone\n'
+            f'SHA256 {sha1}\n'
+            'DEB /fixture/packages/libtwo_2.0-1_amd64.deb\n'
+            'Package: libtwo\nArchitecture: amd64\nVersion: 2.0-1\n'
+            f'SHA256 {sha2}'
+        )
+        driver = r'''
+installer_fatal() { printf '%s\n' "$*" >&2; exit 81; }
+desktop_xwayland_fail() { printf '%s\n' "$*" >&2; exit 81; }
+XWAYLAND_PRIVATE_DEPENDENCY_SPECS='libone:libone.so.1 libtwo:libtwo.so.2'
+xwayland_receipt_work_host="$FIXTURE_ROOT/receipt.tsv"
+: >"$xwayland_receipt_work_host"
+capture_in_target() {
+    printf 'inspect\n' >>"$FIXTURE_ROOT/calls"
+    printf '%s\n' "$RAW_OUTPUT"
+}
+attempt_in_target() {
+    printf 'extract\n' >>"$FIXTURE_ROOT/calls"
+}
+records=$(desktop_xwayland_inspect_repository_debs \
+    /fixture/packages/libone_1.0_amd64.deb \
+    /fixture/packages/libtwo_2.0-1_amd64.deb)
+desktop_xwayland_validate_repository_records amd64 "$records" \
+    /fixture/packages/libone_1.0_amd64.deb \
+    /fixture/packages/libtwo_2.0-1_amd64.deb
+desktop_xwayland_extract_private_debs "Xwayland repository library" /fixture/extract \
+    /fixture/packages/libone_1.0_amd64.deb \
+    /fixture/packages/libtwo_2.0-1_amd64.deb
+'''
+        with tempfile.TemporaryDirectory(prefix='private-xwayland-inspect-') as temporary:
+            root = Path(temporary)
+            result = subprocess.run(
+                ['/bin/sh', '-eu', '-c', '\n'.join(extracted) + '\n' + driver],
+                env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C',
+                     'FIXTURE_ROOT': str(root), 'RAW_OUTPUT': raw_ok},
+                capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / 'calls').read_text().splitlines(), ['inspect', 'extract'])
+            self.assertEqual((root / 'receipt.tsv').read_text().splitlines(), [
+                f'libone\t1.0\tamd64\t{sha1}\tapt-metadata',
+                f'libtwo\t2.0-1\tamd64\t{sha2}\tapt-metadata',
+            ])
+            for bad_label, bad_raw in (
+                ('wrong_pkg', raw_ok.replace('Package: libtwo', 'Package: evil')),
+                ('wrong_arch', raw_ok.replace('Architecture: amd64', 'Architecture: arm64', 1)),
+                ('truncated', raw_ok.split('DEB /fixture/packages/libtwo', 1)[0].strip()),
+                ('bad_sha', raw_ok.replace(sha1, 'not-a-sha')),
+            ):
+                with self.subTest(bad=bad_label):
+                    (root / 'calls').unlink(missing_ok=True)
+                    bad = subprocess.run(
+                        ['/bin/sh', '-eu', '-c', '\n'.join(extracted) + '\n' + driver],
+                        env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C',
+                             'FIXTURE_ROOT': str(root), 'RAW_OUTPUT': bad_raw},
+                        capture_output=True, text=True, timeout=5)
+                    self.assertNotEqual(bad.returncode, 0)
+                    self.assertNotIn('extract', (root / 'calls').read_text().splitlines())
 
 
 class PrivateDebCacheHandoffTests(unittest.TestCase):

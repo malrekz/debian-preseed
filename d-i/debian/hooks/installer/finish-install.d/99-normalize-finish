@@ -152,28 +152,33 @@ restore_temporary_unshare() {
       log "fatal: refusing to remove an unexpected target unshare file"
       exit 1
     fi
-    rm -f "$target_unshare"
   fi
-  [ -x "$target_divert" ] || {
+  [ -x "$target_divert" ] && [ ! -L "$target_divert" ] || {
     log "fatal: diverted target unshare executable is unavailable"
     exit 1
   }
 
+  # Remove the diversion with --no-rename and atomically replace the shim with
+  # the preserved Essential binary so /usr/bin/unshare is never absent.
   chroot "$TARGET" "$FILE_INSTALLER_DPKG_DIVERT" \
     --quiet \
     --local \
-    --rename \
+    --no-rename \
     --divert "$FILE_INSTALLER_UNSHARE_REAL" \
     --remove "$FILE_INSTALLER_UNSHARE" || {
-      log "fatal: failed to restore the real target unshare executable"
+      log "fatal: failed to remove the temporary target unshare diversion"
       exit 1
     }
+  mv -f -- "$target_divert" "$target_unshare" || {
+    log "fatal: failed to restore the real target unshare executable"
+    exit 1
+  }
 
-  [ -x "$target_unshare" ] || {
+  [ -x "$target_unshare" ] && [ ! -L "$target_unshare" ] || {
     log "fatal: real target unshare executable is unavailable after diversion removal"
     exit 1
   }
-  [ ! -e "$target_divert" ] || {
+  [ ! -e "$target_divert" ] && [ ! -L "$target_divert" ] || {
     log "fatal: diverted target unshare path remains after restoration"
     exit 1
   }

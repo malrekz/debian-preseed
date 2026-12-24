@@ -57,20 +57,40 @@ if [ -e "$target_state" ]; then
     temporary_unshare_fatal "temporary unshare state marker is invalid"
 fi
 
+divert_tmp="${target_divert}.tmp.$$"
+shim_tmp="${target_unshare}.tmp.$$"
+state_tmp="${target_state}.tmp.$$"
+cleanup_temporary_unshare_files() {
+  rm -f "$divert_tmp" "$shim_tmp" "$state_tmp"
+}
+trap cleanup_temporary_unshare_files EXIT HUP INT TERM
+
+fresh_diversion=false
 diversion_listing=$(
   chroot "$TARGET" "$FILE_INSTALLER_DPKG_DIVERT" --list "$FILE_INSTALLER_UNSHARE" 2>/dev/null || true
 )
 case "$diversion_listing" in
   '')
-    [ -x "$target_unshare" ] ||
+    [ -x "$target_unshare" ] && [ ! -L "$target_unshare" ] ||
       temporary_unshare_fatal "target unshare executable is unavailable: ${FILE_INSTALLER_UNSHARE}"
+    [ ! -e "$target_divert" ] && [ ! -L "$target_divert" ] ||
+      temporary_unshare_fatal "diverted target unshare path already exists: ${FILE_INSTALLER_UNSHARE_REAL}"
+    # Use --no-rename for Essential util-linux's /usr/bin/unshare: stage the
+    # preserved binary first, register the diversion, then atomically replace
+    # /usr/bin/unshare with the shim so there is never an absent window.
+    cp -p -- "$target_unshare" "$divert_tmp" &&
+      mv -f -- "$divert_tmp" "$target_divert" ||
+      temporary_unshare_fatal "failed to preserve the real target unshare executable"
     chroot "$TARGET" "$FILE_INSTALLER_DPKG_DIVERT" \
       --quiet \
       --local \
-      --rename \
+      --no-rename \
       --divert "$FILE_INSTALLER_UNSHARE_REAL" \
-      --add "$FILE_INSTALLER_UNSHARE" ||
-      temporary_unshare_fatal "failed to divert the target unshare executable"
+      --add "$FILE_INSTALLER_UNSHARE" || {
+        rm -f -- "$target_divert"
+        temporary_unshare_fatal "failed to divert the target unshare executable"
+      }
+    fresh_diversion=true
     ;;
   *"$FILE_INSTALLER_UNSHARE_REAL"*)
     ;;
@@ -82,19 +102,15 @@ esac
 [ -x "$target_divert" ] ||
     temporary_unshare_fatal "diverted target unshare executable is unavailable: ${FILE_INSTALLER_UNSHARE_REAL}"
 
-if [ -e "$target_unshare" ]; then
+if [ "$fresh_diversion" = true ]; then
+  cmp -s "$target_unshare" "$target_divert" ||
+    temporary_unshare_fatal "preserved target unshare binary differs from original"
+elif [ -e "$target_unshare" ]; then
   if [ ! -f "$target_unshare" ] ||
      ! grep -Fqx "# ${UNSHARE_MARKER}" "$target_unshare"; then
     temporary_unshare_fatal "refusing to replace an unexpected target unshare file"
   fi
 fi
-
-shim_tmp="${target_unshare}.tmp.$$"
-state_tmp="${target_state}.tmp.$$"
-cleanup_temporary_unshare_files() {
-  rm -f "$shim_tmp" "$state_tmp"
-}
-trap cleanup_temporary_unshare_files EXIT HUP INT TERM
 
 cat >"$shim_tmp" <<EOF_SHIM
 #!/bin/sh
@@ -102,11 +118,11 @@ cat >"$shim_tmp" <<EOF_SHIM
 exit 0
 EOF_SHIM
 chmod 0755 "$shim_tmp"
-mv "$shim_tmp" "$target_unshare"
+mv -f -- "$shim_tmp" "$target_unshare"
 
 printf '%s\n' "$UNSHARE_MARKER" >"$state_tmp"
 chmod 0600 "$state_tmp"
-mv "$state_tmp" "$target_state"
+mv -f -- "$state_tmp" "$target_state"
 
 trap - EXIT HUP INT TERM
 printf '[pre-pkgsel:temporary-unshare] installed temporary success-only unshare shim at %s\n' \

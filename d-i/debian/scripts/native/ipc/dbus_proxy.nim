@@ -266,7 +266,7 @@ proc admittedRules(systemBus: bool): seq[string] =
     for service in ["org.freedesktop.portal.FileChooser", "org.freedesktop.portal.Documents",
                     "org.freedesktop.portal.OpenURI", "org.freedesktop.portal.ScreenCast",
                     "org.freedesktop.portal.Screenshot", "org.freedesktop.portal.Print",
-                    "org.freedesktop.portal.Notification"]:
+                    "org.freedesktop.portal.Notification", "org.freedesktop.portal.Camera"]:
       result.add(portalServiceRules(service))
     for application in ["vivaldi", "spotify", "chromium", "microsoft-edge", "mpv"]:
       result.add(mediaPlayerRules(application))
@@ -335,7 +335,8 @@ proc proxySelfTest*(): bool =
                          systemSocket: "/fixture/system")
   let address = "unix:path=/fixture/session,guid=0123456789abcdef0123456789abcdef"
   let rules = @["--talk=org.freedesktop.Notifications",
-    "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.*@/org/freedesktop/portal/desktop"]
+    "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.*@/org/freedesktop/portal/desktop",
+    "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Camera.*@/org/freedesktop/portal/desktop"]
   if proxyCommand(paths, 3, "/fixture", "session-bus", address, rules) !=
       (@[paths.binary, "--fd=3", address, "/fixture/session-bus", "--filter"] & rules):
     return false

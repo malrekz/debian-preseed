@@ -1751,6 +1751,7 @@ refresh_target_grub_efi() {
   require_in_target "Secure Boot EFI refresh"
   ensure_target_grub_profile_mounts
   require_target_grub_installed
+  sys_mounted=false
   efivars_bind_mounted=false
   set -- __INSTALLER_PATH_DIR_USR_SBIN__/grub-install \
     "--target=${INSTALLER_GRUB_EFI_TARGET}" \
@@ -1760,35 +1761,81 @@ refresh_target_grub_efi() {
     --force-extra-removable
   if ! target_mount_source "${TARGET_ROOT}${DIR_SYS}/firmware/efi/efivars" >__INSTALLER_PATH_DIR_DEV__/null 2>&1; then
     if [ -d __INSTALLER_PATH_DIR_SYS__/firmware/efi/efivars ]; then
-      install -d -m 0755 ${TARGET_ROOT}${DIR_SYS}/firmware/efi/efivars
-      info "binding installer efivars into target for grub-install"
-      if ! mount --bind __INSTALLER_PATH_DIR_SYS__/firmware/efi/efivars ${TARGET_ROOT}${DIR_SYS}/firmware/efi/efivars; then
-        warn "failed to bind installer efivars into target for grub-install; retrying without NVRAM updates"
-        set -- "$@" --no-nvram
-      else
-        efivars_bind_mounted=true
+      # Ensure installer efivarfs is mounted before binding into target.
+      if ! grep -qs ' __INSTALLER_PATH_DIR_SYS__/firmware/efi/efivars efivarfs ' __INSTALLER_PATH_DIR_PROC__/mounts; then
+        if ! mount -t efivarfs efivarfs __INSTALLER_PATH_DIR_SYS__/firmware/efi/efivars; then
+          warn "cannot mount installer efivarfs for grub-install; continuing without NVRAM updates"
+          set -- "$@" --no-nvram
+        fi
       fi
+      case " $* " in
+        *" --no-nvram "*) ;;
+        *)
+          # Mount sysfs on /target/sys BEFORE binding efivars so Debian Installer's
+          # in-target/chroot-setup.sh does not overmount /target/sys and shadow efivars.
+          if ! target_mount_source "${TARGET_ROOT}${DIR_SYS}" >__INSTALLER_PATH_DIR_DEV__/null 2>&1; then
+            install -d -m 0755 "${TARGET_ROOT}${DIR_SYS}"
+            if ! mount -t sysfs sysfs "${TARGET_ROOT}${DIR_SYS}"; then
+              warn "failed to mount target sysfs for grub-install; retrying without NVRAM updates"
+              set -- "$@" --no-nvram
+            else
+              sys_mounted=true
+            fi
+          fi
+          case " $* " in
+            *" --no-nvram "*) ;;
+            *)
+              info "binding installer efivars into target for grub-install"
+              if [ ! -d "${TARGET_ROOT}${DIR_SYS}/firmware/efi/efivars" ] ||
+                 ! mount --bind __INSTALLER_PATH_DIR_SYS__/firmware/efi/efivars "${TARGET_ROOT}${DIR_SYS}/firmware/efi/efivars"; then
+                warn "failed to bind installer efivars into target for grub-install; retrying without NVRAM updates"
+                set -- "$@" --no-nvram
+              else
+                efivars_bind_mounted=true
+              fi
+              ;;
+          esac
+          ;;
+      esac
     else
       set -- "$@" --no-nvram
     fi
   fi
+  case " $* " in
+    *" --no-nvram "*) ;;
+    *)
+      if ! target_efivars_are_available; then
+        warn "target efivarfs is unavailable inside in-target for grub-install; continuing without NVRAM updates"
+        set -- "$@" --no-nvram
+      fi
+      ;;
+  esac
+  grub_refresh_status=0
   if ! attempt_in_target "refresh signed GRUB EFI payload on the mounted ESP" "$@"; then
     case " $* " in
       *" --no-nvram "*)
-        fatal "grub-install failed even after disabling NVRAM updates"
+        grub_refresh_status=1
         ;;
       *)
         warn "grub-install with NVRAM updates failed; retrying with --no-nvram"
         set -- "$@" --no-nvram
-        run_in_target "refresh signed GRUB EFI payload on the mounted ESP without NVRAM updates" "$@"
+        if ! attempt_in_target "refresh signed GRUB EFI payload on the mounted ESP without NVRAM updates" "$@"; then
+          grub_refresh_status=1
+        fi
         ;;
     esac
   fi
   if [ "$efivars_bind_mounted" = true ]; then
-    if ! umount ${TARGET_ROOT}${DIR_SYS}/firmware/efi/efivars; then
+    if ! umount "${TARGET_ROOT}${DIR_SYS}/firmware/efi/efivars"; then
       warn "failed to unmount temporary target efivars bind after grub-install"
     fi
   fi
+  if [ "$sys_mounted" = true ]; then
+    if ! umount "${TARGET_ROOT}${DIR_SYS}"; then
+      warn "failed to unmount temporary target sysfs after grub-install"
+    fi
+  fi
+  [ "$grub_refresh_status" -eq 0 ] || fatal "grub-install failed even after disabling NVRAM updates"
   repair_target_secure_boot_mok_manager_loader
   repair_target_secure_boot_removable_loader
   normalize_target_grub_video_stack

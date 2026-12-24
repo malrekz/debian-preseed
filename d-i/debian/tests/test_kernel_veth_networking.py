@@ -2599,50 +2599,39 @@ def build_payload_helper(root, kind, *, plan_probe=False, media_probe_root=None)
             ('adapters/electron.nim', 'native_electron_adapter.nim'),
             ('adapters/family_arguments.nim', 'native_family_arguments.nim'),
         ))
-        modules.append(('application/private_display.nim', 'native_private_display.nim'))
+        modules.extend((
+            ('application/private_display.nim', 'native_private_display.nim'),
+            ('application/preferences.nim', 'native_app_preferences.nim'),
+            ('application/preferences_eval.c', 'native_app_preferences_eval.c'),
+            ('networking/managed_network_catalog.nim', 'managed_network_catalog.nim'),
+            ('networking/managed_network_eval.c', 'managed_network_eval.c'),
+            ('ipc/seqpacket.nim', 'native_seqpacket.nim'),
+            ('networking/managed_network_workload_ipc.nim', 'managed_network_workload_ipc.nim'),
+            ('networking/managed_network_transport.nim', 'managed_network_transport.nim'),
+            ('session/account.nim', 'native_session_account.nim'),
+            ('core/sandbox_process.nim', 'native_sandbox_process.nim'),
+            ('core/child_process.nim', 'native_child_process.nim'),
+            ('core/deadlines.nim', 'native_deadlines.nim'),
+            ('core/serialization.nim', 'native_serialization.nim'),
+            ('security/trusted_paths.nim', 'native_trusted_paths.nim'),
+            ('ipc/dbus_proxy.nim', 'native_dbus_proxy.nim'),
+            ('ipc/dbus_lifecycle.nim', 'native_dbus_lifecycle.nim'),
+        ))
         if kind in ('payload-gate', 'sandbox-supervisor'):
-            modules.extend((('networking/firewall_preferences.nim', 'native_firewall_preferences.nim'),
-                            ('networking/managed_network_catalog.nim', 'managed_network_catalog.nim'),
-                            ('networking/managed_network_eval.c', 'managed_network_eval.c')))
-        if kind == 'payload-gate':
-            modules.extend((
-                ('application/preferences_eval.c', 'native_app_preferences_eval.c'),
-                ('session/account.nim', 'native_session_account.nim'),
-                ('core/sandbox_process.nim', 'native_sandbox_process.nim'),
-                ('core/child_process.nim', 'native_child_process.nim'),
-                ('core/deadlines.nim', 'native_deadlines.nim'),
-                ('security/trusted_paths.nim', 'native_trusted_paths.nim'),
-                ('ipc/dbus_proxy.nim', 'native_dbus_proxy.nim'),
-                ('ipc/dbus_lifecycle.nim', 'native_dbus_lifecycle.nim'),
-                ('application/document_portal.nim', 'native_document_portal.nim'),
-                ('core/serialization.nim', 'native_serialization.nim'),
-            ))
+            modules.append(('application/document_portal.nim', 'native_document_portal.nim'))
         if kind in ('sandbox-supervisor', 'configured-supervisor'):
             modules.extend((
                 ('application/supervisor.nim', 'native_supervisor.nim'),
-                ('core/sandbox_process.nim', 'native_sandbox_process.nim'),
-                ('core/child_process.nim', 'native_child_process.nim'),
-                ('core/deadlines.nim', 'native_deadlines.nim'),
-                ('core/serialization.nim', 'native_serialization.nim'),
-                ('security/trusted_paths.nim', 'native_trusted_paths.nim'),
                 ('networking/policy.nim', 'native_veth_policy.nim'),
-                ('ipc/dbus_proxy.nim', 'native_dbus_proxy.nim'),
-                ('ipc/dbus_lifecycle.nim', 'native_dbus_lifecycle.nim'),
-                ('session/account.nim', 'native_session_account.nim'),
                 ('networking/resolver.nim', 'native_resolver.nim'),
             ))
         if kind == 'sandbox-supervisor':
             modules.extend((
                 ('application/persistent_resources.nim', 'native_persistent_resources.nim'),
-                ('ipc/seqpacket.nim', 'native_seqpacket.nim'),
-                ('networking/managed_network_workload_ipc.nim', 'managed_network_workload_ipc.nim'),
-                ('networking/managed_network_transport.nim', 'managed_network_transport.nim'),
                 ('hardware/gpu_selection.nim', 'native_gpu_selection.nim'),
                 ('core/diagnostic_records.nim', 'native_diagnostic_records.nim'),
                 ('labwc-appearance/bounded_json.nim', 'bounded_json.nim'),
                 ('labwc-appearance/sha256_identity.nim', 'sha256_identity.nim'),
-                ('application/preferences.nim', 'native_app_preferences.nim'),
-                ('application/preferences_eval.c', 'native_app_preferences_eval.c'),
             ))
         if kind == 'configured-supervisor':
             modules.extend((('application/configured_scope.nim', 'native_configured_scope.nim'),

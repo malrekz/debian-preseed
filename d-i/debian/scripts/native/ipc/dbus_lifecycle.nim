@@ -261,8 +261,9 @@ proc configuredDbusRules*(baseline: openArray[string]; preferences: ApplicationP
 
 proc dbusPermissionSelfTest*(): bool =
   let baseline = portalRules()
-  let policy = preferencesFromSource("return {schema=2, dbus={secrets=false,portals=true}}",
-    "return {schema=2, dbus={secrets=true,portals=false,upower=true}}")
+  let policy = preferencesFromSource(
+    "return {schema=2, named={dbus={portals=true,services={['org.freedesktop.secrets']=false}}}}",
+    "return {schema=2, dbus={portals=false,services={['org.freedesktop.secrets']=true,['org.freedesktop.UPower']=true}}}")
   let session = configuredDbusRules(baseline, policy, "chromium", false)
   if session != @["--talk=org.freedesktop.Notifications", "--talk=org.freedesktop.secrets"]: return false
   let system = configuredDbusRules(@[], policy, "chromium", true)
@@ -270,9 +271,14 @@ proc dbusPermissionSelfTest*(): bool =
   let tor = configuredDbusRules(@[], preferencesFromSource("return {schema=2}",
     "return {schema=2, dbus={portals=true}}"), "tor-browser", false)
   if tor != restrictDbusRules(portalRules(), {dbusNotifications}): return false
-  for rule in configuredDbusRules(baseline, preferencesFromSource("return {schema=2, dbus={portals=true}}",
+  for rule in configuredDbusRules(baseline, preferencesFromSource("return {schema=2, named={dbus={portals=true}}}",
       "return {schema=2, dbus={portals=false}}"), "chromium", false):
     if dbusPermission(rule) == dbusPortals: return false
+  let cameraPolicy = preferencesFromSource("return {schema=2}",
+    "return {schema=2, resources={camera=true}, dbus={portals=true,portal_services={['org.freedesktop.portal.Camera']=true}}}")
+  let cameraRules = configuredDbusRules(baseline, cameraPolicy, "chromium", false)
+  if "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Camera.*@/org/freedesktop/portal/desktop" notin cameraRules:
+    return false
   true
 
 proc startTemporaryBuses*(uid: uint32; cancel: cint; preferences: ApplicationPreferences;

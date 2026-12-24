@@ -808,3 +808,79 @@ class RepositorySourceRepairTests(unittest.TestCase):
             repository.publish()
             self.assertEqual(repository.source.read_text(),
                              f'URIs: file:{repository.repo}\nSigned-By: {repository.keyring}\n')
+
+
+class GrubEfivarsRefreshTests(unittest.TestCase):
+    def invoke(self, *, grub_fails=False):
+        seed = TARGET.parents[1]
+        source = (seed / 'scripts/late/grub.sh').read_text()
+        body = function(source, 'refresh_target_grub_efi')
+        with tempfile.TemporaryDirectory(prefix='grub-efivars-') as temporary:
+            root = Path(temporary)
+            host_sys = root / 'host_sys'
+            (host_sys / 'firmware/efi/efivars').mkdir(parents=True)
+            target_root = root / 'target'
+            (target_root / 'sys/firmware/efi/efivars').mkdir(parents=True)
+            proc_dir = root / 'proc'
+            proc_dir.mkdir()
+            (proc_dir / 'mounts').write_text(
+                f'efivarfs {host_sys}/firmware/efi/efivars efivarfs rw 0 0\n')
+            rendered = body
+            for token, value in (
+                ('__INSTALLER_PATH_DIR_USR_SBIN__', '/usr/sbin'),
+                ('__INSTALLER_PATH_DIR_BOOT__', '/boot'),
+                ('__INSTALLER_PATH_DIR_DEV__', '/dev'),
+                ('__INSTALLER_PATH_DIR_SYS__', str(host_sys)),
+                ('__INSTALLER_PATH_DIR_PROC__', str(proc_dir)),
+            ):
+                rendered = rendered.replace(token, value)
+            trace = root / 'trace'
+            program = rendered + f'''
+TARGET_ROOT={shlex.quote(str(target_root))}
+DIR_SYS=/sys
+INSTALLER_GRUB_EFI_TARGET=x86_64-efi
+require_in_target() {{ :; }}
+ensure_target_grub_profile_mounts() {{ :; }}
+require_target_grub_installed() {{ :; }}
+target_mount_source() {{ return 1; }}
+target_efivars_are_available() {{ printf 'efivars_check\n' >>{shlex.quote(str(trace))}; return 0; }}
+info() {{ :; }}
+warn() {{ :; }}
+fatal() {{ printf 'fatal:%s\n' "$*" >>{shlex.quote(str(trace))}; exit 42; }}
+mount() {{ printf 'mount:%s\n' "$*" >>{shlex.quote(str(trace))}; }}
+umount() {{ printf 'umount:%s\n' "$*" >>{shlex.quote(str(trace))}; }}
+attempt_in_target() {{
+  shift
+  printf 'grub:%s\n' "$*" >>{shlex.quote(str(trace))}
+  return {1 if grub_fails else 0}
+}}
+repair_target_secure_boot_mok_manager_loader() {{ :; }}
+repair_target_secure_boot_removable_loader() {{ :; }}
+normalize_target_grub_video_stack() {{ :; }}
+refresh_target_grub_efi
+'''
+            result = subprocess.run(
+                ['/bin/dash', '-eu', '-c', program],
+                env=ENV, capture_output=True, text=True, timeout=5)
+            return result, trace.read_text().splitlines(), target_root, host_sys
+
+    def test_sysfs_is_mounted_before_efivars_bind_and_unmounted_in_reverse_order(self):
+        result, events, target_root, host_sys = self.invoke(grub_fails=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(events, [
+            f'mount:-t sysfs sysfs {target_root}/sys',
+            f'mount:--bind {host_sys}/firmware/efi/efivars {target_root}/sys/firmware/efi/efivars',
+            'efivars_check',
+            'grub:/usr/sbin/grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=debian --uefi-secure-boot --force-extra-removable',
+            f'umount:{target_root}/sys/firmware/efi/efivars',
+            f'umount:{target_root}/sys',
+        ])
+
+    def test_temporary_mounts_are_unmounted_even_when_grub_install_fails(self):
+        result, events, target_root, host_sys = self.invoke(grub_fails=True)
+        self.assertEqual(result.returncode, 42, result.stderr)
+        self.assertEqual(events[-3:], [
+            f'umount:{target_root}/sys/firmware/efi/efivars',
+            f'umount:{target_root}/sys',
+            'fatal:grub-install failed even after disabling NVRAM updates',
+        ])

@@ -366,6 +366,235 @@ desktop_xwayland_extract_private_deb() {
   fi
 }
 
+desktop_xwayland_extract_private_debs() {
+  xwayland_extract_batch_label=$1
+  xwayland_extract_directory=$2
+  shift 2
+
+  [ "$#" -gt 0 ] || desktop_xwayland_fail "empty private ${xwayland_extract_batch_label} extraction batch"
+  case "$xwayland_extract_directory" in
+    /*) ;;
+    *) desktop_xwayland_fail "private Xwayland extraction directory must be absolute" ;;
+  esac
+  for xwayland_extract_deb do
+    case "$xwayland_extract_deb" in
+      /*) ;;
+      *) desktop_xwayland_fail "private Xwayland archive path must be absolute: ${xwayland_extract_deb:-unset}" ;;
+    esac
+  done
+
+  if ! attempt_in_target \
+    "extract private ${xwayland_extract_batch_label} packages" \
+    __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
+      extract_dir=$1
+      shift
+      for deb do
+        __INSTALLER_PATH_DIR_USR_BIN__/dpkg-deb -x "$deb" "$extract_dir"
+      done
+    ' \
+    xwayland-private-extract \
+    "$xwayland_extract_directory" \
+    "$@"
+  then
+    desktop_xwayland_fail \
+      "failed to extract private ${xwayland_extract_batch_label} packages"
+  fi
+  unset xwayland_extract_batch_label xwayland_extract_deb xwayland_extract_directory
+}
+
+# Read Package, Version, Architecture and SHA-256 for the entire private
+# repository archive batch in one in-target round-trip instead of two per .deb.
+desktop_xwayland_inspect_repository_debs() (
+  [ "$#" -gt 0 ] || desktop_xwayland_fail "empty private Xwayland inspection batch"
+  for deb do
+    case "$deb" in
+      /*) ;;
+      *) desktop_xwayland_fail "private Xwayland archive path must be absolute: ${deb:-unset}" ;;
+    esac
+  done
+  raw=$(
+    capture_in_target \
+      "inspect and hash private Xwayland library batch" \
+      __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
+        for deb do
+          printf "DEB %s\n" "$deb"
+          fields=$(__INSTALLER_PATH_DIR_USR_BIN__/dpkg-deb -f "$deb" Package Version Architecture)
+          printf "%s\n" "$fields"
+          hash_line=$(__INSTALLER_PATH_DIR_USR_BIN__/sha256sum "$deb")
+          printf "SHA256 %s\n" "${hash_line%% *}"
+        done
+      ' \
+      xwayland-private-inspect \
+      "$@"
+  ) || desktop_xwayland_fail "failed to inspect private repository Debian archive batch"
+
+  printf '%s\n' "$raw" | LC_ALL=C awk '
+    function flush_record() {
+      if (!in_rec) return
+      if (np != 1 || nv != 1 || na != 1 || ns != 1) { bad = 1; exit 1 }
+      printf "%s|%s|%s|%s|%s\n", d, p, v, a, s
+      in_rec = 0; d = ""; p = ""; v = ""; a = ""; s = ""
+      np = 0; nv = 0; na = 0; ns = 0
+    }
+    /^DEB \/[A-Za-z0-9._\/+~:%-]+$/ {
+      flush_record()
+      in_rec = 1
+      d = substr($0, 5)
+      next
+    }
+    in_rec && /^Package: [a-z0-9][a-z0-9+.-]*$/ { p = substr($0, 10); np++; next }
+    in_rec && /^Version: [0-9][0-9A-Za-z.+:~-]*$/ { v = substr($0, 10); nv++; next }
+    in_rec && /^Architecture: [a-z0-9][a-z0-9-]*$/ { a = substr($0, 15); na++; next }
+    in_rec && /^SHA256 [0-9a-f]+$/ && length($2) == 64 { s = $2; ns++; next }
+    { bad = 1; exit 1 }
+    END {
+      if (bad) exit 1
+      flush_record()
+      if (bad) exit 1
+    }
+  '
+)
+
+desktop_xwayland_validate_repository_records() {
+  xwayland_rec_expected_arch=$1
+  xwayland_rec_payload=$2
+  shift 2
+
+  xwayland_rec_pairs=''
+  for xwayland_rec_spec in $XWAYLAND_PRIVATE_DEPENDENCY_SPECS; do
+    [ "$#" -gt 0 ] || desktop_xwayland_fail "private repository archive list is shorter than dependency specification"
+    xwayland_rec_expected_pkg=${xwayland_rec_spec%%:*}
+    xwayland_rec_pairs="${xwayland_rec_pairs}${xwayland_rec_expected_pkg}|$1
+"
+    shift
+  done
+  [ "$#" -eq 0 ] || desktop_xwayland_fail "private repository archive list has unexpected extra paths"
+
+  case "$-" in
+    *f*) xwayland_restore_noglob=false ;;
+    *) set -f; xwayland_restore_noglob=true ;;
+  esac
+  xwayland_saved_ifs=$IFS
+  IFS='
+'
+  # shellcheck disable=SC2086
+  set -- $xwayland_rec_pairs
+  IFS=$xwayland_saved_ifs
+  [ "$xwayland_restore_noglob" = false ] || set +f
+
+  xwayland_rec_seen=0
+  while IFS='|' read -r \
+    xwayland_rec_deb \
+    xwayland_rec_pkg \
+    xwayland_rec_ver \
+    xwayland_rec_arch \
+    xwayland_rec_sha256
+  do
+    [ -n "$xwayland_rec_deb" ] || continue
+    [ "$#" -gt 0 ] || desktop_xwayland_fail "unexpected extra private repository archive metadata record"
+    xwayland_rec_pair=$1
+    shift
+    xwayland_rec_expected_pkg=${xwayland_rec_pair%%|*}
+    xwayland_rec_expected_deb=${xwayland_rec_pair#*|}
+    [ "$xwayland_rec_deb" = "$xwayland_rec_expected_deb" ] ||
+      desktop_xwayland_fail "private repository archive metadata path mismatch: ${xwayland_rec_deb}"
+    [ "$xwayland_rec_pkg" = "$xwayland_rec_expected_pkg" ] ||
+      desktop_xwayland_fail \
+        "downloaded private repository package has unexpected Package: ${xwayland_rec_pkg:-unset}"
+    [ -n "$xwayland_rec_ver" ] ||
+      desktop_xwayland_fail \
+        "downloaded ${xwayland_rec_expected_pkg} package has no Version"
+    [ "$xwayland_rec_arch" = "$xwayland_rec_expected_arch" ] ||
+      desktop_xwayland_fail \
+        "downloaded ${xwayland_rec_expected_pkg} package has unexpected Architecture: ${xwayland_rec_arch:-unset}"
+    desktop_xwayland_validate_sha256 \
+      "private ${xwayland_rec_expected_pkg} package SHA-256" \
+      "$xwayland_rec_sha256"
+    desktop_xwayland_append_package_receipt \
+      "$xwayland_rec_pkg" \
+      "$xwayland_rec_ver" \
+      "$xwayland_rec_arch" \
+      "$xwayland_rec_sha256" \
+      apt-metadata
+    xwayland_rec_seen=$((xwayland_rec_seen + 1))
+  done <<EOF_REPOSITORY_RECORDS
+$xwayland_rec_payload
+EOF_REPOSITORY_RECORDS
+
+  [ "$#" -eq 0 ] || desktop_xwayland_fail "private repository archive batch metadata is incomplete"
+  [ "$xwayland_rec_seen" -gt 0 ] || desktop_xwayland_fail "private repository archive batch metadata is empty"
+  unset \
+    xwayland_rec_arch \
+    xwayland_rec_deb \
+    xwayland_rec_expected_arch \
+    xwayland_rec_expected_deb \
+    xwayland_rec_expected_pkg \
+    xwayland_rec_pair \
+    xwayland_rec_pairs \
+    xwayland_rec_payload \
+    xwayland_rec_pkg \
+    xwayland_rec_seen \
+    xwayland_rec_sha256 \
+    xwayland_rec_spec \
+    xwayland_rec_ver \
+    xwayland_restore_noglob \
+    xwayland_saved_ifs
+}
+
+desktop_xwayland_validate_and_extract_repository_debs() {
+  xwayland_batch_root_host=$1
+  xwayland_batch_arch=$2
+  xwayland_batch_extract_dir=$3
+
+  set --
+  for xwayland_private_dependency_spec in $XWAYLAND_PRIVATE_DEPENDENCY_SPECS; do
+    xwayland_private_dependency_package=${xwayland_private_dependency_spec%%:*}
+    xwayland_private_dependency_library=${xwayland_private_dependency_spec#*:}
+    [ "$xwayland_private_dependency_package" != "$xwayland_private_dependency_spec" ] ||
+      desktop_xwayland_fail \
+        "private Xwayland dependency specification is malformed: ${xwayland_private_dependency_spec}"
+
+    xwayland_repository_deb_host=$(
+      desktop_xwayland_repository_deb_for \
+        "$xwayland_batch_root_host" "$xwayland_private_dependency_package"
+    ) || desktop_xwayland_fail "missing private $xwayland_private_dependency_package archive"
+    case "$xwayland_repository_deb_host" in
+      "$xwayland_batch_root_host"/*.deb) ;;
+      *)
+        desktop_xwayland_fail \
+          "private $xwayland_private_dependency_package package escaped its managed download directory"
+        ;;
+    esac
+    xwayland_repository_deb=${xwayland_repository_deb_host#${TARGET_ROOT}}
+    set -- "$@" "$xwayland_repository_deb"
+  done
+  [ "$#" -gt 0 ] || desktop_xwayland_fail "empty private Xwayland dependency set"
+
+  xwayland_repository_records=$(desktop_xwayland_inspect_repository_debs "$@") ||
+    desktop_xwayland_fail "failed to inspect private repository Debian archive batch"
+
+  desktop_xwayland_validate_repository_records \
+    "$xwayland_batch_arch" \
+    "$xwayland_repository_records" \
+    "$@"
+
+  desktop_xwayland_extract_private_debs \
+    "Xwayland repository library" \
+    "$xwayland_batch_extract_dir" \
+    "$@"
+
+  unset \
+    xwayland_batch_arch \
+    xwayland_batch_extract_dir \
+    xwayland_batch_root_host \
+    xwayland_private_dependency_library \
+    xwayland_private_dependency_package \
+    xwayland_private_dependency_spec \
+    xwayland_repository_deb \
+    xwayland_repository_deb_host \
+    xwayland_repository_records
+}
+
 desktop_xwayland_validate_extracted_library() {
   xwayland_private_library_directory=$1
   xwayland_private_library_name=$2
@@ -496,6 +725,61 @@ desktop_xwayland_require_target_package() {
     desktop_xwayland_fail "target package is not installed for private Xwayland: ${xwayland_required_package}"
 }
 
+desktop_xwayland_require_target_packages() {
+  [ "$#" -gt 0 ] || desktop_xwayland_fail "empty required target package set for private Xwayland"
+  for xwayland_required_package do
+    case "$xwayland_required_package" in
+      ''|*[!a-z0-9+.-]*)
+        desktop_xwayland_fail "invalid required target package name for private Xwayland: ${xwayland_required_package:-unset}"
+        ;;
+    esac
+  done
+  # Query all required target runtime packages in one in-target dpkg-query call
+  # instead of spawning a separate chroot round-trip per package.
+  # The in-target dpkg-query expands the format tokens; pass them literally.
+  # shellcheck disable=SC2016
+  xwayland_required_statuses=$(
+    capture_in_target \
+      "check target runtime packages for private Xwayland" \
+      __INSTALLER_PATH_DIR_USR_BIN__/dpkg-query \
+      -W \
+      -f='${Package}|${Architecture}|${Status}\n' \
+      "$@"
+  ) || desktop_xwayland_fail "failed to inspect required target packages for private Xwayland"
+
+  xwayland_verified_packages='|'
+  while IFS='|' read -r xwayland_seen_package xwayland_seen_arch xwayland_seen_status; do
+    [ -n "$xwayland_seen_package" ] || continue
+    if [ "$xwayland_seen_status" = "install ok installed" ] &&
+       { [ -z "${XWAYLAND_TARGET_ARCHITECTURE:-}" ] ||
+         [ "$xwayland_seen_arch" = "$XWAYLAND_TARGET_ARCHITECTURE" ] ||
+         [ "$xwayland_seen_arch" = "all" ]; }; then
+      case "$xwayland_verified_packages" in
+        *"|${xwayland_seen_package}|"*) ;;
+        *) xwayland_verified_packages="${xwayland_verified_packages}${xwayland_seen_package}|" ;;
+      esac
+    fi
+  done <<EOF_REQUIRED_PACKAGES
+$xwayland_required_statuses
+EOF_REQUIRED_PACKAGES
+
+  for xwayland_required_package do
+    case "$xwayland_verified_packages" in
+      *"|${xwayland_required_package}|"*) ;;
+      *)
+        desktop_xwayland_fail "target package is not installed for private Xwayland: ${xwayland_required_package}"
+        ;;
+    esac
+  done
+  unset \
+    xwayland_required_package \
+    xwayland_required_statuses \
+    xwayland_seen_arch \
+    xwayland_seen_package \
+    xwayland_seen_status \
+    xwayland_verified_packages
+}
+
 desktop_xwayland_suite_requires_public_runtime() {
   case "${TARGET_SUITE:?target suite required}" in
     trixie) return 0 ;;
@@ -598,17 +882,34 @@ desktop_xwayland_remove_public_runtime() {
     desktop_xwayland_assert_public_runtime_absent
     return 0
   fi
-  run_in_target_quiet \
-    "purge public Xwayland package" \
-    __INSTALLER_PATH_DIR_USR_BIN__/env \
-      DEBIAN_FRONTEND=noninteractive \
-      DEBCONF_NONINTERACTIVE_SEEN=true \
-      NEEDRESTART_SUSPEND=1 \
-      __INSTALLER_PATH_DIR_USR_BIN__/apt-get \
-        -o DPkg::Lock::Timeout=60 \
-        -o DPkg::Use-Pty=0 \
-        -y \
-        purge xwayland
+  # Skip the ~25s no-op apt-get purge when public xwayland is already absent.
+  # The in-target dpkg-query expands the format token; pass it literally.
+  # shellcheck disable=SC2016
+  xwayland_public_precheck=$(
+    capture_in_target \
+      "check public Xwayland package status before purge" \
+      __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
+dpkg-query -W -f="\${Status}" xwayland 2>__INSTALLER_PATH_DIR_DEV__/null || true
+'
+  )
+  case "$xwayland_public_precheck" in
+    ''|'unknown ok not-installed'|'deinstall ok not-installed')
+      ;;
+    *)
+      run_in_target_quiet \
+        "purge public Xwayland package" \
+        __INSTALLER_PATH_DIR_USR_BIN__/env \
+          DEBIAN_FRONTEND=noninteractive \
+          DEBCONF_NONINTERACTIVE_SEEN=true \
+          NEEDRESTART_SUSPEND=1 \
+          __INSTALLER_PATH_DIR_USR_BIN__/apt-get \
+            -o DPkg::Lock::Timeout=60 \
+            -o DPkg::Use-Pty=0 \
+            -y \
+            purge xwayland
+      ;;
+  esac
+  unset xwayland_public_precheck
   desktop_xwayland_assert_public_runtime_absent
 }
 
@@ -763,7 +1064,7 @@ desktop_install_xwayland() {
   done
   unset xwayland_required_dependency xwayland_xkbcomp_depends
 
-  for xwayland_required_package in \
+  desktop_xwayland_require_target_packages \
     libc6 \
     libdecor-0-0 \
     libdecor-0-plugin-1-gtk \
@@ -783,76 +1084,23 @@ desktop_install_xwayland() {
     libxrandr2 \
     libxt6t64 \
     xkb-data
-  do
-    desktop_xwayland_require_target_package "$xwayland_required_package"
-  done
-  unset xwayland_required_package xwayland_required_status
 
-  for xwayland_extract_spec in \
-    "xwayland:${xwayland_deb}" \
-    "xserver-common:${xwayland_common_deb}" \
-    "libxcb-cursor0:${xwayland_xcb_cursor_deb}" \
-    "x11-xkb-utils:${xwayland_xkbcomp_deb}"
-  do
-    xwayland_extract_label=${xwayland_extract_spec%%:*}
-    xwayland_extract_deb=${xwayland_extract_spec#*:}
-    desktop_xwayland_extract_private_deb \
-      "$xwayland_extract_label" \
-      "$xwayland_extract_deb" \
-      "$xwayland_extract_dir"
-  done
-  unset xwayland_extract_deb xwayland_extract_label xwayland_extract_spec
+  desktop_xwayland_extract_private_debs \
+    "Xwayland snapshot" \
+    "$xwayland_extract_dir" \
+    "$xwayland_deb" \
+    "$xwayland_common_deb" \
+    "$xwayland_xcb_cursor_deb" \
+    "$xwayland_xkbcomp_deb"
 
   desktop_xwayland_download_repository_debs "$XWAYLAND_TARGET_ARCHITECTURE" "$xwayland_repository_root" ||
     desktop_xwayland_fail "private Xwayland library acquisition failed"
   desktop_xwayland_assert_repository_batch "$xwayland_repository_root_host" ||
     desktop_xwayland_fail "private Xwayland library batch is incomplete"
-  for xwayland_private_dependency_spec in $XWAYLAND_PRIVATE_DEPENDENCY_SPECS; do
-    xwayland_private_dependency_package=${xwayland_private_dependency_spec%%:*}
-    xwayland_private_dependency_library=${xwayland_private_dependency_spec#*:}
-    [ "$xwayland_private_dependency_package" != "$xwayland_private_dependency_spec" ] ||
-      desktop_xwayland_fail \
-        "private Xwayland dependency specification is malformed: ${xwayland_private_dependency_spec}"
-
-    xwayland_repository_deb_host=$(
-      desktop_xwayland_repository_deb_for \
-        "$xwayland_repository_root_host" "$xwayland_private_dependency_package"
-    ) || desktop_xwayland_fail "missing private $xwayland_private_dependency_package archive"
-    case "$xwayland_repository_deb_host" in
-      "$xwayland_repository_root_host"/*.deb) ;;
-      *)
-        desktop_xwayland_fail \
-          "private $xwayland_private_dependency_package package escaped its managed download directory"
-        ;;
-    esac
-    xwayland_repository_deb=${xwayland_repository_deb_host#${TARGET_ROOT}}
-    desktop_xwayland_validate_repository_deb \
-      "$xwayland_repository_deb" \
-      "$xwayland_repository_deb_host" \
-      "$xwayland_private_dependency_package" \
-      "$XWAYLAND_TARGET_ARCHITECTURE"
-    desktop_xwayland_append_package_receipt \
-      "$xwayland_repository_package" \
-      "$XWAYLAND_PRIVATE_PACKAGE_VERSION" \
-      "$XWAYLAND_PRIVATE_PACKAGE_ARCHITECTURE" \
-      "$XWAYLAND_PRIVATE_PACKAGE_SHA256" \
-      apt-metadata
-    desktop_xwayland_extract_private_deb \
-      "$xwayland_private_dependency_package" \
-      "$xwayland_repository_deb" \
-      "$xwayland_extract_dir"
-  done
-  unset \
-    xwayland_private_dependency_library \
-    xwayland_private_dependency_package \
-    xwayland_private_dependency_spec \
-    xwayland_repository_architecture \
-    xwayland_repository_deb \
-    xwayland_repository_deb_host \
-    xwayland_repository_expected_architecture \
-    xwayland_repository_expected_package \
-    xwayland_repository_package \
-    xwayland_repository_version
+  desktop_xwayland_validate_and_extract_repository_debs \
+    "$xwayland_repository_root_host" \
+    "$XWAYLAND_TARGET_ARCHITECTURE" \
+    "$xwayland_extract_dir"
 
   [ -f "$xwayland_extract_host/usr/bin/Xwayland" ] &&
     [ ! -L "$xwayland_extract_host/usr/bin/Xwayland" ] &&

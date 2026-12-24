@@ -3,7 +3,6 @@
 
 desktop_log() {
   installer_append_log_category desktop target_customization info desktop "$*" || true
-  installer_append_log_category late target_customization info desktop "$*" || true
 }
 
 desktop_log_policy_context() {
