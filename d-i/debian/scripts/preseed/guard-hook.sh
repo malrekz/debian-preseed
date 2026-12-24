@@ -183,6 +183,62 @@ guard_component_log() {
   fi
   printf '[preseed-component] %s: %s\n' "$id" "$1" >&2 || :
 }
+# Flush bounded redacted stderr for failed native components before entering
+# terminal hold, because SIGSTOP on main-menu otherwise discards buffered FD 2.
+guard_component_stderr_flush() {
+  guard_stderr_path=$1
+  guard_stderr_rc=$2
+  [ -n "$guard_stderr_path" ] && [ -f "$guard_stderr_path" ] && [ ! -L "$guard_stderr_path" ] || return 0
+  if [ "$guard_stderr_rc" -eq 0 ] ||
+     { [ "$guard_stderr_rc" -eq 11 ] && [ "$id" = hook-component-finish-install.postinst ]; }; then
+    [ ! -s "$guard_stderr_path" ] || cat "$guard_stderr_path" >&2 || :
+    rm -f -- "$guard_stderr_path" || :
+    return 0
+  fi
+  if [ -s "$guard_stderr_path" ]; then
+    guard_stderr_redacted=$(mktemp "$LC_STATE/.component-stderr-redacted.XXXXXX") || guard_stderr_redacted=
+    if [ -n "$guard_stderr_redacted" ]; then
+      chmod 0600 "$guard_stderr_redacted" 2>/dev/null || :
+      if command -v installer_redact_log_stream >/dev/null 2>&1; then
+        LC_ALL=C awk '{buf[NR%40]=$0; n=NR} END {start=(n>40 ? n-39 : 1); for (i=start; i<=n; i++) print buf[i%40]}' \
+          "$guard_stderr_path" 2>/dev/null | installer_redact_log_stream >"$guard_stderr_redacted" 2>/dev/null || :
+      else
+        LC_ALL=C awk '{buf[NR%40]=$0; n=NR} END {start=(n>40 ? n-39 : 1); for (i=start; i<=n; i++) print buf[i%40]}' \
+          "$guard_stderr_path" >"$guard_stderr_redacted" 2>/dev/null || :
+      fi
+      while IFS= read -r guard_stderr_line || [ -n "$guard_stderr_line" ]; do
+        [ -n "$guard_stderr_line" ] || continue
+        guard_component_log "stderr: $guard_stderr_line"
+        if [ -n "${FILE_INSTALLER_LOG:-}" ] && [ -f "$FILE_INSTALLER_LOG" ] && [ ! -L "$FILE_INSTALLER_LOG" ]; then
+          printf '%s stage=component level=error component=%s stderr: %s\n' \
+            "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf unknown-time)" \
+            "$id" "$guard_stderr_line" >>"$FILE_INSTALLER_LOG" 2>/dev/null || :
+        fi
+        if [ -c /dev/tty4 ] && [ -w /dev/tty4 ]; then
+          printf '[preseed-component] %s stderr: %s\n' "$id" "$guard_stderr_line" >/dev/tty4 2>/dev/null || :
+        fi
+      done <"$guard_stderr_redacted"
+      cat "$guard_stderr_redacted" >&2 || :
+      rm -f -- "$guard_stderr_redacted" || :
+    else
+      LC_ALL=C awk '{buf[NR%40]=$0; n=NR} END {start=(n>40 ? n-39 : 1); for (i=start; i<=n; i++) print buf[i%40]}' \
+        "$guard_stderr_path" >&2 2>/dev/null || :
+    fi
+  fi
+  rm -f -- "$guard_stderr_path" || :
+}
+# Verify mounted target preconditions before native grub-installer runs so a
+# missing target mount or absent /target/run directory produces a clear cause.
+if [ "$recovery" = false ] && [ "$id" = hook-component-grub-installer.postinst ]; then
+  if [ -n "${TARGET_ROOT:-}" ] && [ "$TARGET_ROOT" != / ]; then
+    awk -v p="$TARGET_ROOT" '$2==p {found=1} END {exit !found}' /proc/mounts ||
+      installer_lifecycle_abort 125 "$id" "target root is not mounted before grub-installer: ${TARGET_ROOT}"
+    if [ ! -d "$TARGET_ROOT/run" ] && [ ! -L "$TARGET_ROOT/run" ]; then
+      install -d -m 0755 "$TARGET_ROOT/run" ||
+        installer_lifecycle_abort 125 "$id" "cannot prepare target /run directory before grub-installer"
+    fi
+  fi
+fi
 # A native component may execute guarded hooks with a redirected stdin.
 # Keep one frontend owner above that component for nested fatal handoff.
 # Reject mixed bootstrap interfaces explicitly, before launching the child.
@@ -203,9 +259,23 @@ if [ -n "$recovery_action" ]; then
 else
   guard_component_log 'starting supervised native component'
 fi
+guard_stderr=
+case "$id" in
+  hook-component-*)
+    guard_stderr=$(mktemp "$LC_STATE/.component-stderr.XXXXXX") ||
+      installer_lifecycle_abort 125 "$id" 'cannot create component stderr capture file'
+    chmod 0600 "$guard_stderr" ||
+      installer_lifecycle_abort 125 "$id" 'cannot protect component stderr capture file'
+    ;;
+esac
 installer_failure_guard_arm
-if installer_run_supervised "$script" "$@"; then rc=0; else rc=$?; fi
+if [ -n "$guard_stderr" ]; then
+  if installer_run_supervised "$script" "$@" 2>"$guard_stderr"; then rc=0; else rc=$?; fi
+else
+  if installer_run_supervised "$script" "$@"; then rc=0; else rc=$?; fi
+fi
 guard_component_log "native component returned status=$rc"
+guard_component_stderr_flush "$guard_stderr" "$rc"
 if [ "$id" = hook-component-pkgsel.postinst ]; then
   printf '[pkgsel] native package-selection component returned status=%s\n' "$rc" >&2
 fi

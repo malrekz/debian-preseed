@@ -1098,8 +1098,9 @@ external_prefetch_lane_admission() {
   fi
   if [ -d "$2/hook-component-apt-setup-udeb.postinst.running" ] ||
      [ -d "$2/hook-component-pkgsel.postinst.running" ] ||
+     [ -d "$2/hook-component-grub-installer.postinst.running" ] ||
      { [ -f "$2/hook-component-apt-setup-udeb.postinst.done" ] &&
-       [ ! -f "$2/hook-component-pkgsel.postinst.done" ]; }; then
+       [ ! -f "$2/hook-component-grub-installer.postinst.done" ]; }; then
     return 1
   fi
   for prefetch_foreground in "$2"/.apt-cache.* "$2"/.bootstrap-cache.* "$2"/.offline-apt.*; do
@@ -1487,7 +1488,14 @@ installer_external_prefetch_start() (
   if [ "$phase" = early ]; then
     printf 'early-external-v1 %s\n' "$INSTALLER_RELEASE_ID" >"$work/owner" || exit 1
   fi
-  external_prefetch_coordinator "$work" "$workers" "$state" </dev/null >"$work/log" 2>&1 3>&- 4>&- 5>&- 6>&- 9>&- &
+  # Detach from the live cdebconf frontend and failure-guard state before
+  # backgrounding: FD 8 holds the saved frontend reply stream from lifecycle
+  # initialization and must never remain open in a background worker tree.
+  (
+    unset DEBIAN_HAS_FRONTEND DEBCONF_REDIR DEBCONF_USE_CDEBCONF DEBCONF_OLD_FD_BASE \
+      INSTALLER_DEBCONF_STDIN_SAVED INSTALLER_FAILURE_GUARD_PID INSTALLER_FAILURE_GUARD_PHASE
+    external_prefetch_coordinator "$work" "$workers" "$state"
+  ) </dev/null >"$work/log" 2>&1 3>&- 4>&- 5>&- 6>&- 7<&- 8<&- 9>&- &
   launched=true
   installer_info "started bounded artifact prefetch workers=$workers jobs=$cold_jobs policy=native-package-priority" || :
 )

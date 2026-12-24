@@ -284,6 +284,33 @@ INSTALLER_FAILURE_OPERATION=prepare_target_payload
         self.assertIn('hook-component-partman-base.postinst: starting supervised native component', log)
         self.assertIn('hook-component-partman-base.postinst: native component returned status=0', log)
 
+    def test_failed_supervised_component_flushes_redacted_stderr_to_syslog(self):
+        self.prepare_partman_guard_fixture()
+        child = self.box.root / 'tmp/failing-component'
+        child.write_text('#!/bin/sh\n'
+                         'printf "component-failure-cause password=secret-fixture-value\\n" >&2\n'
+                         'exit 1\n')
+        child.chmod(0o700)
+        code = ('/bin/sh /tmp/install-runtime/bootstrap/guard-hook.sh '
+                'hook-component-partman-base.postinst /tmp/failing-component')
+        session = ProtocolSession(self.box, self.db, code, raw=True, override=lambda _: b'0 OK')
+        self.addCleanup(session.close)
+        state = self.box.runtime / 'state'
+        result = state / 'frontend-error/result'
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if result.is_file() and result.read_text() == 'acknowledged\n':
+                break
+            time.sleep(0.05)
+        self.assertTrue(result.is_file(), self.failure_details())
+        self.assertEqual(result.read_text(), 'acknowledged\n')
+        log = (self.box.root / 'var/log/fixture-syslog').read_text()
+        self.assertIn('hook-component-partman-base.postinst: native component returned status=1', log)
+        self.assertIn('hook-component-partman-base.postinst: stderr: component-failure-cause password=REDACTED', log)
+        self.assertNotIn('secret-fixture-value', log)
+        self.assertEqual(list(state.glob('.component-stderr*')), [])
+        self.assertEqual(session.errors, [])
+
     def test_partman_guard_rejects_incompatible_bootstrap_before_child(self):
         code = self.prepare_partman_guard_fixture(stale=True)
         session = ProtocolSession(self.box, self.db, code, raw=True, override=lambda _: b'0 OK')

@@ -73,7 +73,7 @@ if [ "$scenario" = package ] || [ "$scenario" = cache ]; then
         sleep 1
         [ ! -s "$fixture/started" ] || exit 91
         if [ "$scenario" = package ]; then
-            # The gap between apt-setup and pkgsel must stay closed too.
+            # The gap between apt-setup, pkgsel, and grub-installer must stay closed too.
             : >"$state/hook-component-apt-setup-udeb.postinst.done"
             rmdir "$state/hook-component-apt-setup-udeb.postinst.running"
             sleep 2
@@ -83,6 +83,13 @@ if [ "$scenario" = package ] || [ "$scenario" = cache ]; then
             [ ! -s "$fixture/started" ] || exit 93
             : >"$state/hook-component-pkgsel.postinst.done"
             rmdir "$state/hook-component-pkgsel.postinst.running"
+            sleep 2
+            [ ! -s "$fixture/started" ] || exit 94
+            mkdir "$state/hook-component-grub-installer.postinst.running"
+            sleep 2
+            [ ! -s "$fixture/started" ] || exit 95
+            : >"$state/hook-component-grub-installer.postinst.done"
+            rmdir "$state/hook-component-grub-installer.postinst.running"
         else
             rmdir "$state/.apt-cache.fixture"
         fi
@@ -412,6 +419,13 @@ external_prefetch_job "$work" "$digest" https://fixture.invalid/archive 512
         self.assertEqual(self.done(), "76")
         self.assertEqual(self.started(), self.digests[:2])
         self.assertEqual(self.statuses(), ["ready", "unknown"] + ["failed"] * 4)
+
+    def test_prefetch_start_detaches_cdebconf_fd8_and_frontend_env(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn("8<&-", source)
+        self.assertIn("unset DEBIAN_HAS_FRONTEND DEBCONF_REDIR", source)
+        self.assertIn("INSTALLER_DEBCONF_STDIN_SAVED", source)
+        self.assertIn("INSTALLER_FAILURE_GUARD_PID", source)
 
 
 if __name__ == "__main__":

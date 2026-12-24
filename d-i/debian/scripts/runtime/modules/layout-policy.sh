@@ -68,6 +68,12 @@ runtime_emit_partman_driver_answers() {
     printf 'd-i partman/confirm_write_new_label boolean true\n'
     printf 'd-i partman/confirm_write_new_label seen true\n'
   fi
+  if [ -n "${DEV_INSTALL_DISK:-}" ]; then
+    # Bind grub-installer to the validated install disk instead of finish.cfg's
+    # generic default, which can select a different NVMe/SATA device on multi-disk hosts.
+    printf 'd-i grub-installer/bootdev string %s\n' "$DEV_INSTALL_DISK"
+    printf 'd-i grub-installer/bootdev seen true\n'
+  fi
 }
 
 runtime_partition_inventory() (

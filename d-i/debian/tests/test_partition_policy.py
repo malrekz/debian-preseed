@@ -113,6 +113,8 @@ runtime_partman_root_max_mb
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('d-i partman-auto/disk string /dev/fixture\n', result.stdout)
         self.assertIn('d-i partman-auto/method string regular\n', result.stdout)
+        self.assertIn('d-i grub-installer/bootdev string /dev/fixture\n', result.stdout)
+        self.assertIn('d-i grub-installer/bootdev seen true\n', result.stdout)
         self.assertNotIn('installer_target_free', result.stdout)
         self.assertTrue(result.stdout.endswith('1000000000\n'))
 
@@ -128,6 +130,8 @@ runtime_partman_root_max_mb
                 self.assertIn('d-i partman-auto/disk string\n', result.stdout)
                 self.assertIn('d-i partman-auto/method string\n', result.stdout)
                 self.assertIn('init_automatically_partition select installer_target_free\n', result.stdout)
+                self.assertIn('d-i grub-installer/bootdev string /dev/fixture\n', result.stdout)
+                self.assertIn('d-i grub-installer/bootdev seen true\n', result.stdout)
                 self.assertNotIn('partman-auto/method string regular', result.stdout)
                 self.assertTrue(result.stdout.endswith('50000\n'))
 
