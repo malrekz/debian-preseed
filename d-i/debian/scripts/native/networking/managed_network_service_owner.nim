@@ -1025,7 +1025,7 @@ static const char *ms_workload_label(int kind) {
     case 1:return "labwc-chatgpt";
     case 2:return "labwc-qbittorrent";
     case 3:return "labwc-app"; /* Tor retains the distinct child domains. */
-    case 4:return "labwc-app//webapp-supervisor";
+    case 4:return "labwc-webapp-supervisor";
     default:return NULL;
     }
 }
@@ -1098,9 +1098,13 @@ static int ms_workload_spawn(int cg,uint64_t cgdev,uint64_t cgid,int executable,
         if(kind==2&&dup3(lock,7,0)!=7)ms_child_fail(6);
         if(syscall(SYS_close_range,kind==2?8:7,~0U,0))ms_child_fail(6);
         struct rlimit zero={0,0};
+        /* Supervisors transition into narrower *-bwrap / *-dbus-proxy / consent
+         * AppArmor domains before Bubblewrap raises PR_SET_NO_NEW_PRIVS on the
+         * payload; setting NNP here would make the kernel reject those child
+         * transitions with -EPERM. */
         if(setrlimit(RLIMIT_CORE,&zero)||ms_workload_creds(uid,gid,groups,n_groups)||
            prctl(PR_SET_DUMPABLE,0,0,0,0)||prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)||
-           getppid()!=parent||ms_workload_profile(kind)||prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0))
+           getppid()!=parent||ms_workload_profile(kind))
             ms_child_fail(6);
         sigset_t empty;struct sigaction d={.sa_handler=SIG_DFL};
         if(sigemptyset(&empty)||sigemptyset(&d.sa_mask))ms_child_fail(6);
@@ -3084,7 +3088,7 @@ proc startWorkload*(leaf:ServiceCgroup; executable,plan:cint; stdio:array[3,cint
     cgroupDevice:leaf.pin.device,cgroupId:leaf.pin.inode,exitStatus: -1,
     execDevice:uint64(executableIdentity.st_dev),execInode:uint64(executableIdentity.st_ino),
     kind:identity.kind,
-    expectedLabel:["labwc-app","labwc-chatgpt","labwc-qbittorrent","labwc-app","labwc-app//webapp-supervisor"][ord(identity.kind)])
+    expectedLabel:["labwc-app","labwc-chatgpt","labwc-qbittorrent","labwc-app","labwc-webapp-supervisor"][ord(identity.kind)])
   let groups=if identity.groups.len==0:nil else:unsafeAddr identity.groups[0]
   check(workloadSpawnRaw(leaf.pin.fd,leaf.pin.device,leaf.pin.inode,executable,plan,storageLock,
     unsafeAddr stdio[0],identity.uid,identity.gid,groups,csize_t(identity.groups.len),

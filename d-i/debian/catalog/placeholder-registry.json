@@ -108836,7 +108836,7 @@
     }
   ],
   "format": 2,
-  "source_fingerprint": "1855f8d611d9a38e67d934240120384213e16db53f101c53470af9517742e3b2",
+  "source_fingerprint": "3312759a7a84fa1cbdaa807674aaa6be9fac5daa77f580333d320385685026d2",
   "source_root": "d-i/debian",
   "token_grammar": "__[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*__ with exact closing delimiters",
   "version": "2026-11-17"

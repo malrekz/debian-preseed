@@ -45,7 +45,7 @@
 static gboolean runtime_domain(void)
 {
     char label[128];
-    const char expected[] = "labwc-app//webapp-runtime (enforce)\n";
+    const char expected[] = "labwc-webapp-bwrap//&labwc-webapp-runtime (enforce)\n";
     int fd = open("/proc/self/attr/current", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return FALSE;
     size_t used = 0;
@@ -68,7 +68,7 @@ static gboolean control_peer(int fd)
     socklen_t type_size = sizeof type;
     char label[128];
     socklen_t label_size = sizeof label;
-    const char expected[] = "labwc-app//webapp-supervisor (enforce)";
+    const char expected[] = "labwc-webapp-supervisor (enforce)";
     struct sockaddr_storage peer;
     socklen_t peer_size = sizeof peer;
     if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_size) ||

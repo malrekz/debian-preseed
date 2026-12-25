@@ -907,7 +907,7 @@ proc authenticateConfiguredWorkload*(peer:var WorkloadPeer; desktopId:string) =
 proc authenticateWebAppWorkload*(peer: var WorkloadPeer; appId, instance: string) =
   ## Distinct authenticator for Forky WPE Web Apps supervisor handoffs.
   ## Requires exact labwc-sandbox-supervisor executable, enforcing
-  ## labwc-app//webapp-supervisor domain, and XDG app user session cgroup.
+  ## labwc-webapp-supervisor domain, and XDG app user session cgroup.
   check(workloadPeerLive(peer) and validWebAppId(appId) and validWebAppInstance(instance),
     "workload.ipc", "unregistered webapp peer")
   const executable = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-sandbox-supervisor"

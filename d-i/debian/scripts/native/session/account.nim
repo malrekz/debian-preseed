@@ -356,7 +356,7 @@ proc webAppSessionUnitName*(id, instance: string): string =
   "app-local.webapp." & escapeWebAppUnitId(id) & "@" & instance & ".service"
 
 proc validWebAppSupervisorLabel*(label: string): bool =
-  label == "labwc-app//webapp-supervisor (enforce)\n"
+  label == "labwc-webapp-supervisor (enforce)\n"
 
 proc requireWebAppSupervisorConfinement*() =
   if not validWebAppSupervisorLabel(
@@ -496,7 +496,7 @@ proc accountSelfTest*():bool =
   if admittedWebAppSessionCgroup(waCg, "my-mail", inst, 1000'u32).len == 0: return false
   let waScope = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-local.webapp.my\\x2dmail-" & inst & ".scope\n"
   if admittedWebAppSessionCgroup(waScope, "my-mail", inst, 1000'u32).len == 0: return false
-  if not validWebAppSupervisorLabel("labwc-app//webapp-supervisor (enforce)\n") or
+  if not validWebAppSupervisorLabel("labwc-webapp-supervisor (enforce)\n") or
       validWebAppSupervisorLabel("labwc-app (enforce)\n"):
     return false
   # Disjoint dispatch interfaces despite sharing the same installed ELF.

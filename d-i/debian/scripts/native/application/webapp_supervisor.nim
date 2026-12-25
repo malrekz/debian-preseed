@@ -522,7 +522,7 @@ proc buildRuntimeRequest(plan: WebAppPlan; account: DesktopAccount; snap: Regist
   )
 
 proc superviseWebAppClient*(plan: WebAppPlan; sealedPlanFd: cint): int =
-  ## Outer user-session supervisor (inside XDG app unit under labwc-app//webapp-supervisor).
+  ## Outer user-session supervisor (inside XDG app unit under labwc-webapp-supervisor).
   ## Transfers the sealed plan to MN2 broker via woWebAppQuery / woWebAppLaunch and waits
   ## reactively via poll() until woExit or stop signal. Zero polling.
   var planFd = sealedPlanFd
@@ -568,7 +568,7 @@ proc superviseWebAppClient*(plan: WebAppPlan; sealedPlanFd: cint): int =
 
 proc superviseBrokerWebApp*(plan: WebAppPlan; channel: cint; generation: string): int =
   ## Broker-spawned isolated WPE supervisor inside broker-owned cgroup leaf
-  ## under AppArmor label labwc-app//webapp-supervisor (enforce).
+  ## under AppArmor label labwc-webapp-supervisor (enforce).
   result = 1
   if getuid() == 0 or getuid() != geteuid() or channel < 3 or not verifiedWorkloadChannel(channel):
     reject()
@@ -845,7 +845,10 @@ proc superviseBrokerWebApp*(plan: WebAppPlan; channel: cint; generation: string)
     ])
 
     assertSessionOpen(account)
-    invocation = sealBubblewrapInvocation(@[bwrapBin], cmd)
+    # Enter labwc-webapp-bwrap before Bubblewrap raises no_new_privs; payload-gate
+    # then execs labwc-webapp-runtime directly into stacked
+    # labwc-webapp-bwrap//&labwc-webapp-runtime confinement.
+    invocation = sealBubblewrapInvocation(@[aaExecBin, "--profile=labwc-webapp-bwrap", "--", bwrapBin], cmd)
     let passed = @[invocation.optionsFd, invocation.payloadFd, infoPipe[1],
       blockPipe[0], authPipe[0], resolverFd, runtimePlanFd, ctrlPair[1]]
     sandbox = spawnOwned(invocation.argv, managedEnvironment(), passed, true)

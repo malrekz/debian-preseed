@@ -229,6 +229,8 @@ try:
         if args.len != 7 or args[5] != "--" or
             args[6] != "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-webapp-runtime":
           quit(1)
+        if launcherConfinementLabel() != "labwc-webapp-bwrap (enforce)\n":
+          quit(1)
         let authFd = parseDescriptor(args[1])
         let planFd = parseDescriptor(args[2])
         let ctrlFd = parseDescriptor(args[3])
@@ -238,8 +240,7 @@ try:
         if maintOp notin ["-", "clear-cache", "clear-cookies", "clear-site-data", "reset-permissions"]:
           quit(1)
         let sysUid = systemOwnerUid("__INSTALLER_PATH_DIR_USR__")
-        const aaExecPath = "__INSTALLER_PATH_DIR_USR__/bin/aa-exec"
-        if not trustedExecutable(args[6], sysUid) or not trustedExecutable(aaExecPath, sysUid):
+        if not trustedExecutable(args[6], sysUid):
           quit(1)
         if not consumeAuthorization(authFd): quit(1)
         if webappHandoffFdsRaw(planFd, ctrlFd) != 0: quit(1)
@@ -250,7 +251,9 @@ try:
               "XAUTHORITY", "WAYLAND_SOCKET", "GLIBC_TUNABLES", "GCONV_PATH"]:
             continue
           cleanEnv.add(k & "=" & v)
-        var targetArgv = @[aaExecPath, "--profile=labwc-app//webapp-runtime", "--", args[6]]
+        # Bubblewrap has set no_new_privs; exec runtime directly so AppArmor stacks
+        # labwc-webapp-bwrap//&labwc-webapp-runtime (strictly narrower subset).
+        var targetArgv = @[args[6]]
         if maintOp == "-": targetArgv.add("--supervised")
         else: targetArgv.add(["--maintenance", maintOp])
         unblockShutdown()

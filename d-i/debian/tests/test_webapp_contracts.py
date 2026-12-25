@@ -6,6 +6,7 @@ WPE 2.54+ ABI hygiene, GTK4 Layer Shell UX, and Waybar right-release gating
 without executing compilers, target binaries, or network operations.
 """
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -70,13 +71,16 @@ class WebAppContractRegression(unittest.TestCase):
         sup = (NATIVE / 'application/webapp_supervisor.nim').read_text(encoding='utf-8')
         self.assertIn('writer.lock', sup)
         self.assertIn('webapp-session-bus', sup)
-        self.assertIn('labwc-app//webapp-runtime', sup)
+        self.assertIn('aaExecBin, "--profile=labwc-webapp-bwrap", "--", bwrapBin', sup)
+        self.assertIn('labwc-webapp-bwrap//&labwc-webapp-runtime', sup)
         self.assertIn('ws_acquire_writer_lock', sup)
         self.assertIn('"XDG_SESSION_TYPE=wayland"', sup)
         self.assertIn('closeOwned(ctrlPair[0])', sup)
 
         gate = (NATIVE / 'entrypoints/payload_gate.nim').read_text(encoding='utf-8')
-        self.assertIn('labwc-app//webapp-runtime', gate)
+        self.assertIn('launcherConfinementLabel() != "labwc-webapp-bwrap (enforce)\\n"', gate)
+        self.assertNotIn('--profile=labwc-app//webapp-runtime', gate)
+        self.assertNotIn('aaExecPath', gate)
         self.assertIn('WEBKIT_', gate)
         self.assertIn('WPE_', gate)
 
@@ -87,15 +91,30 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertNotIn('profile = "browser_lan"', webapp_lua)
 
         aa = (TARGET / 'etc/apparmor.d/desktop/web-apps.tmpl').read_text(encoding='utf-8')
-        for profile in ('profile labwc-app//webapp-supervisor',
-                        'profile labwc-app//webapp-runtime',
-                        'profile labwc-app//webapp-wpe-aux',
-                        'profile labwc-app//webapp-wpe-bwrap',
+        for profile in ('profile labwc-webapp-supervisor ',
+                        'profile labwc-webapp-dbus-proxy ',
+                        'profile labwc-webapp-bwrap ',
+                        'profile labwc-webapp-runtime ',
+                        'profile labwc-webapp-wpe-aux ',
                         'profile labwc-webapp ',
                         'profile labwc-webapp-manager '):
             self.assertIn(profile, aa)
-        # Never use 3-level nested AppArmor blocks/names (rejected by apparmor_parser).
-        self.assertNotIn('labwc-app//webapp-runtime//', aa)
+        # All web-apps profiles are top-level in web-apps.tmpl (no cross-file parent race)
+        # and stack cleanly under Bubblewrap no_new_privs.
+        self.assertNotIn('profile labwc-app//', aa)
+        self.assertNotIn('webapp-wpe-bwrap', aa)
+        self.assertIn('__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-sandbox-supervisor mrix,', aa)
+        self.assertIn('owner "/memfd:labwc-sandbox-args{, (deleted)}" rw,', aa)
+        self.assertIn('rPx -> "labwc-webapp-bwrap//&labwc-webapp-runtime",', aa)
+        self.assertIn('rPx -> "labwc-webapp-bwrap//&labwc-webapp-runtime//&labwc-webapp-wpe-aux",', aa)
+        self.assertIn('deny __INSTALLER_PATH_DIR_USR__/bin/bwrap x,', aa)
+        for line in aa.splitlines():
+            if re.search(r'\bunix\b', line) and 'peer=' in line:
+                self.assertNotRegex(
+                    line,
+                    r'\b(create|shutdown|setattr|getattr|bind|listen|setopt|getopt)\b',
+                    f'invalid local-only unix access with peer conditional: {line}',
+                )
         self.assertIn('deny network inet,', aa)
         self.assertIn('.webapp-write-*', aa)
 
@@ -114,7 +133,8 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('#ifdef WEBKIT_IS_CLIPBOARD_PERMISSION_REQUEST', wpe)
         self.assertNotIn('wpe_display_get_preferred_dma_buf_formats', wpe)
         self.assertIn('webkit_website_data_manager_clear', wpe)
-        self.assertIn('labwc-app//webapp-runtime (enforce)', wpe)
+        self.assertIn('labwc-webapp-bwrap//&labwc-webapp-runtime (enforce)', wpe)
+        self.assertIn('labwc-webapp-supervisor (enforce)', wpe)
         # WPEPlatform 2.54+ signals live on WPEView, not WPEToplevel; async download copy; error-page loop guard.
         self.assertIn('g_signal_connect(platform_view, "resized"', wpe)
         self.assertIn('g_signal_connect(platform_view, "toplevel-state-changed"', wpe)
@@ -218,7 +238,7 @@ class WebAppContractRegression(unittest.TestCase):
         # A02: AppArmor confinement, stateDir isolation, PipeWire S_ISSOCK, SO_PEERSEC, read-only snapshot
         wa_aa = (TARGET / 'etc/apparmor.d/desktop/web-apps.tmpl').read_text(encoding='utf-8')
         self.assertNotIn('deny @{HOME}/** rwk,', wa_aa)
-        self.assertGreaterEqual(wa_aa.count('#include <abstractions/bwrap-common>'), 2)
+        self.assertEqual(wa_aa.count('#include <abstractions/bwrap-common>'), 1)
         self.assertIn('systemd/notify w,', wa_aa)
         dw_aa = (TARGET / 'etc/apparmor.d/desktop/desktop-wrappers.tmpl').read_text(encoding='utf-8')
         self.assertIn('webapp-profiles.json r,', dw_aa)
@@ -569,6 +589,12 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('hardware acceleration required by policy', wprep)
         wsup = (NATIVE / 'application/webapp_supervisor.nim').read_text(encoding='utf-8')
         self.assertIn('elif not maintenance and (accelPref == "required"', wsup)
+
+        # Broker-spawned supervisors enter top-level labwc-webapp-supervisor and defer
+        # PR_SET_NO_NEW_PRIVS to Bubblewrap so child transitions succeed under AppArmor.
+        sown = (NATIVE / 'networking/managed_network_service_owner.nim').read_text(encoding='utf-8')
+        self.assertIn('case 4:return "labwc-webapp-supervisor";', sown)
+        self.assertNotIn('ms_workload_profile(kind)||prctl(PR_SET_NO_NEW_PRIVS', sown)
 
         # BPF secondary mn_relay_port_key accounting & AF_INET6 HEV engine live relay.
         mbpf = (NATIVE / 'networking/managed_network_bpf.nim').read_text(encoding='utf-8')

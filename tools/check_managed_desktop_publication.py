@@ -196,7 +196,13 @@ def main():
     assert '--use-vulkan=native' in gen_adapter and '--use-webgpu-adapter=vulkan' in gen_adapter
     wa_aa = (TARGET / 'etc/apparmor.d/desktop/web-apps.tmpl').read_text()
     assert 'deny @{HOME}/** rwk,' not in wa_aa
-    assert wa_aa.count('#include <abstractions/bwrap-common>') >= 2
+    assert wa_aa.count('#include <abstractions/bwrap-common>') == 1
+    assert 'profile labwc-app//' not in wa_aa and 'profile labwc-webapp-bwrap ' in wa_aa
+    assert not any(
+        re.search(r'\bunix\b', ln) and 'peer=' in ln and
+        re.search(r'\b(create|shutdown|setattr|getattr|bind|listen|setopt|getopt)\b', ln)
+        for ln in wa_aa.splitlines()
+    )
     assert 'owner @{HOME}/** r,\n  owner @{HOME}/.config/labwc-webapp-manager/' not in wa_aa
     dw_aa = (TARGET / 'etc/apparmor.d/desktop/desktop-wrappers.tmpl').read_text()
     assert 'webapp-profiles.json r,' in dw_aa

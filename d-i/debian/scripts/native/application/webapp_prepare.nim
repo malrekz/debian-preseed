@@ -2,7 +2,7 @@
 ## Runs inside the XDG Application Naming transient user service under
 ## labwc-app (enforce), validates one verified user snapshot + root ceilings,
 ## short-circuits duplicate persistent launches with authenticated focus, and
-## transitions into labwc-app//webapp-supervisor for MN2 brokered supervision.
+## transitions into labwc-webapp-supervisor for MN2 brokered supervision.
 when not defined(webappEnabled):
   {.error: "webapp_prepare requires -d:webappEnabled".}
 
@@ -197,5 +197,5 @@ proc runWebAppPreparation*(args: seq[string]) {.noreturn.} =
     "TZ=UTC",
   ]
   unblockShutdown()
-  execExplicit(@[aaExec, "--profile=labwc-app//webapp-supervisor", "--",
+  execExplicit(@[aaExec, "--profile=labwc-webapp-supervisor", "--",
     supervisorBin, "--broker-launch", $planFd], cleanEnv)

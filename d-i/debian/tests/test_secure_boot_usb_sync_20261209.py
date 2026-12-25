@@ -28,7 +28,8 @@ class USBESPTests(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
-        for directory in ("dev", "sys/class/block", "sys/devices", "proc", "target/state", "runtime"):
+        for directory in ("dev", "sys/class/block", "sys/devices", "proc",
+                          "target/state", "target/usr/sbin", "runtime"):
             (self.root / directory).mkdir(parents=True)
         (self.root / "dev/null").touch()
         for disk in ("sda", "sdb", "nvme0n1"):
@@ -60,16 +61,54 @@ class USBESPTests(unittest.TestCase):
             "installer_rescue_usb_search_uuid", "installer_canonical_device_path",
             "installer_same_device_path", "installer_usb_mountpoint_for_device",
             "installer_usb_mount_options", "installer_mountpoint_is_writable",
+            "installer_usb_repair_unmounted_fat",
             "sync_target_secure_boot_bundle_to_installer_usb",
         )
         source = SOURCE.read_text()
         self.code = "\n".join(function_source(source, name) for name in names)
-        for marker, directory in (("DEV", "dev"), ("SYS", "sys"), ("PROC", "proc")):
+        for marker, directory in (("DEV", "dev"), ("SYS", "sys"), ("PROC", "proc"),
+                                  ("USR_SBIN", "usr/sbin")):
             self.code = self.code.replace("__INSTALLER_PATH_DIR_" + marker + "__",
-                                          str(self.root / directory))
+                                          str(self.root / directory) if marker != "USR_SBIN" else "/usr/sbin")
 
-    def invoke(self, operation, *, fdisk_mode="typed", scenario="normal", shell=("/bin/dash",)):
-        stubs = r'''
+    def invoke(self, operation, *, fdisk_mode="typed", scenario="normal",
+               fsck_mode="clean", shell=("/bin/dash",)):
+        fsck_stub = ""
+        if fsck_mode not in ("absent", "target-dirty"):
+            fsck_stub = r'''
+fsck.fat() {
+    [ "$2" = "$ROOT/dev/sda1" ] || return 95
+    printf 'fsck:%s\n' "$1" >>"$ROOT/trace"
+    case "$FSCK_MODE:$1" in
+      clean:-n) return 0 ;;
+      dirty:-n) [ -f "$ROOT/fsck.repaired" ] && return 0 || return 1 ;;
+      dirty:-a) : >"$ROOT/fsck.repaired"; return 1 ;;
+      unrecoverable:-n) return 2 ;;
+      repair-fails:-n) return 1 ;;
+      repair-fails:-a) return 2 ;;
+      still-dirty:-n) return 1 ;;
+      still-dirty:-a) return 1 ;;
+      *) return 95 ;;
+    esac
+}
+'''
+        target_exec_stub = ""
+        if fsck_mode == "target-dirty":
+            target_fsck = self.root / "target/usr/sbin/fsck.fat"
+            target_fsck.write_text("#!/bin/sh\nexit 0\n")
+            target_fsck.chmod(0o755)
+            target_exec_stub = r'''
+target_exec() {
+    [ "$1" = "/usr/sbin/fsck.fat" ] && [ "$3" = "$ROOT/dev/sda1" ] || return 96
+    printf 'target-fsck:%s\n' "$2" >>"$ROOT/trace"
+    case "$2" in
+      -n) [ -f "$ROOT/fsck.repaired" ] && return 0 || return 1 ;;
+      -a) : >"$ROOT/fsck.repaired"; return 1 ;;
+      *) return 96 ;;
+    esac
+}
+'''
+        stubs = fsck_stub + target_exec_stub + r'''
 installer_usb_block_device() {
     case "$1" in "$ROOT"/dev/*) [ -f "$1" ] ;; *) return 1 ;; esac
 }
@@ -91,9 +130,14 @@ blkid() {
       *) return 1 ;;
     esac
 }
+info() { :; }
 warn() { printf '%s\n' "$*" >&2; }
 installer_fatal() { printf '%s\n' "$*" >&2; exit 1; }
 installer_fatal_status() { status=$1; shift; printf 'fatal\n' >>"$ROOT/trace"; printf '%s\n' "$*" >&2; exit "$status"; }
+sync() {
+    printf 'sync\n' >>"$ROOT/trace"
+    [ "$SCENARIO" != sync-error ]
+}
 mount() {
     case "$1:$2" in
       -o:remount,rw,*|-o:remount,ro,*)
@@ -107,10 +151,10 @@ mount() {
         return $? ;;
     esac
     case "$1:$2:$3:$4" in
-      -t:vfat:-o:rw,nodev,nosuid,noexec)
+      -t:vfat:-o:rw,nodev,nosuid,noexec,flush)
         [ "$5" = "$ROOT/dev/sda1" ] || return 92
         case "$6" in "$ROOT"/runtime/mnt/usb-efi.*) ;; *) return 92 ;; esac
-        printf '%s %s vfat rw,nodev,nosuid,noexec 0 0\n' "$5" "$6" >>"$ROOT/proc/mounts"
+        printf '%s %s vfat rw,nodev,nosuid,noexec,flush 0 0\n' "$5" "$6" >>"$ROOT/proc/mounts"
         printf 'mount\n' >>"$ROOT/trace"
         [ "$SCENARIO" != mount-error ] ;;
       *) return 92 ;;
@@ -132,7 +176,7 @@ umount() {
 installer_mountpoint_is_writable() {
     [ "$SCENARIO" != probe-error ]
 }
-installer_run_bounded() { return 94; }
+installer_run_bounded() { shift; "$@"; }
 DEV_INSTALL_DISK=$ROOT/dev/nvme0n1
 TARGET_ROOT=$ROOT/target
 DIR_SECURE_BOOT_STATE=/state
@@ -144,7 +188,7 @@ RUNTIME_DIR=$ROOT/runtime
                                 "HOME": str(self.root), "TMPDIR": str(self.root),
                                 "TMP": str(self.root), "TEMP": str(self.root),
                                 "ROOT": str(self.root), "FDISK_MODE": fdisk_mode,
-                                "SCENARIO": scenario},
+                                "SCENARIO": scenario, "FSCK_MODE": fsck_mode},
             capture_output=True, text=True, timeout=10)
 
     def test_hd_media_and_rescue_uuid_agree_in_both_shells(self):
@@ -184,7 +228,8 @@ RUNTIME_DIR=$ROOT/runtime
                 self.assertEqual(list((self.root / "runtime/mnt").iterdir()), [])
                 self.assertNotIn("usb-efi.", self.mounts.read_text())
         self.assertEqual((self.root / "trace").read_text().splitlines(),
-                         ["mount", "umount", "fatal", "mount", "umount", "fatal"])
+                         ["fsck:-n", "mount", "sync", "umount", "fatal",
+                          "fsck:-n", "mount", "sync", "umount", "fatal"])
 
     def borrow_readonly(self):
         borrowed = self.root / "borrowed"
@@ -202,7 +247,7 @@ RUNTIME_DIR=$ROOT/runtime
         self.assertEqual((borrowed / "SB_MOK/MOK.der").read_text(), "MOK.der")
         self.assertFalse((borrowed / "SB_MOK/MOK.key").exists())
         self.assertEqual((self.root / "trace").read_text().splitlines(),
-                         ["rw,nodev,nosuid,noexec", "ro,nodev,nosuid,noexec"])
+                         ["rw,nodev,nosuid,noexec", "sync", "ro,nodev,nosuid,noexec"])
 
     def test_borrowed_mount_is_restored_before_terminal_probe_failure(self):
         self.borrow_readonly()
@@ -211,7 +256,7 @@ RUNTIME_DIR=$ROOT/runtime
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(self.mounts.read_text(), original)
         self.assertEqual((self.root / "trace").read_text().splitlines(),
-                         ["rw,nodev,nosuid,noexec", "ro,nodev,nosuid,noexec", "fatal"])
+                         ["rw,nodev,nosuid,noexec", "sync", "ro,nodev,nosuid,noexec", "fatal"])
 
     def test_borrowed_mount_restore_failure_is_unknown(self):
         self.borrow_readonly()
@@ -237,13 +282,65 @@ RUNTIME_DIR=$ROOT/runtime
         self.assertEqual((self.root / "published.pem").read_text(), "MOK.pem")
         self.assertEqual((self.root / "published.der").read_text(), "MOK.der")
         self.assertEqual(list((self.root / "runtime/mnt").iterdir()), [])
+        self.assertEqual((self.root / "trace").read_text().splitlines(),
+                         ["fsck:-n", "mount", "sync", "umount"])
 
-    def test_unmount_failure_retains_owned_mount_and_status(self):
-        result = self.invoke("sync_target_secure_boot_bundle_to_installer_usb", scenario="cleanup-error")
-        self.assertEqual(result.returncode, 76, result.stderr)
-        self.assertIn("cleanup outcome unknown", result.stderr)
-        self.assertIn("usb-efi.", self.mounts.read_text())
-        self.assertEqual(len(list((self.root / "runtime/mnt").iterdir())), 1)
+    def test_dirty_fat_is_repaired_and_reverified_before_mount_in_both_shells(self):
+        for shell in (("/bin/dash",), ("/bin/busybox", "sh")):
+            with self.subTest(shell=shell):
+                for artifact in ("trace", "fsck.repaired", "published.pem", "published.der"):
+                    (self.root / artifact).unlink(missing_ok=True)
+                result = self.invoke("sync_target_secure_boot_bundle_to_installer_usb",
+                                     fsck_mode="dirty", shell=shell)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("dirty or inconsistent FAT state", result.stderr)
+                self.assertEqual((self.root / "published.der").read_text(), "MOK.der")
+                self.assertEqual((self.root / "trace").read_text().splitlines(),
+                                 ["fsck:-n", "fsck:-a", "fsck:-n", "mount", "sync", "umount"])
+
+    def test_target_fsck_fat_fallback_repairs_dirty_fat_when_installer_fsck_absent(self):
+        result = self.invoke("sync_target_secure_boot_bundle_to_installer_usb",
+                             fsck_mode="target-dirty")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "published.pem").read_text(), "MOK.pem")
+        self.assertEqual((self.root / "trace").read_text().splitlines(),
+                         ["target-fsck:-n", "target-fsck:-a", "target-fsck:-n", "mount", "sync", "umount"])
+
+    def test_unrecoverable_or_unrepaired_fat_fails_closed_without_mounting(self):
+        for mode in ("unrecoverable", "repair-fails", "still-dirty"):
+            with self.subTest(mode=mode):
+                (self.root / "trace").unlink(missing_ok=True)
+                result = self.invoke("sync_target_secure_boot_bundle_to_installer_usb", fsck_mode=mode)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("FAT consistency check failed", result.stderr)
+                self.assertNotIn("mount", (self.root / "trace").read_text().splitlines())
+
+    def test_unmount_or_sync_failure_retains_owned_mount_and_status(self):
+        for scenario in ("cleanup-error", "sync-error"):
+            with self.subTest(scenario=scenario):
+                self.mounts.write_text(
+                    f"{self.root}/dev/sda2 /hd-media ext4 ro 0 0\n"
+                    f"{self.root}/dev/loop0 /cdrom iso9660 ro 0 0\n")
+                for child in (self.root / "runtime/mnt").glob("*") if (self.root / "runtime/mnt").exists() else ():
+                    if child.is_dir():
+                        for f in child.rglob("*"):
+                            if f.is_file():
+                                f.unlink()
+                        for d in sorted(child.rglob("*"), reverse=True):
+                            if d.is_dir():
+                                d.rmdir()
+                        child.rmdir()
+                result = self.invoke("sync_target_secure_boot_bundle_to_installer_usb", scenario=scenario)
+                self.assertEqual(result.returncode, 76, result.stderr)
+                self.assertIn("cleanup outcome unknown", result.stderr)
+                if scenario == "cleanup-error":
+                    self.assertIn("usb-efi.", self.mounts.read_text())
+                self.assertEqual(len(list((self.root / "runtime/mnt").iterdir())), 1)
+
+    def test_repair_refuses_already_mounted_device(self):
+        self.borrow_readonly()
+        result = self.invoke(f'installer_usb_repair_unmounted_fat "{self.root}/dev/sda1"')
+        self.assertEqual(result.returncode, 2, result.stderr)
 
 
 if __name__ == "__main__":

@@ -65,7 +65,7 @@ static int native_webapp_parent(int fd, const char *executable) {
     socklen_t len=sizeof owner;
     struct stat expected, actual;
     char path[128], label[128];
-    const char required[]="labwc-app//webapp-supervisor (enforce)\n";
+    const char required[]="labwc-webapp-supervisor (enforce)\n";
     if (getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&owner,&len) ||
         len!=sizeof owner || owner.pid!=getppid() ||
         stat(executable,&expected) || !S_ISREG(expected.st_mode) ||

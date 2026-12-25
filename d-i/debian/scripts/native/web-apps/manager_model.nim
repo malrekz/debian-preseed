@@ -68,7 +68,7 @@ proc securitySummaryText(root: RootConfiguration; netCaps: WebAppNetworkProjecti
     else:
       "Managed-network capability projection unavailable (offline save only)"
   result =
-    "Sandbox: Bubblewrap + AppArmor (labwc-app//webapp-runtime enforce)\n" &
+    "Sandbox: Bubblewrap + AppArmor (labwc-webapp-bwrap//&labwc-webapp-runtime enforce)\n" &
     "D-Bus: Mandatory filtered webapp-session-bus (all modes including offline)\n" &
     "Profile: Isolated /home/webapp (" & profileMode & ")\n" &
     "Network: " & netState & "\n" &

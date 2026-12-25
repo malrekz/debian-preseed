@@ -666,6 +666,62 @@ installer_mountpoint_is_writable() (
   rm -f "$probe"
 )
 
+installer_usb_repair_unmounted_fat() (
+  usb_device=$1
+  # Never inspect or repair a mounted or ambiguously mounted filesystem.
+  if installer_usb_mountpoint_for_device "$usb_device" >__INSTALLER_PATH_DIR_DEV__/null 2>&1; then
+    exit 2
+  else
+    mount_check_rc=$?
+    [ "$mount_check_rc" -eq 1 ] || exit 2
+  fi
+  fsck_mode=
+  fsck_bin=
+  for candidate in fsck.fat fsck.vfat dosfsck; do
+    if command -v "$candidate" >__INSTALLER_PATH_DIR_DEV__/null 2>&1; then
+      fsck_mode=host
+      fsck_bin=$candidate
+      break
+    fi
+  done
+  if [ -z "$fsck_mode" ] &&
+     [ -n "${TARGET_ROOT:-}" ] &&
+     [ -x "${TARGET_ROOT}__INSTALLER_PATH_DIR_USR_SBIN__/fsck.fat" ] &&
+     command -v target_exec >__INSTALLER_PATH_DIR_DEV__/null 2>&1; then
+    fsck_mode=target
+  fi
+  [ -n "$fsck_mode" ] || {
+    warn "fsck.fat is unavailable; skipping pre-mount FAT consistency check for ${usb_device}"
+    exit 0
+  }
+  run_fat_fsck() {
+    if [ "$fsck_mode" = host ]; then
+      installer_run_bounded 60 "$fsck_bin" "$1" "$usb_device" >__INSTALLER_PATH_DIR_DEV__/null 2>&1
+    else
+      installer_run_bounded 60 target_exec __INSTALLER_PATH_DIR_USR_SBIN__/fsck.fat "$1" "$usb_device" >__INSTALLER_PATH_DIR_DEV__/null 2>&1
+    fi
+  }
+  if run_fat_fsck -n; then
+    exit 0
+  else
+    probe_rc=$?
+  fi
+  if [ "$probe_rc" -eq 1 ]; then
+    warn "installer USB EFI partition ${usb_device} has a dirty or inconsistent FAT state; repairing before SB_MOK sync"
+    if run_fat_fsck -a; then
+      repair_rc=0
+    else
+      repair_rc=$?
+    fi
+    if [ "$repair_rc" -ne 0 ] && [ "$repair_rc" -ne 1 ]; then
+      exit 1
+    fi
+    run_fat_fsck -n || exit 1
+    exit 0
+  fi
+  exit 1
+)
+
 sync_target_secure_boot_bundle_to_installer_usb() (
   installer_usb_device=$(installer_usb_efi_device_from_seed_context 2>__INSTALLER_PATH_DIR_DEV__/null || true)
   case "$installer_usb_device" in
@@ -699,11 +755,15 @@ sync_target_secure_boot_bundle_to_installer_usb() (
     trap - 0
     trap '' HUP INT TERM
     if [ "$owned_mount" = true ]; then
-      # A signal or failed mount can arrive before a success return. Unmount
-      # only the expected device at our private mountpoint, never another
+      # A signal or failed mount can arrive before a success return. Flush and
+      # unmount only the expected device at our private mountpoint, never another
       # filesystem; rmdir also fails closed if a mount remains.
       if installer_usb_mount_options "$installer_usb_device" "$installer_usb_mountpoint" >__INSTALLER_PATH_DIR_DEV__/null; then
+        installer_run_bounded 30 sync || rc=76
         umount "$installer_usb_mountpoint" || rc=76
+        if [ "$rc" -ne 76 ]; then
+          info "unmounted installer USB EFI partition ${installer_usb_device} cleanly after SB_MOK sync"
+        fi
       else
         mount_lookup_status=$?
         [ "$mount_lookup_status" -eq 1 ] || rc=76
@@ -714,6 +774,7 @@ sync_target_secure_boot_bundle_to_installer_usb() (
     elif [ -n "$restore_options" ]; then
       if current_options=$(installer_usb_mount_options "$installer_usb_device" "$installer_usb_mountpoint"); then
         if [ "$current_options" != "$restore_options" ]; then
+          installer_run_bounded 30 sync || rc=76
           mount -o "remount,$restore_options" "$installer_usb_mountpoint" &&
             current_options=$(installer_usb_mount_options "$installer_usb_device" "$installer_usb_mountpoint") || rc=76
           [ "$current_options" = "$restore_options" ] || rc=76
@@ -754,10 +815,13 @@ sync_target_secure_boot_bundle_to_installer_usb() (
       *) usb_mok_error "installer USB EFI mount access mode is unknown" ;;
     esac
   else
+    installer_usb_repair_unmounted_fat "$installer_usb_device" ||
+      usb_mok_error "installer USB EFI FAT consistency check failed for ${installer_usb_device}"
     install -d -m 0700 "${RUNTIME_DIR}/mnt" || exit 1
     installer_usb_mountpoint=$(mktemp -d "${RUNTIME_DIR}/mnt/usb-efi.XXXXXX") || exit 1
     owned_mount=true
-    mount -t vfat -o rw,nodev,nosuid,noexec "$installer_usb_device" "$installer_usb_mountpoint" ||
+    info "mounting installer USB EFI partition ${installer_usb_device} for SB_MOK sync"
+    mount -t vfat -o rw,nodev,nosuid,noexec,flush "$installer_usb_device" "$installer_usb_mountpoint" ||
       usb_mok_error "failed to mount installer USB EFI partition for SB_MOK sync"
   fi
   options=$(installer_usb_mount_options "$installer_usb_device" "$installer_usb_mountpoint") ||
@@ -772,8 +836,8 @@ sync_target_secure_boot_bundle_to_installer_usb() (
   # material; private recovery belongs in a separately encrypted backup.
   install -m 0644 "${secure_boot_state_dir}/MOK.pem" "$installer_sb_mok_dir/MOK.pem" &&
     install -m 0644 "${secure_boot_state_dir}/MOK.der" "$installer_sb_mok_dir/MOK.der" || exit 1
-  # Unmount and read-only restoration flush their own filesystem. A borrowed
-  # writable mount stays mounted, so explicitly flush before returning.
+  # Owned mounts and read-only restorations flush in cleanup_usb_mok before
+  # umount/remount. A borrowed writable mount stays mounted, so flush here too.
   if [ "$owned_mount" = false ] && [ -z "$restore_options" ]; then
     installer_run_bounded 30 sync || exit 1
   fi

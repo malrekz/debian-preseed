@@ -2648,7 +2648,7 @@ static gboolean on_consent_sig(gpointer data) {
 
 int webapp_manager_run_consent(int fd, uint32_t uid) {
     if (fd < 3 || !gtk_init_check() || !gtk_layer_is_supported()) return 70;
-    if (!peer_verify_seqpacket(fd, uid, "labwc-app//webapp-supervisor (enforce)"))
+    if (!peer_verify_seqpacket(fd, uid, "labwc-webapp-supervisor (enforce)"))
         return 64;
 
     char buf[8192];

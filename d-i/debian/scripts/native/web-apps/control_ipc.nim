@@ -810,7 +810,7 @@ proc sendInstanceCommand*(sockPath: string; uid: uint32; verb: string;
   var pid = 0'u32
   let required =
     if requiredLabel.len > 0: requiredLabel
-    elif requireSupervisorLabel: "labwc-app//webapp-supervisor (enforce)"
+    elif requireSupervisorLabel: "labwc-webapp-supervisor (enforce)"
     else: ""
   let n = exchangeRaw(sockPath.cstring, uid, required.cstring, text.cstring,
     csize_t(text.len), addr buf[0], csize_t(buf.len), cint(timeoutMs), addr pid)
@@ -864,7 +864,7 @@ proc queryLiveInstances*(runtimeDir: string; uid: uint32; idFilter = "";
   if candidates.len == 0: return
 
   let req = $(%*{"v": 1, "op": "status"})
-  let label = if requireSupervisorLabel: "labwc-app//webapp-supervisor (enforce)" else: ""
+  let label = if requireSupervisorLabel: "labwc-webapp-supervisor (enforce)" else: ""
   const batchMax = 32
   const stride = maxControlFrame + 1
   var offset = 0

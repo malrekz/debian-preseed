@@ -1,13 +1,15 @@
 # Forky desktop WPE Web Apps enforce-mode AppArmor confinement.
 # Staged exclusively for Debian Forky amd64 desktop roles (base/medium/full).
 # Never widens abstractions/webkit-runtime or ambient host permissions.
+# All profiles are top-level in this file so parallel apparmor.service loading
+# never races against desktop-wrappers.
 #include <tunables/global>
 
-profile labwc-app//webapp-supervisor flags=(attach_disconnected, mediate_deleted) {
+profile labwc-webapp-supervisor flags=(attach_disconnected, mediate_deleted) {
   #include <abstractions/base>
   #include <abstractions/nameservice>
   #include <abstractions/app-veth-client>
-  #include <abstractions/bwrap-common>
+  #include <abstractions/native-gpu-selection>
 
   ptrace (readby) peer=app-veth-native,
   signal (receive) set=(exists,term,kill,int,hup) peer=app-veth-native,
@@ -39,6 +41,7 @@ profile labwc-app//webapp-supervisor flags=(attach_disconnected, mediate_deleted
   __INSTALLER_PATH_DIR_PROC__/@{pid}/cgroup r,
   __INSTALLER_PATH_DIR_PROC__/@{pid}/ns/net r,
   __INSTALLER_PATH_DIR_PROC__/[0-9]*/{stat,status,cmdline,exe,ns/net,attr/apparmor/current} r,
+  owner "/memfd:labwc-sandbox-args{, (deleted)}" rw,
 
   # Read-only ordinary-user web app config (supervisor never mutates registrations)
   owner @{HOME}/ r,
@@ -72,50 +75,154 @@ profile labwc-app//webapp-supervisor flags=(attach_disconnected, mediate_deleted
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc/web-apps/ rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc/web-apps/** rwkl,
 
-  # Exact supervised transitions and IPC
-  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-sandbox-supervisor mr,
+  # Exact supervised transitions and IPC (Bubblewrap staging runs in labwc-webapp-bwrap)
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-sandbox-supervisor mrix,
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-dbus-proxy-start mrix,
-  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-payload-gate mrix,
-  __INSTALLER_PATH_DIR_USR__/bin/bwrap rix,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-payload-gate r,
   __INSTALLER_PATH_DIR_USR__/bin/aa-exec rix,
-  __INSTALLER_PATH_DIR_USR__/bin/xdg-dbus-proxy rPx -> labwc-app//webapp-dbus-proxy,
+  __INSTALLER_PATH_DIR_USR__/bin/bwrap rPx -> labwc-webapp-bwrap,
+  __INSTALLER_PATH_DIR_USR__/bin/xdg-dbus-proxy rPx -> labwc-webapp-dbus-proxy,
   __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-webapp-manager rPx,
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-webapp-runtime r,
 
-  change_profile -> labwc-app//webapp-runtime,
+  change_profile -> labwc-webapp-bwrap,
 
-  signal (send) set=(hup,int,term,kill) peer=labwc-app//webapp-runtime,
-  signal (receive) set=(chld) peer=labwc-app//webapp-runtime,
-  signal (send) set=(term,kill) peer=labwc-app//webapp-dbus-proxy,
-  signal (receive) set=(chld) peer=labwc-app//webapp-dbus-proxy,
+  signal (send) set=(hup,int,term,kill) peer=labwc-webapp-bwrap,
+  signal (receive) set=(chld) peer=labwc-webapp-bwrap,
+  signal (send) set=(hup,int,term,kill) peer=labwc-webapp-runtime,
+  signal (receive) set=(chld) peer=labwc-webapp-runtime,
+  signal (send) set=(hup,int,term,kill) peer="labwc-webapp-bwrap//&labwc-webapp-runtime",
+  signal (receive) set=(chld) peer="labwc-webapp-bwrap//&labwc-webapp-runtime",
+  signal (send) set=(hup,int,term,kill) peer="labwc-webapp-bwrap//&labwc-webapp-runtime//&labwc-webapp-wpe-aux",
+  signal (send) set=(term,kill) peer=labwc-webapp-dbus-proxy,
+  signal (receive) set=(chld) peer=labwc-webapp-dbus-proxy,
   signal (send) set=(term,kill) peer=labwc-webapp-manager,
   signal (receive) set=(chld) peer=labwc-webapp-manager,
-  ptrace (read) peer=labwc-app//webapp-runtime,
+  ptrace (read) peer=labwc-webapp-bwrap,
+  ptrace (read) peer=labwc-webapp-runtime,
+  ptrace (read) peer="labwc-webapp-bwrap//&labwc-webapp-runtime",
 
-  unix (send, receive, connect, accept, getattr, getopt, setopt, shutdown) peer=(label=labwc-app//webapp-runtime),
-  unix (send, receive, connect, accept, getattr, getopt, setopt, shutdown) peer=(label=labwc-webapp-manager),
-  unix (send, receive, connect, accept, getattr, getopt, setopt, shutdown) peer=(label=labwc-webapp),
-  unix (send, receive, connect, accept, getattr, getopt, setopt, shutdown) peer=(label=labwc-app),
-  unix (send, receive, connect, accept, getattr, getopt, setopt, shutdown) peer=(label=app-veth-native),
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp-bwrap),
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp-runtime),
+  unix (send, receive, connect, accept) peer=(label="labwc-webapp-bwrap//&labwc-webapp-runtime"),
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp-manager),
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp),
+  unix (send, receive, connect, accept) peer=(label=labwc-app),
+  unix (send, receive, connect, accept) peer=(label=app-veth-native),
   unix (create, bind, listen, accept, getattr, getopt, setopt, shutdown) type=seqpacket,
   unix (create, bind, listen, accept, connect, send, receive, getattr, getopt, setopt, shutdown) type=stream,
 }
 
-profile labwc-app//webapp-dbus-proxy flags=(attach_disconnected, mediate_deleted) {
+profile labwc-webapp-dbus-proxy flags=(attach_disconnected, mediate_deleted) {
   #include <abstractions/base>
   __INSTALLER_PATH_DIR_USR__/bin/xdg-dbus-proxy mr,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/bus rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc/web-apps/bus-*/ rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc/web-apps/bus-*/webapp-session-bus rw,
-  signal (receive) set=(term,kill) peer=labwc-app//webapp-supervisor,
-  signal (send) set=(chld) peer=labwc-app//webapp-supervisor,
+  signal (receive) set=(term,kill) peer=labwc-webapp-supervisor,
+  signal (send) set=(chld) peer=labwc-webapp-supervisor,
   unix (send, receive, connect, accept, bind, listen, create, getattr, getopt, setopt, shutdown) type=stream,
   deny __INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,
   deny network inet,
   deny network inet6,
 }
 
-profile labwc-app//webapp-runtime flags=(attach_disconnected, mediate_deleted) {
+# Outer Bubblewrap staging domain entered before no_new_privs is raised.
+# Bubblewrap sets no_new_privs before execing labwc-payload-gate, so subsequent
+# runtime and WPE auxiliary execs stack narrower domains on top of this profile;
+# stacking intersects permissions, stripping bwrap-common and host bind sources.
+profile labwc-webapp-bwrap flags=(attach_disconnected, mediate_deleted) {
+  #include <abstractions/base>
+  #include <abstractions/bwrap-common>
+  #include <abstractions/fonts>
+  #include <abstractions/nameservice>
+  #include <abstractions/ssl_certs>
+  #include <abstractions/desktop-graphics>
+
+  ptrace (readby) peer=app-veth-native,
+  ptrace (readby) peer=labwc-webapp-supervisor,
+  signal (receive) set=(exists,term,kill,int,hup) peer=app-veth-native,
+  signal (receive) set=(hup,int,term,kill) peer=labwc-webapp-supervisor,
+  signal (send) set=(chld) peer=labwc-webapp-supervisor,
+  signal (send, receive) peer=labwc-webapp-runtime,
+  signal (send, receive) peer=labwc-webapp-wpe-aux,
+  signal (send, receive) peer="labwc-webapp-bwrap//&labwc-webapp-runtime",
+  signal (send, receive) peer="labwc-webapp-bwrap//&labwc-webapp-runtime//&labwc-webapp-wpe-aux",
+
+  # Bubblewrap bind sources and runtime library superset for stacked children
+  /{bin,lib,lib32,lib64,sbin,usr,home}/ r,
+  __INSTALLER_PATH_DIR_USR__/ r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-payload-gate mrix,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-webapp-runtime mr,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-webapp-runtime rPx -> "labwc-webapp-bwrap//&labwc-webapp-runtime",
+  __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/wpe-webkit-2.0/{WPEWebProcess,WPENetworkProcess,WPEGPUProcess} rPx -> "labwc-webapp-bwrap//&labwc-webapp-runtime//&labwc-webapp-wpe-aux",
+  __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/wpe-webkit-2.0/** mr,
+  __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/wpe-platform-2.0/** mr,
+  __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/gstreamer-1.0/** mr,
+  __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/pipewire-0.3/** mr,
+  __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/spa-0.2/** mr,
+  __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/gio/modules/** mr,
+  __INSTALLER_PATH_DIR_USR__/share/{icu,glib-2.0,mime,icons,glvnd,vulkan,wayland}/** r,
+  __INSTALLER_PATH_DIR_USR_SHARE__/pipewire/{,**} r,
+  __INSTALLER_PATH_DIR_USR_SHARE__/spa-0.2/{,**} r,
+  __INSTALLER_PATH_DIR_ETC__/{,alternatives,ca-certificates,fonts,glvnd,ld.so.conf.d,pipewire,ssl,vulkan}/{,**} r,
+  __INSTALLER_PATH_DIR_ETC__/{hosts,ld.so.cache,ld.so.conf,localtime,nsswitch.conf,resolv.conf} r,
+  __INSTALLER_PATH_DIR_RUN__/ r,
+  __INSTALLER_PATH_DIR_RUN__/systemd/{,resolve/} r,
+  __INSTALLER_PATH_DIR_RUN__/systemd/resolve/stub-resolv.conf r,
+  owner __INSTALLER_PATH_DIR_PROC__/@{pid}/attr/{,apparmor/}current r,
+  owner __INSTALLER_PATH_DIR_PROC__/@{pid}/{fd/,maps,statm,status,stat,cmdline} r,
+  __INSTALLER_PATH_DIR_SYS__/devices/system/cpu/{,**} r,
+  owner "/memfd:labwc-sandbox-args{, (deleted)}" r,
+
+  # Exact host bind sources mounted into /home/webapp and $XDG_RUNTIME_DIR
+  owner @{HOME}/ r,
+  owner @{HOME}/.local/ r,
+  owner @{HOME}/.local/share/ r,
+  owner @{HOME}/.local/share/labwc/ r,
+  owner @{HOME}/.local/share/labwc/web-apps/ r,
+  owner @{HOME}/.local/share/labwc/web-apps/*/webkit/{,**} rwkl,
+  owner @{HOME}/.cache/ r,
+  owner @{HOME}/.cache/labwc/ r,
+  owner @{HOME}/.cache/labwc/web-apps/ r,
+  owner @{HOME}/.cache/labwc/web-apps/*/webkit/{,**} rwkl,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,bus,wayland-*,pipewire-0} rw,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/doc/{,**} rw,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc/ r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc/web-apps/ r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc/web-apps/{bus-*,eph-*}/{,**} rwkl,
+
+  # Sandbox target paths shared by stacked runtime and WPE auxiliary domains
+  owner /home/webapp/ rw,
+  owner /home/webapp/** rwkl,
+  owner __INSTALLER_PATH_DIR_TMP__/** rwkl,
+  owner __INSTALLER_PATH_DIR_DEV__/shm/** rwmlk,
+
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp-supervisor),
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp-bwrap),
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp-runtime),
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp-wpe-aux),
+  unix (send, receive, connect, accept) peer=(label="labwc-webapp-bwrap//&labwc-webapp-runtime"),
+  unix (send, receive, connect, accept) peer=(label="labwc-webapp-bwrap//&labwc-webapp-runtime//&labwc-webapp-wpe-aux"),
+  unix (send, receive, connect) peer=(label=labwc-webapp-dbus-proxy),
+  unix (send, receive, connect) peer=(label=labwc-compositor),
+  unix (send, receive, connect) peer=(label=unconfined),
+  unix (create, bind, listen, accept, getattr, getopt, setopt, shutdown) type=stream,
+  unix (create, bind, listen, accept, getattr, getopt, setopt, shutdown) type=seqpacket,
+  unix (create, getattr, getopt, setopt, shutdown) type=dgram,
+  unix (send, receive, connect) type=dgram peer=(label=unconfined),
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  network inet6 dgram,
+
+  deny /root/** rwk,
+  deny __INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,
+  deny __INSTALLER_PATH_DIR_DEV__/snd/{,**} rwklm,
+  deny __INSTALLER_PATH_DIR_DEV__/sound/{,**} rwklm,
+}
+
+profile labwc-webapp-runtime flags=(attach_disconnected, mediate_deleted) {
   #include <abstractions/base>
   #include <abstractions/fonts>
   #include <abstractions/nameservice>
@@ -123,13 +230,17 @@ profile labwc-app//webapp-runtime flags=(attach_disconnected, mediate_deleted) {
   #include <abstractions/desktop-graphics>
 
   ptrace (readby) peer=app-veth-native,
-  ptrace (readby) peer=labwc-app//webapp-supervisor,
+  ptrace (readby) peer=labwc-webapp-supervisor,
   signal (receive) set=(exists,term,kill,int,hup) peer=app-veth-native,
-  signal (receive) set=(hup,int,term,kill) peer=labwc-app//webapp-supervisor,
-  signal (send) set=(chld) peer=labwc-app//webapp-supervisor,
+  signal (receive) set=(hup,int,term,kill) peer=labwc-webapp-supervisor,
+  signal (send) set=(chld) peer=labwc-webapp-supervisor,
 
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-webapp-runtime mr,
   owner __INSTALLER_PATH_DIR_PROC__/@{pid}/attr/{,apparmor/}current r,
+  owner __INSTALLER_PATH_DIR_PROC__/@{pid}/{fd/,maps,statm,status,stat,cmdline} r,
+  __INSTALLER_PATH_DIR_SYS__/devices/system/cpu/{,**} r,
+  owner "/memfd:labwc-sandbox-args{, (deleted)}" r,
+  __INSTALLER_PATH_DIR_ETC__/vulkan/{,**} r,
   __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/wpe-webkit-2.0/** mr,
   __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/wpe-platform-2.0/** mr,
   __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/gstreamer-1.0/** mr,
@@ -151,21 +262,24 @@ profile labwc-app//webapp-runtime flags=(attach_disconnected, mediate_deleted) {
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{bus,wayland-*,pipewire-0} rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/doc/** rw,
 
-  # Narrow transitions for trusted WPE WebKit auxiliary processes & inner sandbox
-  __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/wpe-webkit-2.0/{WPEWebProcess,WPENetworkProcess,WPEGPUProcess} rPx -> labwc-app//webapp-wpe-aux,
-  __INSTALLER_PATH_DIR_USR__/bin/bwrap rPx -> labwc-app//webapp-wpe-bwrap,
-  signal (send, receive) peer=labwc-app//webapp-wpe-aux,
-  signal (send, receive) peer=labwc-app//webapp-wpe-bwrap,
+  # Stacked transition for trusted WPE WebKit auxiliary processes under no_new_privs
+  __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/wpe-webkit-2.0/{WPEWebProcess,WPENetworkProcess,WPEGPUProcess} rPx -> "labwc-webapp-bwrap//&labwc-webapp-runtime//&labwc-webapp-wpe-aux",
+  signal (send, receive) peer=labwc-webapp-wpe-aux,
+  signal (send, receive) peer="labwc-webapp-bwrap//&labwc-webapp-runtime",
+  signal (send, receive) peer="labwc-webapp-bwrap//&labwc-webapp-runtime//&labwc-webapp-wpe-aux",
 
-  unix (send, receive, connect, getattr, getopt, setopt, shutdown) peer=(label=labwc-app//webapp-supervisor),
-  unix (create, bind, listen, accept, connect, send, receive, getattr, getopt, setopt, shutdown) peer=(label=labwc-app//webapp-runtime),
-  unix (send, receive, connect, accept, getattr, getopt, setopt, shutdown) peer=(label=labwc-app//webapp-wpe-aux),
-  unix (send, receive, connect, accept, getattr, getopt, setopt, shutdown) peer=(label=labwc-app//webapp-wpe-bwrap),
-  unix (send, receive, connect, getattr, getopt, setopt, shutdown) peer=(label=labwc-app//webapp-dbus-proxy),
-  unix (send, receive, connect, getattr, getopt, setopt, shutdown) peer=(label=labwc-compositor),
-  unix (send, receive, connect, getattr, getopt, setopt, shutdown) peer=(label=unconfined),
-  unix (create, getattr, getopt, setopt, shutdown) type=stream,
-  unix (create, getattr, getopt, setopt, shutdown) type=seqpacket,
+  unix (send, receive, connect) peer=(label=labwc-webapp-supervisor),
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp-runtime),
+  unix (send, receive, connect, accept) peer=(label="labwc-webapp-bwrap//&labwc-webapp-runtime"),
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp-wpe-aux),
+  unix (send, receive, connect, accept) peer=(label="labwc-webapp-bwrap//&labwc-webapp-runtime//&labwc-webapp-wpe-aux"),
+  unix (send, receive, connect) peer=(label=labwc-webapp-dbus-proxy),
+  unix (send, receive, connect) peer=(label=labwc-compositor),
+  unix (send, receive, connect) peer=(label=unconfined),
+  unix (create, bind, listen, accept, getattr, getopt, setopt, shutdown) type=stream,
+  unix (create, bind, listen, accept, getattr, getopt, setopt, shutdown) type=seqpacket,
+  unix (create, getattr, getopt, setopt, shutdown) type=dgram,
+  unix (send, receive, connect) type=dgram peer=(label=unconfined),
   network inet stream,
   network inet dgram,
   network inet6 stream,
@@ -183,10 +297,11 @@ profile labwc-app//webapp-runtime flags=(attach_disconnected, mediate_deleted) {
   deny __INSTALLER_PATH_DIR_DEV__/dri/card* rw,
   deny __INSTALLER_PATH_DIR_DEV__/snd/{,**} rwklm,
   deny __INSTALLER_PATH_DIR_DEV__/sound/{,**} rwklm,
+  deny __INSTALLER_PATH_DIR_USR__/bin/bwrap x,
   deny __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app x,
 }
 
-profile labwc-app//webapp-wpe-aux flags=(attach_disconnected, mediate_deleted) {
+profile labwc-webapp-wpe-aux flags=(attach_disconnected, mediate_deleted) {
   #include <abstractions/base>
   #include <abstractions/fonts>
   #include <abstractions/nameservice>
@@ -194,11 +309,18 @@ profile labwc-app//webapp-wpe-aux flags=(attach_disconnected, mediate_deleted) {
   #include <abstractions/desktop-graphics>
 
   ptrace (readby) peer=app-veth-native,
-  signal (receive) peer=labwc-app//webapp-runtime,
-  signal (send) set=(chld) peer=labwc-app//webapp-runtime,
+  signal (receive) peer=labwc-webapp-runtime,
+  signal (send) set=(chld) peer=labwc-webapp-runtime,
+  signal (receive) peer="labwc-webapp-bwrap//&labwc-webapp-runtime",
+  signal (send) set=(chld) peer="labwc-webapp-bwrap//&labwc-webapp-runtime",
+  signal (send, receive) peer="labwc-webapp-bwrap//&labwc-webapp-runtime//&labwc-webapp-wpe-aux",
   signal (receive) set=(exists,term,kill,int,hup) peer=app-veth-native,
+  signal (receive) set=(hup,int,term,kill) peer=labwc-webapp-supervisor,
 
   __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/wpe-webkit-2.0/{WPEWebProcess,WPENetworkProcess,WPEGPUProcess} mr,
+  owner __INSTALLER_PATH_DIR_PROC__/@{pid}/{fd/,maps,statm,status,stat,cmdline} r,
+  __INSTALLER_PATH_DIR_SYS__/devices/system/cpu/{,**} r,
+  __INSTALLER_PATH_DIR_ETC__/vulkan/{,**} r,
   __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/wpe-webkit-2.0/** mr,
   __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/wpe-platform-2.0/** mr,
   __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/gstreamer-1.0/** mr,
@@ -217,13 +339,17 @@ profile labwc-app//webapp-wpe-aux flags=(attach_disconnected, mediate_deleted) {
   owner __INSTALLER_PATH_DIR_DEV__/shm/** rwmlk,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{bus,wayland-*,pipewire-0} rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/doc/** rw,
-  unix (create, bind, listen, accept, connect, send, receive, getattr, getopt, setopt, shutdown) peer=(label=labwc-app//webapp-wpe-aux),
-  unix (send, receive, connect, accept, getattr, getopt, setopt, shutdown) peer=(label=labwc-app//webapp-runtime),
-  unix (send, receive, connect, getattr, getopt, setopt, shutdown) peer=(label=labwc-app//webapp-dbus-proxy),
-  unix (send, receive, connect, getattr, getopt, setopt, shutdown) peer=(label=labwc-compositor),
-  unix (send, receive, connect, getattr, getopt, setopt, shutdown) peer=(label=unconfined),
-  unix (create, getattr, getopt, setopt, shutdown) type=stream,
-  unix (create, getattr, getopt, setopt, shutdown) type=seqpacket,
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp-wpe-aux),
+  unix (send, receive, connect, accept) peer=(label="labwc-webapp-bwrap//&labwc-webapp-runtime//&labwc-webapp-wpe-aux"),
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp-runtime),
+  unix (send, receive, connect, accept) peer=(label="labwc-webapp-bwrap//&labwc-webapp-runtime"),
+  unix (send, receive, connect) peer=(label=labwc-webapp-dbus-proxy),
+  unix (send, receive, connect) peer=(label=labwc-compositor),
+  unix (send, receive, connect) peer=(label=unconfined),
+  unix (create, bind, listen, accept, getattr, getopt, setopt, shutdown) type=stream,
+  unix (create, bind, listen, accept, getattr, getopt, setopt, shutdown) type=seqpacket,
+  unix (create, getattr, getopt, setopt, shutdown) type=dgram,
+  unix (send, receive, connect) type=dgram peer=(label=unconfined),
   network inet stream,
   network inet dgram,
   network inet6 stream,
@@ -236,27 +362,7 @@ profile labwc-app//webapp-wpe-aux flags=(attach_disconnected, mediate_deleted) {
   deny __INSTALLER_PATH_DIR_DEV__/dri/card* rw,
   deny __INSTALLER_PATH_DIR_DEV__/snd/{,**} rwklm,
   deny __INSTALLER_PATH_DIR_DEV__/sound/{,**} rwklm,
-}
-
-profile labwc-app//webapp-wpe-bwrap flags=(attach_disconnected, mediate_deleted) {
-  #include <abstractions/base>
-  #include <abstractions/bwrap-common>
-
-  ptrace (readby) peer=app-veth-native,
-  signal (receive) peer=labwc-app//webapp-runtime,
-  signal (send) set=(chld) peer=labwc-app//webapp-runtime,
-  signal (receive) set=(exists,term,kill,int,hup) peer=app-veth-native,
-
-  __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/wpe-webkit-2.0/{WPEWebProcess,WPENetworkProcess,WPEGPUProcess} rPx -> labwc-app//webapp-wpe-aux,
-  owner /home/webapp/ rw,
-  owner /home/webapp/** rwkl,
-  owner __INSTALLER_PATH_DIR_TMP__/** rwkl,
-  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{bus,wayland-*,pipewire-0} rw,
-  unix (send, receive, connect, getattr, getopt, setopt, shutdown) peer=(label=labwc-app//webapp-runtime),
-  unix (send, receive, connect, getattr, getopt, setopt, shutdown) peer=(label=labwc-app//webapp-wpe-aux),
-  unix (create, getattr, getopt, setopt, shutdown) type=stream,
-  unix (create, getattr, getopt, setopt, shutdown) type=seqpacket,
-  deny /root/** rwk,
+  deny __INSTALLER_PATH_DIR_USR__/bin/bwrap x,
 }
 
 profile labwc-webapp __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-webapp flags=(attach_disconnected, mediate_deleted) {
@@ -324,8 +430,8 @@ profile labwc-webapp __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-webapp flags=(at
 
   signal (send) set=(term kill) peer=labwc-app,
   signal (receive) set=(chld) peer=labwc-app,
-  unix (send, receive, connect, getattr, getopt, setopt, shutdown) peer=(label=labwc-app//webapp-supervisor),
-  unix (create, connect, send, receive, getattr, getopt, setopt, shutdown) type=seqpacket,
+  unix (send, receive, connect) peer=(label=labwc-webapp-supervisor),
+  unix (create, getattr, getopt, setopt, shutdown) type=seqpacket,
 
   deny network inet,
   deny network inet6,
@@ -419,15 +525,16 @@ profile labwc-webapp-manager __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-webapp-m
   signal (receive) set=(exists,term,kill,int,hup) peer=app-veth-native,
   signal (send) set=(term kill) peer=labwc-app,
   signal (receive) set=(chld) peer=labwc-app,
-  signal (receive) set=(term,kill,int,hup) peer=labwc-app//webapp-supervisor,
-  signal (send) set=(chld) peer=labwc-app//webapp-supervisor,
-  unix (send, receive, connect, accept, getattr, getopt, setopt, shutdown) peer=(label=labwc-app//webapp-supervisor),
-  unix (send, receive, connect, accept, getattr, getopt, setopt, shutdown) peer=(label=labwc-webapp-manager),
-  unix (send, receive, connect, accept, getattr, getopt, setopt, shutdown) peer=(label=waybar),
-  unix (send, receive, connect, getattr, getopt, setopt, shutdown) peer=(label=labwc-compositor),
-  unix (send, receive, connect, getattr, getopt, setopt, shutdown) peer=(label=unconfined),
+  signal (receive) set=(term,kill,int,hup) peer=labwc-webapp-supervisor,
+  signal (send) set=(chld) peer=labwc-webapp-supervisor,
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp-supervisor),
+  unix (send, receive, connect, accept) peer=(label=labwc-webapp-manager),
+  unix (send, receive, connect, accept) peer=(label=waybar),
+  unix (send, receive, connect) peer=(label=labwc-compositor),
+  unix (send, receive, connect) peer=(label=unconfined),
   unix (send) type=dgram peer=(label=unconfined),
   unix (create, bind, listen, accept, getattr, getopt, setopt, shutdown) type=seqpacket,
+  unix (create, getattr, getopt, setopt, shutdown) type=dgram,
   unix (create, connect, send, receive, getattr, getopt, setopt, shutdown) type=stream,
 
   deny @{HOME}/.{ssh,gnupg,password-store,aws,kube}/** rwk,
