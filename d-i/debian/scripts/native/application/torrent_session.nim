@@ -179,12 +179,15 @@ proc torrentRecipe(account:DesktopAccount; root,resolver:string; selection:GpuSe
                    source:Table[string,string]; hostNetwork:bool;
                    preferences = ApplicationPreferences();
                    gfx = EffectiveGraphics(acceleration:true, opengl:true,
-                     renderer:"opengl", fallbackSoftware:true)):seq[string] =
+                     renderer:"opengl", fallbackSoftware:true);
+                   vulkanIcd = ""):seq[string] =
   let display=source.getOrDefault("WAYLAND_DISPLAY","wayland-0")
   let wayland=runtimeSocket(account,display)
   let home=privateHome
   let useGpu = selection.available and gfx.acceleration and
-               gfx.renderer notin ["software","cairo"] and gfx.opengl
+               gfx.renderer notin ["software","cairo"] and
+               (gfx.opengl or (gfx.vulkan and vulkanIcd.len > 0))
+  let useVulkan = useGpu and gfx.vulkan
   result = @["--unshare-all","--cap-drop","ALL","--new-session","--die-with-parent","--clearenv",
     "--uid",$account.uid,"--gid",$account.gid,"--hostname","qbittorrent-" & $account.uid,
     "--proc","__INSTALLER_PATH_DIR_PROC__","--dev","__INSTALLER_PATH_DIR_DEV__",
@@ -217,10 +220,12 @@ proc torrentRecipe(account:DesktopAccount; root,resolver:string; selection:GpuSe
     ("XDG_DATA_HOME",home & "/.local/share"),("XDG_STATE_HOME",home & "/.local/state"),
     ("WAYLAND_DISPLAY",display),("XDG_SESSION_TYPE","wayland"),("XDG_CURRENT_DESKTOP","labwc:wlroots"),
     ("QT_QPA_PLATFORM","wayland"),("QT_QPA_PLATFORMTHEME",source.getOrDefault("QT_QPA_PLATFORMTHEME","qt6ct")),
-    ("QT_STYLE_OVERRIDE","Fusion"),("QSG_RHI_BACKEND",(if useGpu: "opengl" else: "software")),
+    ("QT_STYLE_OVERRIDE","Fusion"),
+    ("QSG_RHI_BACKEND",(if useVulkan: "vulkan" elif useGpu: "opengl" else: "software")),
     ("TMPDIR","__INSTALLER_PATH_DIR_TMP__")]:env[key]=value
   if useGpu:
-    for key,value in gpuEnvironment(selection,gpuRoots.dev,gpuRoots.egl):
+    for key,value in gpuEnvironment(selection,gpuRoots.dev,gpuRoots.egl,
+        vulkan = useVulkan, vulkanIcd = vulkanIcd):
       if not gfx.videoDecode and key in ["LIBVA_DRIVER_NAME","NVD_BACKEND"]: continue
       env[key]=value.getStr()
   else:
@@ -414,9 +419,13 @@ proc superviseBrokerTorrent*(planDescriptor,channelDescriptor,storageDescriptor:
       except ValueError:
         if not gfx.fallbackSoftware: raise
     if gfx.acceleration and not gpu.available and not gfx.fallbackSoftware and
-        packet.mode in ["intel","nvidia"]: reject()
+        (packet.mode in ["intel","nvidia"] or gfx.explicitRenderer): reject()
+    var vulkanIcd = ""
+    if gpu.available and gfx.acceleration and gfx.vulkan:
+      vulkanIcd = resolveVulkanIcd(gpuRoots, systemUid, gpu.vendor)
+      if vulkanIcd.len == 0 and not gfx.fallbackSoftware: reject()
     var options=torrentRecipe(account,root,path & "/resolv.conf",gpu,packet.environment,
-      owner.plan.hostNetwork,preferences,gfx)
+      owner.plan.hostNetwork,preferences,gfx,vulkanIcd)
     info=pipePair();blocked=pipePair();auth=pipePair()
     options.add(["--info-fd",$info[1],"--block-fd",$blocked[0],"--",gate,"--named-graceful",$auth[0],
       "qbittorrent",packet.mode,"dedicated-torrent","qbittorrent",networkFlag(owner.plan)])

@@ -378,8 +378,11 @@ offline_apt_target_https_key() (
   if installer_run_bounded "$wall_timeout" chroot "$target" \
       "$DIR_USR_BIN/python3" -I -B -c '
 import http.client
+import socket
 import ssl
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -399,18 +402,85 @@ class HTTPSRedirect(urllib.request.HTTPRedirectHandler):
         verify_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
+def build_handler(context, deadline, read_timeout):
+    class BoundedHTTPSConnection(http.client.HTTPSConnection):
+        def connect(self):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.1:
+                raise TimeoutError("repository key HTTPS deadline expired")
+            infos = socket.getaddrinfo(self.host, self.port, 0, socket.SOCK_STREAM)
+            if not infos:
+                raise OSError("repository key host resolution returned no addresses")
+            last_error = None
+            per_addr_cap = min(read_timeout, 4.0) if len(infos) > 1 else read_timeout
+            for family, socktype, proto, _, sockaddr in infos:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.1:
+                    break
+                sock = None
+                try:
+                    sock = socket.socket(family, socktype, proto)
+                    sock.settimeout(min(remaining, per_addr_cap))
+                    sock.connect(sockaddr)
+                    if self._tunnel_host:
+                        self.sock = sock
+                        self._tunnel()
+                    wrapped = self._context.wrap_socket(sock, server_hostname=self.host)
+                    rem_read = deadline - time.monotonic()
+                    if rem_read <= 0.1:
+                        wrapped.close()
+                        raise TimeoutError("repository key HTTPS deadline expired")
+                    wrapped.settimeout(min(read_timeout, rem_read))
+                    self.sock = wrapped
+                    return
+                except OSError as error:
+                    last_error = error
+                    if sock is not None:
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
+            raise last_error or TimeoutError("repository key HTTPS connect failed")
+
+    class BoundedHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(BoundedHTTPSConnection, req, context=context)
+
+    return BoundedHTTPSHandler(context=context)
+
 try:
-    url, ca, timeout = sys.argv[1:]
+    url, ca, read_timeout_s, wall_timeout_s = sys.argv[1:]
+    read_timeout = max(1.0, float(int(read_timeout_s)))
+    wall_timeout = max(read_timeout, float(int(wall_timeout_s)))
+    deadline = time.monotonic() + max(1.0, wall_timeout - 2.0)
     context = ssl.create_default_context(cafile=ca)
     opener = urllib.request.build_opener(
-        urllib.request.HTTPSHandler(context=context), HTTPSRedirect())
+        build_handler(context, deadline, read_timeout), HTTPSRedirect())
     request = urllib.request.Request(verify_url(url),
                                      headers={"User-Agent": "debian-preseed/apt-key"})
-    with opener.open(request, timeout=int(timeout)) as response:
-        verify_url(response.geturl())
-        if response.status != 200:
-            raise ValueError("unexpected repository key HTTP status")
-        key = response.read(MAX_BYTES + 1)
+    last_error = None
+    key = None
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.25:
+            break
+        try:
+            with opener.open(request, timeout=min(read_timeout, remaining)) as response:
+                verify_url(response.geturl())
+                if response.status != 200:
+                    raise ValueError("unexpected repository key HTTP status")
+                key = response.read(MAX_BYTES + 1)
+            break
+        except urllib.error.HTTPError as error:
+            if 400 <= error.code < 500:
+                raise
+            last_error = error
+        except (OSError, http.client.HTTPException, urllib.error.URLError) as error:
+            last_error = error
+        if attempt == 0 and deadline - time.monotonic() >= 2.0:
+            time.sleep(0.25)
+    if key is None:
+        raise last_error or TimeoutError("repository key HTTPS acquisition timed out")
     if not 0 < len(key) <= MAX_BYTES:
         raise ValueError("invalid repository key size")
     sys.stdout.buffer.write(key)
@@ -418,7 +488,7 @@ except (OSError, ValueError, http.client.HTTPException) as error:
     print("repository key HTTPS acquisition failed: " + type(error).__name__,
           file=sys.stderr)
     sys.exit(1)
-' "$url" "$ca" "$read_timeout" >"$temp"; then
+' "$url" "$ca" "$read_timeout" "$wall_timeout" >"$temp"; then
     offline_apt_key_size_valid "$temp" || exit 1
     mv -f "$temp" "$destination"
   else
@@ -436,15 +506,27 @@ offline_apt_wayscriber_key_fallback() (
 )
 
 offline_apt_fetch_online_key() (
+  umask 077
   url=$1
   destination=$2
+  err_log=$(mktemp "$destination.err.XXXXXX") || exit 1
+  trap 'rm -f "$err_log"' 0
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   # The target transport has an authenticated CA bundle even when d-i only
-  # supplies BusyBox wget. Avoid repeated unsuccessful d-i TLS probes.
-  if offline_apt_target_https_key "$url" "$destination" 20 8; then
+  # supplies BusyBox wget. Buffer primary stderr so a recovered fallback does
+  # not pollute syslog with transient transport errors.
+  if offline_apt_target_https_key "$url" "$destination" 20 8 2>"$err_log"; then
     exit 0
   else
     status=$?
-    case "$status" in 76|129|130|137|143) exit "$status" ;; esac
+    case "$status" in
+      76|129|130|137|143)
+        [ ! -s "$err_log" ] || cat "$err_log" >&2
+        exit "$status"
+        ;;
+    esac
   fi
   # Retain the existing verified installer transport as an independent
   # fallback. Limit its time and output instead of multiplying the default
@@ -454,13 +536,28 @@ offline_apt_fetch_online_key() (
     if offline_apt_key_size_valid "$destination"; then exit 0; fi
   else
     status=$?
-    case "$status" in 76|129|130|137|143) exit "$status" ;; esac
+    case "$status" in
+      76|129|130|137|143)
+        [ ! -s "$err_log" ] || cat "$err_log" >&2
+        exit "$status"
+        ;;
+    esac
   fi
   rm -f "$destination" || exit 1
   case "$url" in
     https://wayscriber.com/apt/WAYSCRIBER-GPG-KEY.asc)
-      offline_apt_wayscriber_key_fallback "$destination" ;;
-    *) exit 1 ;;
+      if offline_apt_wayscriber_key_fallback "$destination"; then
+        exit 0
+      else
+        status=$?
+        [ ! -s "$err_log" ] || cat "$err_log" >&2
+        exit "$status"
+      fi
+      ;;
+    *)
+      [ ! -s "$err_log" ] || cat "$err_log" >&2
+      exit 1
+      ;;
   esac
 )
 

@@ -18,7 +18,7 @@ return {
   },
   graphics = {
     acceleration = true,
-    renderer = "opengl", -- auto | opengl | vulkan | software
+    renderer = "auto", -- auto | opengl | vulkan | software
     video_decode = true,
     video_encode = true, -- Intel AcceleratedVideoEncoder supported
     webgl = true,

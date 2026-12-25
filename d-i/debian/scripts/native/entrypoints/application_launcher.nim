@@ -136,7 +136,20 @@ proc replace(path: string; args: seq[string]) {.noreturn.} =
 
 proc main() =
   let args = commandLineParams()
-  if args == @["--installer-self-test"]: quit(if selfTest() and genericPreparationSelfTest() and namedPreparationSelfTest(): 0 else: 1)
+  if args == @["--installer-self-test"]:
+    var failed: seq[string]
+    template runSelfTest(name: string; body: untyped) =
+      try:
+        if not (body): failed.add(name)
+      except CatchableError:
+        failed.add(name)
+    runSelfTest("request", selfTest())
+    runSelfTest("genericPrepare", genericPreparationSelfTest())
+    runSelfTest("namedPrepare", namedPreparationSelfTest())
+    if failed.len > 0:
+      stderr.writeLine("app-launcher self-test: " & failed.join(","))
+      quit(1)
+    quit(0)
   if getuid() == 0 or getuid() != geteuid(): reject()
   if args.len > 4096: reject()
   var size = 0

@@ -2,6 +2,7 @@
 import std/[os, posix, strutils]
 
 {.compile: "transfer_guard.c".}
+{.push cdecl.}
 proc transferHome(output: cstring; capacity: csize_t): cint {.importc: "transfer_home".}
 proc transferDestination(path: cstring): cint {.importc: "transfer_destination".}
 proc transferInput(path: cstring; directoryOk, torrent: cint): cint {.importc: "transfer_input".}
@@ -15,6 +16,7 @@ proc transferMkdir(stage: cint; name: cstring): cint {.importc: "transfer_mkdir"
 proc transferRemove(stage: cint; name: cstring): cint {.importc: "transfer_remove".}
 proc transferDht(stage: cint): cint {.importc: "transfer_dht".}
 proc transferKernel(): cint {.importc: "transfer_kernel".}
+{.pop.}
 
 type
   Cancelled* = object of CatchableError

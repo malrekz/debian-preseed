@@ -18,7 +18,7 @@ return {
   },
   graphics = {
     acceleration = true,
-    renderer = "opengl",
+    renderer = "auto",
     video_decode = true,
     video_encode = true, -- Intel AcceleratedVideoEncoder supported
     webgl = true,

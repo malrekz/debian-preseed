@@ -333,7 +333,7 @@ try:
     let preferences = applicationPreferences("__INSTALLER_PATH_DIR_USR__",
       "__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps", args[1])
     if not validPolicyRevision(args[3]) or args[3] != preferences.policyRevision: quit(1)
-    if preferences.hasDbusOverrides(): quit(1)
+    if preferences.dbusExplicitInOverlay: quit(1)
     let modeVal = case args[2]
       of "launch": modeLaunch
       of "intel": modeIntel

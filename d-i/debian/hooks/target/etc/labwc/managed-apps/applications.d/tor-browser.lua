@@ -18,7 +18,7 @@ return {
   },
   graphics = {
     acceleration = true,
-    renderer = "opengl",
+    renderer = "auto",
     video_decode = true,
     webgl = true,
     gpu_fallback = "software",
@@ -72,6 +72,8 @@ return {
       ["org.freedesktop.portal.Screenshot"] = false,
       ["org.freedesktop.portal.Print"] = false,
       ["org.freedesktop.portal.Notification"] = false,
+      ["org.freedesktop.portal.Camera"] = false,
+      ["org.freedesktop.portal.Settings"] = false,
     },
     services = {
       ["org.freedesktop.Notifications"] = false,

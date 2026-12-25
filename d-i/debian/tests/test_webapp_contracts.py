@@ -455,7 +455,8 @@ class WebAppContractRegression(unittest.TestCase):
         nprep = (NATIVE / 'application/named_prepare.nim').read_text(encoding='utf-8')
         self.assertIn('selection = discoverGpu(effective,gpuRoots,0)', nprep)
         self.assertIn('if not gfx.fallbackSoftware: raise', nprep)
-        self.assertIn('if gfx.acceleration and effective in ["intel","nvidia"] and not selection.available:', nprep)
+        self.assertIn('if gfx.acceleration and (effective in ["intel","nvidia"] or gfx.vulkan) and not selection.available:', nprep)
+        self.assertNotIn('elif gfx.vulkan:', nprep)
         for rel in ('application/supervisor.nim', 'application/torrent_session.nim', 'session/dispatch.nim'):
             text = (NATIVE / rel).read_text(encoding='utf-8')
             self.assertIn('except ValueError:', text, rel)
@@ -474,9 +475,93 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertNotIn('proc controlCurrent():bool =', pown)
         self.assertNotIn('proc connectedTargetCurrent():bool =', pown)
 
-        # Explicit C ABI calling convention on LuaJIT transfer_policy import.
+        # Explicit C ABI calling convention on extern C bindings.
         dl = (NATIVE / 'transfer/download-manager.nim').read_text(encoding='utf-8')
         self.assertIn('{.importc: "transfer_policy", cdecl.}', dl)
+        am = (NATIVE / 'transfer/archive-manager.nim').read_text(encoding='utf-8')
+        self.assertIn('{.importc: "archive_mozlz4", cdecl.}', am)
+        tc = (NATIVE / 'transfer/transfer_common.nim').read_text(encoding='utf-8')
+        self.assertIn('{.push cdecl.}', tc)
+        mbpf = (NATIVE / 'networking/managed_network_bpf.nim').read_text(encoding='utf-8')
+        self.assertIn('{.push cdecl.}', mbpf)
+        mboot = (NATIVE / 'networking/managed_network_bootstrap.nim').read_text(encoding='utf-8')
+        self.assertIn('{.importc:"mn_dns_service6_ownership", cdecl.}', mboot)
+        self.assertIn('{.importc:"mn_dns_service6_retire_probes", cdecl.}', mboot)
+
+    def test_installer_audit_remediation_contracts(self):
+        # Closed self-test tag diagnostics for app-launcher in both launcher and builder.
+        al = (NATIVE / 'entrypoints/application_launcher.nim').read_text(encoding='utf-8')
+        self.assertIn('stderr.writeLine("app-launcher self-test: " & failed.join(","))', al)
+        builder = (NATIVE / 'build-waybar-run.py').read_text(encoding='utf-8')
+        self.assertIn("('managed-veth-broker', 'managed-network-validate', 'app-launcher')", builder)
+
+        # Direct-backend named overlays inherit defaults.lua safely while failing
+        # closed on explicit overlay dbus/peripheral overrides; WPE allows portal-only notifications.
+        peval = (NATIVE / 'application/preferences_eval.c').read_text(encoding='utf-8')
+        self.assertIn('#define OFF_OVERLAY_FLAGS 305U', peval)
+        prefs = (NATIVE / 'application/preferences.nim').read_text(encoding='utf-8')
+        self.assertIn('offOverlayFlags = 305', prefs)
+        self.assertIn('dbusExplicitInOverlay*, peripheralDenyExplicitInOverlay*: bool', prefs)
+        self.assertIn('proc fallbackRejectedFor*', prefs)
+        self.assertIn('profile.family != familyWpe', prefs)
+        pgate = (NATIVE / 'entrypoints/payload_gate.nim').read_text(encoding='utf-8')
+        self.assertIn('if preferences.dbusExplicitInOverlay: quit(1)', pgate)
+
+        # PurePrivacy-enabled overlays must not force opengl (which forbids PurePrivacy),
+        # and tor-browser/qbittorrent/retroarch overlays must match Schema 2 invariants.
+        apps_dir = TARGET / 'etc/labwc/managed-apps/applications.d'
+        for overlay in sorted(apps_dir.glob('*.lua')):
+            text = overlay.read_text(encoding='utf-8')
+            if 'PurePrivacy = true' in text:
+                self.assertIn('renderer = "auto"', text, overlay.name)
+                self.assertNotIn('renderer = "opengl"', text, overlay.name)
+        tor = (apps_dir / 'tor-browser.lua').read_text(encoding='utf-8')
+        self.assertIn('["org.freedesktop.portal.Camera"] = false', tor)
+        self.assertIn('["org.freedesktop.portal.Settings"] = false', tor)
+        qbt = (apps_dir / 'qbittorrent.lua').read_text(encoding='utf-8')
+        self.assertIn('document_portal = false', qbt)
+        retro = (apps_dir / 'retroarch.lua').read_text(encoding='utf-8')
+        self.assertIn('enabled = false', retro)
+        self.assertIn('profile = "isolated"', retro)
+        self.assertIn('proxy = "forbid"', retro)
+
+        # Primary defaults mirror Waybar Web Apps route & webapp-manager CSS,
+        # and account home ownership fixes intermediate directories such as ~/.local.
+        renderers = (SCRIPTS / 'desktop/components/core-renderers.sh.tmpl').read_text(encoding='utf-8')
+        self.assertIn('installer_capture_primary_default "$TARGET_ROOT$wb_abs" "$wb_abs" 0644', renderers)
+        assets = (SCRIPTS / 'desktop/components/target-assets.sh').read_text(encoding='utf-8')
+        self.assertIn('installer_capture_primary_default "$webapp_style_target"', assets)
+        account = (SCRIPTS / 'late/account.sh').read_text(encoding='utf-8')
+        self.assertIn('managed home path component is a symlink', account)
+
+        # Generic, configured, torrent, discovery, and webapp graphics/env alignment.
+        gprep = (NATIVE / 'application/generic_prepare.nim').read_text(encoding='utf-8')
+        self.assertIn('let probeMode = if mode in ["launch", "intel", "nvidia"]: mode else: "launch"', gprep)
+        disp = (NATIVE / 'session/dispatch.nim').read_text(encoding='utf-8')
+        self.assertIn('fields["QSG_RHI_BACKEND"]="software"', disp)
+        self.assertIn('if not gfx.fallbackSoftware and (mode in ["intel","nvidia"] or gfx.explicitRenderer): reject()', disp)
+        self.assertIn('"LABWC_WAYBAR_STATE_BUTTON"', disp)
+        cscope = (NATIVE / 'application/configured_scope.nim').read_text(encoding='utf-8')
+        self.assertIn('validConfiguredVulkanIcds', cscope)
+        self.assertIn('__VK_LAYER_NV_optimus', cscope)
+        tsess = (NATIVE / 'application/torrent_session.nim').read_text(encoding='utf-8')
+        self.assertIn('resolveVulkanIcd(gpuRoots, systemUid, gpu.vendor)', tsess)
+        self.assertIn('(packet.mode in ["intel","nvidia"] or gfx.explicitRenderer)', tsess)
+        disc = (NATIVE / 'session/discovery.nim').read_text(encoding='utf-8')
+        self.assertIn('preferences.fallbackRejectedFor(', disc)
+        wprep = (NATIVE / 'application/webapp_prepare.nim').read_text(encoding='utf-8')
+        self.assertIn('desktopDefaults(readTrustedFile(', wprep)
+        self.assertIn('hardware acceleration required by policy', wprep)
+        wsup = (NATIVE / 'application/webapp_supervisor.nim').read_text(encoding='utf-8')
+        self.assertIn('elif not maintenance and (accelPref == "required"', wsup)
+
+        # BPF secondary mn_relay_port_key accounting & AF_INET6 HEV engine live relay.
+        mbpf = (NATIVE / 'networking/managed_network_bpf.nim').read_text(encoding='utf-8')
+        self.assertIn('proc ownerSocketMapRows(', mbpf)
+        self.assertIn('let allowMappedEngine =', mbpf)
+        pown = (NATIVE / 'networking/managed_network_proxy_owner.nim').read_text(encoding='utf-8')
+        self.assertIn('let fixedRows=144+64*udp', pown)
+        self.assertIn('div (5*(2*n+udp))', pown)
 
 
 if __name__ == '__main__':

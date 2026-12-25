@@ -18,7 +18,7 @@ return {
   },
   graphics = {
     acceleration = true,
-    renderer = "opengl",
+    renderer = "auto",
     gpu_fallback = "software",
   },
   storage = {

@@ -3,7 +3,7 @@ import std/[os, posix, strutils]
 import transfer_common, archive_formats
 
 {.compile: "archive_mozlz4.c".}
-proc mozLz4Worker(path: cstring; decode: cint): cint {.importc: "archive_mozlz4".}
+proc mozLz4Worker(path: cstring; decode: cint): cint {.importc: "archive_mozlz4", cdecl.}
 
 const
   gpg = bin & "gpg"

@@ -18,7 +18,7 @@ return {
   },
   graphics = {
     acceleration = true,
-    renderer = "opengl",
+    renderer = "auto",
     video_decode = true,
     gpu_fallback = "software",
   },

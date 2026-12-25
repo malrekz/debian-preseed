@@ -122,15 +122,55 @@ for path in "$@"; do
     "$account_home"/*) ;;
     *) fatal "managed home subvolume path is outside account home: $path" ;;
   esac
-  install -d -m 0700 "$path"
-  chown "$uid:$gid" "$path"
+  rel=${path#"$account_home"/}
+  cur=$account_home
+  while :; do
+    case "$rel" in
+      */*)
+        seg=${rel%%/*}
+        rel=${rel#*/}
+        ;;
+      *)
+        seg=$rel
+        rel=
+        ;;
+    esac
+    [ -n "$seg" ] || fatal "managed home path contains empty component: $path"
+    cur="$cur/$seg"
+    [ ! -L "$cur" ] || fatal "managed home path component is a symlink: $cur"
+    install -d -m 0700 "$cur"
+    chown "$uid:$gid" "$cur"
+    [ -n "$rel" ] || break
+  done
 done
 
 for path in "$account_home" "$@"; do
   [ -n "$path" ] || continue
-  [ -d "$path" ] || fatal "managed home path is not a directory: $path"
-  owner=$(find -P "$path" -maxdepth 0 -printf "%U:%G")
-  [ "$owner" = "$uid:$gid" ] || fatal "managed home path has owner $owner, expected $uid:$gid: $path"
+  if [ "$path" = "$account_home" ]; then
+    [ ! -L "$path" ] && [ -d "$path" ] || fatal "managed home path is not a directory: $path"
+    owner=$(find -P "$path" -maxdepth 0 -printf "%U:%G")
+    [ "$owner" = "$uid:$gid" ] || fatal "managed home path has owner $owner, expected $uid:$gid: $path"
+    continue
+  fi
+  rel=${path#"$account_home"/}
+  cur=$account_home
+  while :; do
+    case "$rel" in
+      */*)
+        seg=${rel%%/*}
+        rel=${rel#*/}
+        ;;
+      *)
+        seg=$rel
+        rel=
+        ;;
+    esac
+    cur="$cur/$seg"
+    [ ! -L "$cur" ] && [ -d "$cur" ] || fatal "managed home path is not a directory: $cur"
+    owner=$(find -P "$cur" -maxdepth 0 -printf "%U:%G")
+    [ "$owner" = "$uid:$gid" ] || fatal "managed home path has owner $owner, expected $uid:$gid: $cur"
+    [ -n "$rel" ] || break
+  done
 done
   ' sh \
     "$ACCOUNT_USERNAME" \

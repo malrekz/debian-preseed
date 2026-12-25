@@ -8,7 +8,7 @@ when not defined(webappEnabled):
 
 import std/[json, os, posix, strutils, tables]
 import native_descriptors, native_process, native_sandbox_process, native_session_account, native_trusted_paths
-import native_app_preferences
+import native_app_capabilities, native_app_plan, native_app_preferences
 import native_webapp_identity, native_webapp_preferences, native_webapp_registry
 import native_webapp_control_ipc
 
@@ -31,24 +31,34 @@ proc settingStr(s: Settings; k: WebSetting; def = ""): string =
 proc resolveGpuChoice(managedPrefs: ApplicationPreferences; requestedGpu: string;
                       effective: Settings): string =
   ## Intersect CLI/action GPU request with user settings and managed-apps ceiling.
+  let accelPref = settingStr(effective, acceleration, "auto")
+  let managedMode =
+    if requestedGpu == "nvidia": modeNvidia
+    elif requestedGpu == "intel": modeIntel
+    else: modeLaunch
+  let managedGfx = managedPrefs.effectiveGraphics("opengl", managedMode)
+  let fallbackReject = settingStr(effective, gpuFallback, "software") == "reject" or
+    accelPref == "required" or not managedGfx.fallbackSoftware
   if not managedPrefs.accelerationAllowed() or
-      settingStr(effective, acceleration, "auto") == "disabled" or
+      accelPref == "disabled" or
       settingStr(effective, renderer, "auto") in ["software", "cairo"]:
-    if requestedGpu in ["intel", "nvidia"] and settingStr(effective, gpuFallback, "software") == "reject":
+    if accelPref == "required" or (requestedGpu in ["intel", "nvidia"] and fallbackReject):
       reject("hardware acceleration disabled by policy")
     return "launch"
   if requestedGpu in ["intel", "nvidia", "launch"]:
+    if requestedGpu == "launch" and accelPref == "required":
+      reject("hardware acceleration required by policy")
     return requestedGpu
   let userGpu = settingStr(effective, gpu, "auto")
   if userGpu in ["intel", "nvidia"]: return userGpu
-  # Default to intel if available in desktop.conf, else launch (software fallback handled by supervisor)
-  let conf = readTrustedFile(ownerAnchor, desktopConf, 65536)
-  if "LABWC_INTEL_ACCELERATION_AVAILABLE='true'" in conf or
-      "LABWC_INTEL_ACCELERATION_AVAILABLE=true" in conf:
+  # Default to intel if available in desktop.conf, else nvidia, else launch (or reject if required).
+  let fields = desktopDefaults(readTrustedFile(ownerAnchor, desktopConf, 65536))
+  if fields.getOrDefault("LABWC_INTEL_ACCELERATION_AVAILABLE") == "true":
     return "intel"
-  if "LABWC_NVIDIA_ACCELERATION_AVAILABLE='true'" in conf or
-      "LABWC_NVIDIA_ACCELERATION_AVAILABLE=true" in conf:
+  if fields.getOrDefault("LABWC_NVIDIA_ACCELERATION_AVAILABLE") == "true":
     return "nvidia"
+  if fallbackReject:
+    reject("required GPU unavailable")
   "launch"
 
 proc validActivationToken(raw: string): bool =

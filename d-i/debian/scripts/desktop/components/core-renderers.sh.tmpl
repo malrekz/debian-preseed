@@ -625,6 +625,13 @@ if cfg_path.is_file():
     if changed:
         write_atomic(cfg_path, bars)
 ' || return $?
+  for wb_rel in modules/system modules/internal-system modules/external-system config; do
+    wb_abs="__INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/waybar/$wb_rel"
+    if [ -f "$TARGET_ROOT$wb_abs" ] && [ ! -L "$TARGET_ROOT$wb_abs" ]; then
+      installer_capture_primary_default "$TARGET_ROOT$wb_abs" "$wb_abs" 0644 || return $?
+    fi
+  done
+  unset wb_rel wb_abs
   desktop_log "enabled_waybar_webapps_route targets=custom/system,custom/settings"
 }
 

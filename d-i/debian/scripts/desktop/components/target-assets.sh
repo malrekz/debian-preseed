@@ -739,6 +739,7 @@ desktop_stage_target_assets() {
       desktop_fatal "missing staged labwc-webapp-manager/style.css"
     if grep -qE '[_][_]THEME_' "$webapp_style_target"; then
       installer_theme_render_file "$webapp_style_target" hooks/target/etc/skel-desktop/.config/labwc-webapp-manager/style.css.tmpl || return $?
+      installer_capture_primary_default "$webapp_style_target" "__INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/labwc-webapp-manager/style.css" 0644 || return $?
     fi
     target_asset_assert_no_unresolved_installer_placeholders "$webapp_style_target" "labwc-webapp-manager style.css" || return $?
     ! grep -qE '[_][_]THEME_' "$webapp_style_target" ||

@@ -18,11 +18,12 @@ return {
   },
   graphics = {
     acceleration = true,
-    renderer = "opengl",
+    renderer = "auto",
     gpu_fallback = "software",
   },
   storage = {
     mode = "dedicated", -- dedicated /run/media/<user>/bittorrent/.qbittorrent-profile store
+    document_portal = false,
     integration = {
       theme = true, -- qt6ct / Kvantum read-only appearance binds in torrent gate
     },

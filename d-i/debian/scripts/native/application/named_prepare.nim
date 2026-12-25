@@ -317,12 +317,12 @@ proc runNamedPreparation*(args:seq[string]) {.noreturn.} =
     else: modeLaunch
   var gfx = preferences.effectiveGraphics(profile.defaultRenderer, modeVal)
   var selection = GpuSelection()
-  if gfx.acceleration and effective in ["intel","nvidia"]:
+  if gfx.acceleration and (effective in ["intel","nvidia"] or gfx.vulkan):
     try:
       selection = discoverGpu(effective,gpuRoots,0)
     except ValueError:
       if not gfx.fallbackSoftware: raise
-  if gfx.acceleration and effective in ["intel","nvidia"] and not selection.available:
+  if gfx.acceleration and (effective in ["intel","nvidia"] or gfx.vulkan) and not selection.available:
     if not gfx.fallbackSoftware: reject()
     gfx.acceleration = false
     gfx.opengl = false
@@ -366,11 +366,6 @@ proc runNamedPreparation*(args:seq[string]) {.noreturn.} =
     if gfx.renderer=="cairo":
       fields["GSK_RENDERER"]="cairo"
       fields["GDK_DISABLE"]="vulkan,gl,egl"
-  elif gfx.vulkan:
-    fields["GSK_RENDERER"]="vulkan"
-    fields.del("GDK_DISABLE")
-    fields["QSG_RHI_BACKEND"]="vulkan"
-    fields["SDL_RENDER_DRIVER"]="vulkan"
   applyDiagnostics(fields,preferences)
   let diagPolicy = diagnosticPolicyFor(preferences, request.app)
   recordGpuSelection(account.runtime,fields,selection,gpuRoots.dev,diagPolicy)

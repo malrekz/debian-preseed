@@ -18,7 +18,7 @@ return {
   },
   graphics = {
     acceleration = true,
-    renderer = "opengl",
+    renderer = "auto",
     video_decode = true,
     gpu_fallback = "software",
   },
@@ -64,9 +64,9 @@ return {
     },
   },
   network = {
-    enabled = true,
-    profile = "general",
-    proxy = "profile",
+    enabled = false, -- strictly offline isolated emulator profile
+    profile = "isolated",
+    proxy = "forbid",
   },
   resources = {
     camera = false,

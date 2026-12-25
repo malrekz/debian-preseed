@@ -53,7 +53,8 @@ proc validForwardedName(name:string):bool =
       name.startsWith("LABWC_PAYLOAD_") or
       (name.startsWith("DBUS_") and name != "DBUS_SESSION_BUS_ADDRESS") or
       (name.startsWith("SYSTEMD_") and name!="SYSTEMD_COLORS") or
-      (name.startsWith("VK_") and name!="VK_LOADER_DEBUG") or name.startsWith("__VK_"):return false
+      (name.startsWith("VK_") and name notin ["VK_LOADER_DEBUG", "VK_DRIVER_FILES", "VK_ICD_FILENAMES"]) or
+      (name.startsWith("__VK_") and name != "__VK_LAYER_NV_optimus"):return false
   name notin ["DISPLAY","XAUTHORITY","GTK_THEME","LABWC_MENU_ACTION_WAIT",
     "PYTHONPATH","PYTHONHOME","BASH_ENV","ENV","ELECTRON_RUN_AS_NODE",
     "ELECTRON_NO_SANDBOX","NODE_OPTIONS",forwardedNames,"DBUS_SYSTEM_BUS_ADDRESS",
@@ -62,10 +63,24 @@ proc validForwardedName(name:string):bool =
     "LABWC_MANAGED_WAYLAND_COMPAT_SESSION_UNIT","LABWC_SESSION_NESTED",
     "LABWC_WAYBAR_STATE_BUTTON","LABWC_WAYBAR_ACTION_ID","LABWC_TERMINAL_TITLE"]
 
+const validConfiguredVulkanIcds = [
+  ownerAnchor & "/share/vulkan/icd.d/nvidia_icd.json",
+  ownerAnchor & "/share/vulkan/icd.d/intel_icd.x86_64.json",
+  ownerAnchor & "/share/vulkan/icd.d/intel_hasvk_icd.x86_64.json",
+  ownerAnchor & "/share/vulkan/icd.d/radeon_icd.x86_64.json",
+]
+
 proc validateConfiguredEnvironment*(records: openArray[string]) =
   for record in records:
     let split=record.find('=')
-    if split<=0 or not validForwardedName(record[0..<split]):reject()
+    if split<=0: reject()
+    let name = record[0..<split]
+    let value = record[split+1..^1]
+    if not validForwardedName(name): reject()
+    if name in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"]:
+      if value notin validConfiguredVulkanIcds: reject()
+    elif name == "__VK_LAYER_NV_optimus":
+      if value != "NVIDIA_only": reject()
 
 proc configuredEnvironmentNames(raw:string):seq[string] =
   if raw.len notin 1..8192:reject()
@@ -401,11 +416,19 @@ proc configuredSelfTest*(): bool =
     if not rejected:return false
   for bad in ["DISPLAY=:0","XAUTHORITY=/fixture","LD_PRELOAD=/fixture","LD_LIBRARY_PATH=/fixture",
               "BASH_FUNC_test=bad","PYTHONPATH=/fixture","ELECTRON_RUN_AS_NODE=1","NODE_OPTIONS=--inspect",
-              "LABWC_CONFIGURED_ENVIRONMENT_NAMES=TOKEN","DBUS_STARTER_ADDRESS=unix:abstract=bad","GLIBC_TUNABLES=bad","GCONV_PATH=/foreign"]:
+              "LABWC_CONFIGURED_ENVIRONMENT_NAMES=TOKEN","DBUS_STARTER_ADDRESS=unix:abstract=bad","GLIBC_TUNABLES=bad","GCONV_PATH=/foreign",
+              "VK_INSTANCE_LAYERS=bad","VK_DRIVER_FILES=/tmp/evil.json",
+              "VK_ICD_FILENAMES=" & ownerAnchor & "/share/vulkan/icd.d/evil.json",
+              "__VK_LAYER_NV_optimus=bad"]:
     var rejected=false
     try:discard parseConfiguredRequest(request,"/home/fixture",environment & bad & '\0')
     except ValueError:rejected=true
     if not rejected:return false
+  let vkEnv = environment &
+    "VK_DRIVER_FILES=" & ownerAnchor & "/share/vulkan/icd.d/intel_icd.x86_64.json\0" &
+    "VK_ICD_FILENAMES=" & ownerAnchor & "/share/vulkan/icd.d/intel_icd.x86_64.json\0" &
+    "__VK_LAYER_NV_optimus=NVIDIA_only\0"
+  discard parseConfiguredRequest(request,"/home/fixture",vkEnv)
   for app in ["podman","codex","discord","zoom","qbittorrent","chatgpt","../other"]:
     var altered=request
     altered[2]=app

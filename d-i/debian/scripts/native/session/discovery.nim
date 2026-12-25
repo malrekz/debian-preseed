@@ -290,10 +290,20 @@ proc readLaunchMode(requested:string; implicitDefault=false;
   resolveHardwareMode(readDesktopDefaults(),requested,implicitDefault,
     accelerationAllowed,fallbackReject,disabledActions)
 
+proc launchModeFromName(name: string): LaunchMode =
+  case name
+  of "launch": modeLaunch
+  of "intel": modeIntel
+  of "nvidia": modeNvidia
+  of "pure-privacy": modePurePrivacy
+  of "temporary": modeTemporary
+  else: modeAuto
+
 proc readLaunchModeFor(preferences:ApplicationPreferences; requested:string;
-                       implicitDefault=false):string =
+                       implicitDefault=false; defaultRenderer="opengl"):string =
+  let fallbackReject = preferences.fallbackRejectedFor(defaultRenderer, launchModeFromName(requested))
   readLaunchMode(requested,implicitDefault,preferences.accelerationAllowed(),
-    preferences.gpuFallbackReject(),preferences.disabledActions)
+    fallbackReject,preferences.disabledActions)
 
 const policyAnchor="__INSTALLER_PATH_DIR_USR__"
 const policyRoot="__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps"
@@ -378,7 +388,7 @@ proc prepareSessionReentry*(app,requested:string):string =
     "__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps",app)
   if not validPolicyRevision(preferences.policyRevision):reject()
   let selected = admittedMode(preferences,profile,requested)
-  let mode=readLaunchModeFor(preferences,selected,requested=="auto")
+  let mode=readLaunchModeFor(preferences,selected,requested=="auto",profile.defaultRenderer)
   if profile.requiredRuntimeFiles.len>0:
     var owner=systemOwnerUid("__INSTALLER_PATH_DIR_USR__")
     if owner!=0'u32:reject()
@@ -540,7 +550,7 @@ proc resolveDesktopLaunch*(desktopId, action: string): string =
       let checkMode = if profileOverride == "ephemeral": "temporary" else: gpuMode
       discard admittedMode(preferences, profile, checkMode)
       if gpuMode in ["intel", "nvidia"]:
-        discard readLaunchModeFor(preferences, gpuMode)
+        discard readLaunchModeFor(preferences, gpuMode, false, profile.defaultRenderer)
       if webappRegisteredRaw(account.home.cstring, appId.cstring, account.uid) != 1:
         reject()
       assertSessionOpen(account)
@@ -574,9 +584,9 @@ proc resolveDesktopLaunch*(desktopId, action: string): string =
   # A stale generated Actions list never authorizes a disabled action.
   let preferences=applicationPreferences(policyAnchor,policyRoot,app)
   if requested!="auto":
-    discard readLaunchModeFor(preferences,admittedMode(preferences,profile,requested))
+    discard readLaunchModeFor(preferences,admittedMode(preferences,profile,requested),false,profile.defaultRenderer)
   else:
-    discard readLaunchModeFor(preferences,admittedMode(preferences,profile,"auto"),true)
+    discard readLaunchModeFor(preferences,admittedMode(preferences,profile,"auto"),true,profile.defaultRenderer)
   assertSessionOpen(account)
   app & "\t" & requested
 
@@ -603,7 +613,7 @@ proc desktopActionPolicy*(apps: openArray[string]): string =
     for mode in visibleExplicitModes(preferences,profile) * available:
       try:
         discard resolveHardwareMode(hardwareDefaults,modeNames[ord(mode)],false,
-          preferences.accelerationAllowed(),preferences.gpuFallbackReject(),
+          preferences.accelerationAllowed(),preferences.fallbackRejectedFor(profile.defaultRenderer,mode),
           preferences.disabledActions)
         actions.add(desktopActionNames[ord(mode)-1])
       except ValueError:
@@ -650,7 +660,7 @@ proc desktopLauncherPolicy*(entries: openArray[string]): string =
         try:
           discard resolveHardwareMode(hardwareDefaults,
             admittedGenericMode(prefs,modeNames[ord(mode)]),false,
-            prefs.accelerationAllowed(),prefs.gpuFallbackReject(),prefs.disabledActions)
+            prefs.accelerationAllowed(),prefs.fallbackRejectedFor("opengl",mode),prefs.disabledActions)
           actions.add(desktopActionNames[ord(mode)-1])
         except ValueError:discard
     except ValueError, OSError:
@@ -672,7 +682,7 @@ proc prepareTorrentMode*(requested:string):string =
   if profile.normalBackend!=backendDedicatedTorrent: reject()
   let preferences=applicationPreferences("__INSTALLER_PATH_DIR_USR__",
     "__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps","qbittorrent")
-  let mode=readLaunchModeFor(preferences,admittedMode(preferences,profile,requested),requested=="auto")
+  let mode=readLaunchModeFor(preferences,admittedMode(preferences,profile,requested),requested=="auto",profile.defaultRenderer)
   if (mode != "launch" and mode != "intel" and mode != "nvidia"): reject()
   var source=initTable[string,string]()
   for name,value in envPairs():

@@ -1066,14 +1066,15 @@ proc allocatePrivateServices*(candidate:CandidateGeneration; plane:DataPlanePlan
   if tcp>0:sessions=min(sessions,budget[capTcpSessions] div tcp)
   if udp>0:
     sessions=min(sessions,budget[capUdpAssociations] div udp)
-    # Reserve the physical UDP cookie lanes for the proxy, probe and
+    # Reserve the physical UDP cookie lanes for the proxy (2 rows per UDP
+    # socket: primary cookie + secondary mn_relay_port_key), probe and
     # selected UDP engines. Their nofile allowances already own the
     # corresponding descriptors. Immutable tuple rows are separately
     # checked by the exact BPF preparation before its first mutation.
-    let fixedRows=80+64*udp
+    let fixedRows=144+64*udp
     let freeRows=budget[capBpfMapEntries]-floor[capBpfMapEntries]
     check(freeRows>=fixedRows,"proxy.resources","private UDP cookie floor unavailable")
-    sessions=min(sessions,(freeRows-fixedRows) div (5*(n+udp)))
+    sessions=min(sessions,(freeRows-fixedRows) div (5*(2*n+udp)))
   check(sessions>0,"proxy.resources","no positive session allocation for every configured engine")
   let total=n*sessions
   # Split the available non-BPF memory in page-aligned hard limits.

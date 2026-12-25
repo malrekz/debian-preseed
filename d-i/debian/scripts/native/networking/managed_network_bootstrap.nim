@@ -113,7 +113,7 @@ proc dns6Claims(host:ServicePin; address:string; receipt:uint64):seq[ResourceCla
   result[1].objectId=receipt shr 32
 
 proc dns6OwnershipRaw(ns:cint; device,inode:uint64; ula:ptr uint8; receipt:ptr uint64;
-                      watch,mode:cint; deadline:int64):cint {.importc:"mn_dns_service6_ownership".}
+                      watch,mode:cint; deadline:int64):cint {.importc:"mn_dns_service6_ownership", cdecl.}
 
 proc dns6Ownership(host:ServicePin; address:string; receipt:var uint64;
                    watch,mode:cint; deadline:int64):bool =
@@ -124,7 +124,7 @@ proc dns6Ownership(host:ServicePin; address:string; receipt:var uint64;
 
 proc dns6ProbeRetireRaw(ns:cint; device,inode:uint64; ula:ptr uint8; receipt:uint64;
                         localPort,privacyPort:cuint; deadline:int64):cint
-  {.importc:"mn_dns_service6_retire_probes".}
+  {.importc:"mn_dns_service6_retire_probes", cdecl.}
 
 proc retireDns6ProbeFlows(host:ServicePin; address:string; receipt:uint64;
                           ports:array[2,int]; deadline:int64):bool =

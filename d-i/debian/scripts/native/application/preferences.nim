@@ -74,6 +74,7 @@ const
   offWindowId = 173
   offPortalServicesExt = 302
   offNetAllowedPresent = 304
+  offOverlayFlags = 305
 
   modeNames* = ["auto", "launch", "intel", "nvidia", "pure-privacy", "temporary"]
   desktopActionNames* = ["Launch", "IntelAccelerated", "NvidiaAccelerated",
@@ -196,6 +197,7 @@ type
     dbusMprisApp*: string
     portalServices*: array[PortalService, GateState]
     restrictedDbus*, enabledDbus*: set[DbusPermission]
+    dbusExplicitInOverlay*, peripheralDenyExplicitInOverlay*: bool
     diagnostics*: DiagnosticsPreferences
 
 proc evaluateRaw(mapping: cint; first: cstring; firstSize: csize_t;
@@ -431,6 +433,10 @@ proc accelerationAllowed*(preferences: ApplicationPreferences): bool {.inline.} 
 proc gpuFallbackReject*(preferences: ApplicationPreferences): bool {.inline.} =
   preferences.graphics.gpuFallback == gpuFallbackReject
 
+proc fallbackRejectedFor*(preferences: ApplicationPreferences; defaultRenderer: string;
+                          mode: LaunchMode): bool {.inline.} =
+  not preferences.effectiveGraphics(defaultRenderer, mode).fallbackSoftware
+
 proc rendererName*(r: GraphicsRenderer): string {.inline.} =
   case r
   of rendererUnset, rendererAuto: "auto"
@@ -509,10 +515,15 @@ proc preferencesFromSource*(defaults, application: string;
   if values[offGfxReserved] != 0 or values[71] != 0: reject()
   for i in 93..95:
     if values[i] != 0: reject()
-  for i in 305..<prefVarOffset:
+  for i in 306..<prefVarOffset:
     if values[i] != 0: reject()
   for i in usedBytes..<preferenceOutputSize:
     if values[i] != 0: reject()
+
+  let overlayFlags = values[offOverlayFlags]
+  if (overlayFlags and not 0x03'u8) != 0: reject()
+  result.dbusExplicitInOverlay = (overlayFlags and (1'u8 shl 0)) != 0
+  result.peripheralDenyExplicitInOverlay = (overlayFlags and (1'u8 shl 1)) != 0
 
   result.scope = scope
   result.identity = identity
@@ -1085,7 +1096,8 @@ proc dbusConsistent(preferences: ApplicationPreferences; profile: AppProfile;
   if preferences.dbusGates[dbusPortals] == gateFalse:
     for ps in PortalService:
       if preferences.portalServices[ps] == gateTrue: return false
-  if preferences.dbusGates[dbusNotifications] == gateFalse and
+  if profile.family != familyWpe and
+      preferences.dbusGates[dbusNotifications] == gateFalse and
       preferences.portalServices[portalNotification] == gateTrue:
     return false
   if preferences.dbusGates[dbusMediaPlayer] == gateTrue and
@@ -1104,7 +1116,8 @@ proc dbusConsistent(preferences: ApplicationPreferences; profile: AppProfile;
       preferences.portalServices[portalCamera] == gateTrue:
     return false
   if profile.normalBackend == backendDirect and mode != "temporary" and
-      preferences.hasDbusOverrides():
+      (if preferences.scope == prefScopeNamed: preferences.dbusExplicitInOverlay
+       else: preferences.hasDbusOverrides()):
     return false
   result = true
 
@@ -1124,8 +1137,11 @@ proc resourcePreferencesAllowed(preferences: ApplicationPreferences; profile: Ap
   # direct execution cannot enforce.
   if profile.normalBackend == backendDirect and mode != "temporary":
     if profile.id != "help":
-      for r in [resCamera, resUsb, resUsbHotplug, resHidraw, resGameDevices, resRemovableMedia]:
-        if preferences.resources[r] == gateFalse: return false
+      if preferences.scope == prefScopeNamed:
+        if preferences.peripheralDenyExplicitInOverlay: return false
+      else:
+        for r in [resCamera, resUsb, resUsbHotplug, resHidraw, resGameDevices, resRemovableMedia]:
+          if preferences.resources[r] == gateFalse: return false
     if profile.id == "help" and preferences.network.enabled == gateTrue:
       return false
   if profile.id == "qbittorrent" and profile.normalBackend == backendDedicatedTorrent and
@@ -1303,6 +1319,42 @@ proc preferencesSelfTest*(): bool =
   let supported = AppProfile(id: "future-app", family: familyChromium, scope: scopeManaged,
                              normalBackend: backendPersistent, purePrivacy: true,
                              defaultRenderer: "opengl")
+  let directProfile = AppProfile(id: "agenda", family: familyGtk, scope: scopeManaged,
+                                 normalBackend: backendDirect, purePrivacy: false,
+                                 defaultRenderer: "cairo")
+  let namedDefaultsWithSandbox =
+    "return {schema=2, named={mode='intel', storage={mode='persistent', document_portal=true}, " &
+    "resources={camera=false, usb=false}, dbus={portals=true, portal_services={['org.freedesktop.portal.Documents']=true}, " &
+    "services={['org.freedesktop.Notifications']=true}}}}"
+  let directClean = preferencesFromSource(namedDefaultsWithSandbox,
+    "return {schema=2, mode='launch', graphics={acceleration=true, renderer='cairo', gpu_fallback='software'}, storage={mode='account'}}",
+    prefScopeNamed, "agenda", true)
+  if directClean.dbusExplicitInOverlay or directClean.peripheralDenyExplicitInOverlay or
+      not modeAllowed(directClean, directProfile, modeLaunch): return false
+  let directBadDbus = preferencesFromSource(namedDefaultsWithSandbox,
+    "return {schema=2, mode='launch', storage={mode='account'}, dbus={portals=true}}",
+    prefScopeNamed, "agenda", true)
+  if not directBadDbus.dbusExplicitInOverlay or modeAllowed(directBadDbus, directProfile, modeLaunch):
+    return false
+  let directBadPeriph = preferencesFromSource(namedDefaultsWithSandbox,
+    "return {schema=2, mode='launch', storage={mode='account'}, resources={camera=false}}",
+    prefScopeNamed, "agenda", true)
+  if not directBadPeriph.peripheralDenyExplicitInOverlay or modeAllowed(directBadPeriph, directProfile, modeLaunch):
+    return false
+  let wpeProfile = AppProfile(id: "webapp", family: familyWpe, scope: scopeManaged,
+                              normalBackend: backendPersistent, purePrivacy: false,
+                              defaultRenderer: "opengl")
+  let wpePortalNotify = preferencesFromSource(namedDefaultsWithSandbox,
+    "return {schema=2, dbus={portals=true, portal_services={['org.freedesktop.portal.Notification']=true}, services={['org.freedesktop.Notifications']=false}}}",
+    prefScopeNamed, "webapp", true)
+  if not modeAllowed(wpePortalNotify, wpeProfile, modeIntel) or
+      modeAllowed(wpePortalNotify, supported, modeIntel): return false
+  let autoPrivacy = preferencesFromSource(defaults,
+    "return {schema=2, actions={PurePrivacy=true}, graphics={acceleration=true, renderer='auto', gpu_fallback='software'}}")
+  if not modeAllowed(autoPrivacy, supported, modePurePrivacy): return false
+  let glPrivacy = preferencesFromSource(defaults,
+    "return {schema=2, actions={PurePrivacy=true}, graphics={acceleration=true, renderer='opengl', gpu_fallback='software'}}")
+  if modeAllowed(glPrivacy, supported, modePurePrivacy): return false
   let vulkanPref = preferencesFromSource(defaults,
     "return {schema=2, graphics={acceleration=true, renderer='vulkan', gpu_fallback='software'}}")
   if not modeAllowed(vulkanPref, supported, modeIntel): return false

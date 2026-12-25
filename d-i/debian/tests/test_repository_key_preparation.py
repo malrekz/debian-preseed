@@ -102,7 +102,10 @@ offline_apt_target_https_key() {
     case "$scenario:$3" in
       target:20|wayscriber:40) printf 'verified-key\n' >"$2"; return 0 ;;
       interrupted:20) return 76 ;;
-      *) return 1 ;;
+      *)
+        printf 'repository key HTTPS acquisition failed: URLError\n' >&2
+        return 1
+        ;;
     esac
 }
 source_http_get() {
@@ -236,12 +239,14 @@ class RepositoryKeyPreparationTests(unittest.TestCase):
     def test_ordinary_installer_fallback_uses_original_url(self):
         result = self.invoke(FALLBACK, URL+"alpha", "installer")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
         self.assertEqual(self.lines("fetches"),
                          [f"target|{URL}alpha|20|8", f"installer|{URL}alpha"])
 
     def test_wayscriber_has_its_own_bounded_fallback(self):
         result = self.invoke(FALLBACK, WAYSCRIBER, "wayscriber")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
         self.assertEqual(self.lines("fetches"),
                          [f"target|{WAYSCRIBER}|20|8",
                           f"installer|{WAYSCRIBER}", f"target|{WAYSCRIBER}|40|15"])
@@ -249,8 +254,15 @@ class RepositoryKeyPreparationTests(unittest.TestCase):
     def test_ordinary_key_failure_never_uses_wayscriber_endpoint(self):
         result = self.invoke(FALLBACK, URL+"alpha", "wayscriber")
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("repository key HTTPS acquisition failed: URLError", result.stderr)
         self.assertEqual(self.lines("fetches"),
                          [f"target|{URL}alpha|20|8", f"installer|{URL}alpha"])
+
+    def test_target_https_key_uses_bounded_multi_address_retry(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn("class BoundedHTTPSConnection", source)
+        self.assertIn("socket.getaddrinfo(self.host, self.port", source)
+        self.assertIn("for attempt in range(2):", source)
 
     def test_interrupted_transport_does_not_start_fallback(self):
         result = self.invoke(FALLBACK, URL+"alpha", "interrupted")

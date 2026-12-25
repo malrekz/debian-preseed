@@ -1112,10 +1112,26 @@ proc projectGenericGraphics*(kind,mode:string; payload:var seq[string]; index:in
         vulkan = effGfx.vulkan, vulkanIcd = vulkanIcd):
       if not effGfx.videoDecode and name in ["LIBVA_DRIVER_NAME","NVD_BACKEND"]: continue
       fields[name]=value.getStr()
+    if effGfx.vulkan:
+      fields["ANGLE_DEFAULT_PLATFORM"]="vulkan"
+      fields["GSK_RENDERER"]="vulkan"
+      fields.del("GDK_DISABLE")
+      fields["QT_OPENGL"]="desktop"
+      fields["QSG_RHI_BACKEND"]="vulkan"
+      fields["SDL_RENDER_DRIVER"]="vulkan"
+      fields["WGPU_BACKEND"]="vulkan"
   elif (not effGfx.acceleration) or (effGfx.renderer in ["software","cairo"]) or
       (not effGfx.opengl and not effGfx.vulkan):
     fields["LIBGL_ALWAYS_SOFTWARE"]="1"
     fields["MOZ_WEBRENDER_SOFTWARE"]="1"
+    fields["GSK_RENDERER"]="cairo"
+    fields["GDK_DISABLE"]="vulkan,gl,egl"
+    fields["QT_OPENGL"]="software"
+    fields["QT_QUICK_BACKEND"]="software"
+    fields["QSG_RHI_BACKEND"]="software"
+    fields["SDL_RENDER_DRIVER"]="software"
+    fields.del("ANGLE_DEFAULT_PLATFORM")
+    fields.del("WGPU_BACKEND")
   fields["QTWEBENGINE_CHROMIUM_FLAGS"]=genericQtFlags(
     (if useHw: selection else: GpuSelection()),gpuRoots.dev,useHw,effGfx.renderer)
 
@@ -1159,8 +1175,11 @@ proc submitGeneric*(kind,mode,sourceExecutable,desktopId,requested:string; waite
       except ValueError:
         if not gfx.fallbackSoftware: raise
     if gfx.acceleration and not selection.available:
-      if not gfx.fallbackSoftware and mode in ["intel","nvidia"]: reject()
+      if not gfx.fallbackSoftware and (mode in ["intel","nvidia"] or gfx.explicitRenderer): reject()
       gfx.acceleration = false
+      gfx.opengl = false
+      gfx.vulkan = false
+      gfx.renderer = "software"
       gfx.videoDecode = false
       gfx.videoEncode = false
       gfx.webgpu = false
@@ -1174,7 +1193,9 @@ proc submitGeneric*(kind,mode,sourceExecutable,desktopId,requested:string; waite
     var forwarded: seq[string]
     for name in fields.keys:
       if name == "LABWC_CONFIGURED_ENVIRONMENT_NAMES" or name == "LABWC_PID" or
-          name in genericForbidden or name.startsWith("LD_") or name.startsWith("BASH_FUNC_") or
+          name in genericForbidden or name in ["LABWC_WAYBAR_STATE_BUTTON",
+            "LABWC_WAYBAR_ACTION_ID", "LABWC_TERMINAL_TITLE"] or
+          name.startsWith("LD_") or name.startsWith("BASH_FUNC_") or
           name.startsWith("LABWC_PAYLOAD_") or
           (name.startsWith("DBUS_") and name != "DBUS_SESSION_BUS_ADDRESS"):
         continue

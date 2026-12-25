@@ -124,10 +124,11 @@
 #define OFF_PORTAL_SERVICES_EXT 302U
 #define PORTAL_SERVICE_EXT_COUNT 2U
 #define OFF_NET_ALLOWED_PRESENT 304U
+#define OFF_OVERLAY_FLAGS 305U
 
 /* Keep the fixed ABI sizes consistent with their maximum admitted data. */
 _Static_assert(OFF_WINDOW_ID + WINDOW_SIZE <= OFF_PORTAL_SERVICES_EXT, "preference header layout");
-_Static_assert(OFF_NET_ALLOWED_PRESENT + 1U <= PREF_VAR_OFFSET, "extended preference header layout");
+_Static_assert(OFF_OVERLAY_FLAGS + 1U <= PREF_VAR_OFFSET, "extended preference header layout");
 _Static_assert(OFF_PORTAL_SERVICES + PORTAL_SERVICE_COUNT <= OFF_DIAG_ENABLED, "portal services layout");
 _Static_assert(MAP_OUTPUT_SIZE >= DESKTOP_ID_LIMIT + 1U, "desktop identity frame");
 _Static_assert(ALIAS_OUTPUT_SIZE >= 1U + ARG_COUNT_LIMIT * (DESKTOP_ID_LIMIT + 1U),
@@ -764,7 +765,7 @@ static void parse_network(lua_State *s, pref_state *st, int application) {
     }
 }
 
-static void parse_resources(lua_State *s, pref_state *st) {
+static void parse_resources(lua_State *s, pref_state *st, int application) {
     static const char *const names[RESOURCE_COUNT] = {
         "camera", "usb", "usb_hotplug", "hidraw", "game_devices",
         "gpu_devices", "screen_capture", "printing", "removable_media",
@@ -780,12 +781,15 @@ static void parse_resources(lua_State *s, pref_state *st) {
         for (i = 0; i < RESOURCE_COUNT; ++i)
             if (equals(s, -2, names[i])) break;
         if (i == RESOURCE_COUNT) fail();
-        st->header[OFF_RESOURCES + i] = parse_gate(s);
+        unsigned char gate = parse_gate(s);
+        st->header[OFF_RESOURCES + i] = gate;
+        if (application && gate == GATE_FALSE && (i <= 4U || i == 8U))
+            st->header[OFF_OVERLAY_FLAGS] |= (1U << 1);
         lua_pop(s, 1);
     }
 }
 
-static void parse_portal_services(lua_State *s, pref_state *st) {
+static void parse_portal_services(lua_State *s, pref_state *st, int application) {
     static const char *const names[PORTAL_SERVICE_COUNT + PORTAL_SERVICE_EXT_COUNT] = {
         "org.freedesktop.portal.FileChooser",
         "org.freedesktop.portal.Documents",
@@ -813,11 +817,12 @@ static void parse_portal_services(lua_State *s, pref_state *st) {
             st->header[OFF_PORTAL_SERVICES + i] = gate;
         else
             st->header[OFF_PORTAL_SERVICES_EXT + (i - PORTAL_SERVICE_COUNT)] = gate;
+        if (application) st->header[OFF_OVERLAY_FLAGS] |= (1U << 0);
         lua_pop(s, 1);
     }
 }
 
-static void parse_dbus_services(lua_State *s, pref_state *st) {
+static void parse_dbus_services(lua_State *s, pref_state *st, int application) {
     static const char *const fixed_names[5] = {
         "org.freedesktop.Notifications",
         "org.freedesktop.secrets",
@@ -854,11 +859,12 @@ static void parse_dbus_services(lua_State *s, pref_state *st) {
             st->header[OFF_DBUS + 6U] = parse_gate(s);
             st->header[OFF_DBUS_MPRIS_APP] = (unsigned char)m;
         }
+        if (application) st->header[OFF_OVERLAY_FLAGS] |= (1U << 0);
         lua_pop(s, 1);
     }
 }
 
-static void parse_dbus(lua_State *s, pref_state *st) {
+static void parse_dbus(lua_State *s, pref_state *st, int application) {
     require_table(s);
     int table = lua_gettop(s);
     unsigned count = 0;
@@ -867,10 +873,11 @@ static void parse_dbus(lua_State *s, pref_state *st) {
         if (++count > 3U) fail();
         if (equals(s, -2, "portals")) {
             st->header[OFF_DBUS] = parse_gate(s);
+            if (application) st->header[OFF_OVERLAY_FLAGS] |= (1U << 0);
         } else if (equals(s, -2, "portal_services")) {
-            parse_portal_services(s, st);
+            parse_portal_services(s, st, application);
         } else if (equals(s, -2, "services")) {
-            parse_dbus_services(s, st);
+            parse_dbus_services(s, st, application);
         } else fail();
         lua_pop(s, 1);
     }
@@ -1026,9 +1033,9 @@ static void parse_group_table(lua_State *state, int table_idx, pref_state *st,
         } else if (equals(state, -2, "network")) {
             parse_network(state, st, application);
         } else if (equals(state, -2, "resources")) {
-            parse_resources(state, st);
+            parse_resources(state, st, application);
         } else if (equals(state, -2, "dbus")) {
-            parse_dbus(state, st);
+            parse_dbus(state, st, application);
         } else if (equals(state, -2, "diagnostics")) {
             parse_diagnostics(state, st);
         } else if (equals(state, -2, "transient")) {

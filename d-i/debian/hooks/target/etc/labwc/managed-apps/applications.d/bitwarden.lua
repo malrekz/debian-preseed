@@ -19,7 +19,7 @@ return {
   },
   graphics = {
     acceleration = true,
-    renderer = "opengl",
+    renderer = "auto",
     video_decode = false,
     video_encode = false,
     webgl = true,

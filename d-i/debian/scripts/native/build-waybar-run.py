@@ -2724,7 +2724,7 @@ def appearance_smoke(release, work, kind):
             }
             if result.stderr in tags:
                 reason = '; check=' + tags[result.stderr]
-        elif kind in ('managed-veth-broker', 'managed-network-validate'):
+        elif kind in ('managed-veth-broker', 'managed-network-validate', 'app-launcher'):
             prefix = f'{kind} self-test: '.encode('ascii')
             if result.stderr.startswith(prefix) and result.stderr.endswith(b'\n'):
                 names = result.stderr[len(prefix):-1].split(b',')

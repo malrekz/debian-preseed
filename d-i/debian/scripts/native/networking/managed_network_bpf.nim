@@ -100,6 +100,7 @@ static:
   doAssert sizeof(BpfOwnerValue)==128
   doAssert sizeof(BpfSocketCap)==72
   doAssert sizeof(HostSocketReceipt)==64
+{.push cdecl.}
 proc rateSelfTestRaw():cint {.importc:"mn_bpf_rate_selftest".}
 proc loadRaw(data:pointer; size:csize_t; owners,addresses,ports,socketCaps,socketIds,config:uint32):pointer {.importc:"mn_bpf_load".}
 proc closeRaw(pool:pointer) {.importc:"mn_bpf_close".}
@@ -144,6 +145,7 @@ proc recoveryAbsentRaw(kind:cuint; id:uint32):cint {.importc:"mn_bpf_recovery_ab
 proc objectPresenceRaw(kind:cuint; id:uint32):cint {.importc:"mn_bpf_object_presence".}
 proc recoveryGateRaw(cg:cint; device,id:uint64; hook,linkId,programId:cuint;
                      maps:ptr uint32; retire:cint; deadline:int64):cint {.importc:"mn_bpf_recovery_gate".}
+{.pop.}
 
 proc revokeRecoveredBpfGate*(pin:BpfOwnerPin; hook:int; linkId,programId:uint64;
                              maps:array[maxBpfMaps,uint32]; deadline:int64):cint =
@@ -667,6 +669,13 @@ proc privateServiceBpfSpecs*(firewall:FirewallCatalog; acl:ProxyAcl; plane:DataP
         mappedV4Loopback=(not ingress.ipv6Ready)))
     else:reject("firewall.bpf","foreign private engine role")
 
+proc ownerSocketMapRows(value:BpfOwnerValue):int {.inline.} =
+  ## Private UDP proxy relays insert a secondary mn_relay_port_key entry per
+  ## bound UDP socket in mn_post4/mn_post6 alongside the primary cookie row.
+  result=int(value.socketLimit)
+  if (value.listenerChannels and 0xf0'u8)==privateProxyRole:
+    result+=int(value.udpLimit)
+
 proc privateServiceBpfRequirement*(firewall:FirewallCatalog;
                                    specs:openArray[PrivateServiceBpfSpec]):ResourceBudget =
   result=privateServiceBpfFloor(firewall,int64(specs.len))
@@ -675,7 +684,7 @@ proc privateServiceBpfRequirement*(firewall:FirewallCatalog;
   for spec in specs:
     check(validPrivateServiceValue(spec.value),"firewall.bpf","invalid private service role")
     let index=compileBpfTupleIndex(spec.projection,1'u64,1048576)
-    result[capBpfMapEntries]+=int64(index.addresses.len+index.ports.len)+int64(spec.value.socketLimit)
+    result[capBpfMapEntries]+=int64(index.addresses.len+index.ports.len)+int64(ownerSocketMapRows(spec.value))
     result[capRxBytes]+=int64(spec.value.rxBytes)
     result[capTxBytes]+=int64(spec.value.txBytes)
     result[capRxPackets]+=int64(spec.value.rxPackets)
@@ -699,7 +708,7 @@ proc bpfReservationCharge*(pool:BpfPool; generation:string;
 
 proc retainedOwnerMapUse(owner:BpfOwnerReceipt):array[maxBpfMaps,int] =
   [1,owner.index.addresses.len,owner.index.ports.len,
-    ord(meteredQuota(owner.policy)),int(owner.policy.socketLimit)]
+    ord(meteredQuota(owner.policy)),ownerSocketMapRows(owner.policy)]
 
 proc retainedPoolAccountingMatches(pool:BpfPool):bool =
   ## Partial attempts retain their full reservation until exact retirement.
@@ -712,7 +721,7 @@ proc retainedPoolAccountingMatches(pool:BpfPool):bool =
   for id,owner in pool.owners:
     if owner==nil or id==0 or owner.pin.id!=id or owner.policy.scope!=owner.index.scope or
         owner.policy.scope==default(array[8,uint8]) or
-        owner.policy.socketLimit>uint32(maxSocketRows):return false
+        ownerSocketMapRows(owner.policy)>maxSocketRows:return false
     let needs=retainedOwnerMapUse(owner)
     var entries=0'i64
     for i in 0..<maxBpfMaps:
@@ -799,7 +808,7 @@ proc stageOwnerBpf(ledger:ResourceLedger; pool:BpfPool; pin:BpfOwnerPin; project
           (value.socketLimit>0 and value.listenerChannels==0))
   check(listenerValid and relatedValid and
     value.hostLocal<=1 and (value.hostLocal==0 or value.socketLimit>0) and
-    value.socketLimit<=uint32(maxSocketRows) and
+    ownerSocketMapRows(value)<=maxSocketRows and
     value.tcpLimit<=value.socketLimit and value.udpLimit<=value.socketLimit and
     uint64(value.tcpLimit)+uint64(value.udpLimit)>=uint64(value.socketLimit),
     "firewall.bpf","invalid socket quota capacity")
@@ -807,7 +816,7 @@ proc stageOwnerBpf(ledger:ResourceLedger; pool:BpfPool; pin:BpfOwnerPin; project
   # row from a previous owner of the same cgroup identity.
   check(socketScopeStateRaw(pool.handle,pin.id,unsafeAddr index.scope[0],0)==0,
     "firewall.bpf","fresh socket ownership not established")
-  let needs=[1,index.addresses.len,index.ports.len,ord(meteredQuota(value)),int(value.socketLimit)]
+  let needs=[1,index.addresses.len,index.ports.len,ord(meteredQuota(value)),ownerSocketMapRows(value)]
   var charge:ResourceBudget
   for i in 0..<maxBpfMaps:
     check(needs[i]<=pool.capacities[i]-pool.used[i],"firewall.bpf","shared capacity exhausted")
@@ -1280,7 +1289,7 @@ proc privateServiceBpfSelfTest*():bool =
       not bpfIndexAllows(udpTransparent,loopback,fpTcp,3129) or
       bpfIndexAllows(udpTransparent,loopback,fpUdp,53000):return false
   let charge=privateServiceBpfRequirement(firewall,specs)
-  var mapRows=8'i64+128+16+96
+  var mapRows=8'i64+128+128+16+96
   for i,spec in specs:
     let index=compileBpfTupleIndex(spec.projection,uint64(i+1),128)
     mapRows+=int64(index.addresses.len+index.ports.len)
@@ -1516,8 +1525,11 @@ proc publishLiveRelay*(pool:BpfPool; proxy,engine:BpfOwnerReceipt;
       clientCookie==relayCookie or controlCookie in [clientCookie,relayCookie] or
       clientPort==0 or relayPort==0 or clientPort==relayPort or
       token==0 or token>maxLiveRelayToken:return false
+  let allowMappedEngine = (engine.policy.relatedErrors and privateMappedV4Loopback)!=0
   let allowMappedProxy = (proxy.policy.relatedErrors and privateMappedV4Loopback)!=0
-  if privateUdpCookieRaw(pool.handle,engine.pin.id,unsafeAddr engine.policy.scope[0],clientCookie,2)!=0 or
+  if (privateUdpCookieRaw(pool.handle,engine.pin.id,unsafeAddr engine.policy.scope[0],clientCookie,2)!=0 and
+       (not allowMappedEngine or
+        privateUdpCookieRaw(pool.handle,engine.pin.id,unsafeAddr engine.policy.scope[0],clientCookie,10)!=0)) or
       (privateUdpCookieRaw(pool.handle,proxy.pin.id,unsafeAddr proxy.policy.scope[0],relayCookie,2)!=0 and
        (not allowMappedProxy or
         privateUdpCookieRaw(pool.handle,proxy.pin.id,unsafeAddr proxy.policy.scope[0],relayCookie,10)!=0)):

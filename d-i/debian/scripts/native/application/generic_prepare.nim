@@ -236,7 +236,7 @@ proc applyGraphics(fields:var Table[string,string]; mode:string;
   var vulkanSelection = GpuSelection()
   var vulkanIcd = ""
   if not software and gfx.vulkan:
-    let probeMode = if mode in ["intel", "nvidia"]: mode else: "intel"
+    let probeMode = if mode in ["launch", "intel", "nvidia"]: mode else: "launch"
     try:
       vulkanSelection = discoverGpu(probeMode, roots, gpuOwner)
     except ValueError:
