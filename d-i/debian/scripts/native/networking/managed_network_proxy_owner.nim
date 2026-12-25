@@ -812,6 +812,36 @@ proc awaitRelayState(context:ProxyProbeContext; control,index:cint; wanted:cint;
         eventDrainRaw(4)!=0:return false
   false
 
+proc controlCurrent(context:ProxyProbeContext; controlReceipt:PrivateControlReceipt;
+                    allowMapped:bool):bool =
+  result=false
+  var observed=controlReceipt
+  result=inspectPrivateControlPair(context.probeUid,context.probeCgroup,
+    context.proxyUid,context.proxyCgroup,context.deadline,observed,allowMapped) and
+    observed==controlReceipt
+
+proc connectedTargetCurrent(context:ProxyProbeContext; controlReceipt:PrivateControlReceipt;
+                            allowMapped:bool; flow:SocksFlowProbe; target:ProxyTestTarget;
+                            connectCookie:var uint64):bool =
+  result=false
+  if not controlCurrent(context,controlReceipt,allowMapped): return
+  var observed=connectCookie
+  if connectBoundUnspecified(flow):
+    if tcpConnectedByOwnerRaw(($target.address).cstring,cuint(target.port),
+        context.proxyUid,context.proxyCgroup,context.deadline,addr observed)!=0:
+      return
+  else:
+    let bound=connectBoundEndpoint(flow)
+    if bound.port==0 or bound.address.family!=target.address.family: return
+    if tcpConnectedRaw(($bound.address).cstring,cuint(bound.port),($target.address).cstring,
+        cuint(target.port),context.proxyUid,context.proxyCgroup,context.deadline,addr observed)!=0:
+      return
+  if observed==0'u64 or observed==controlReceipt.listenerCookie or
+      observed==controlReceipt.clientCookie or observed==controlReceipt.acceptedCookie or
+      not controlCurrent(context,controlReceipt,allowMapped): return
+  connectCookie=observed
+  result=true
+
 proc flowExchange(control:cint; cookie,listenerCookie:uint64; context:ProxyProbeContext;
                   target:ProxyTestTarget; clientPort:uint16):bool =
   if (target.channel==channelUdp)!=(clientPort!=0):return false
@@ -842,28 +872,7 @@ proc flowExchange(control:cint; cookie,listenerCookie:uint64; context:ProxyProbe
   defer:cancel(flow)
   var verifiedPort=0
   var relayCookie,connectCookie:uint64
-  proc controlCurrent():bool =
-    var observed=controlReceipt
-    inspectPrivateControlPair(context.probeUid,context.probeCgroup,
-      context.proxyUid,context.proxyCgroup,context.deadline,observed,allowMapped) and
-      observed==controlReceipt
-  proc connectedTargetCurrent():bool =
-    if not controlCurrent(): return false
-    var observed=connectCookie
-    if connectBoundUnspecified(flow):
-      if tcpConnectedByOwnerRaw(($target.address).cstring,cuint(target.port),
-          context.proxyUid,context.proxyCgroup,context.deadline,addr observed)!=0:
-        return false
-    else:
-      let bound=connectBoundEndpoint(flow)
-      if bound.port==0 or bound.address.family!=target.address.family: return false
-      if tcpConnectedRaw(($bound.address).cstring,cuint(bound.port),($target.address).cstring,
-          cuint(target.port),context.proxyUid,context.proxyCgroup,context.deadline,addr observed)!=0:
-        return false
-    if observed in [0'u64,controlReceipt.listenerCookie,controlReceipt.clientCookie,
-        controlReceipt.acceptedCookie] or not controlCurrent():return false
-    connectCookie=observed
-    true
+
   var relayReceipt:ProbeRelayReceipt
   var relayIndex= -1.cint
   defer:
@@ -876,12 +885,12 @@ proc flowExchange(control:cint; cookie,listenerCookie:uint64; context:ProxyProbe
     of sfrPassed:
       if not verifySocksFlowCompletion(flow):return false
       if target.channel==channelTcp:
-        return connectCookie!=0 and connectedTargetCurrent() and verifySocksFlowCompletion(flow)
-      if verifiedPort==0 or relayIndex<0 or not controlCurrent() or
+        return connectCookie!=0 and connectedTargetCurrent(context,controlReceipt,allowMapped,flow,target,connectCookie) and verifySocksFlowCompletion(flow)
+      if verifiedPort==0 or relayIndex<0 or not controlCurrent(context,controlReceipt,allowMapped) or
           ownedSocketRaw(17,cuint(verifiedPort),
           context.proxyUid,context.proxyCgroup,context.deadline,addr relayCookie,allowMapped)!=0:return false
       if probeRelayTransitionRaw(context.receipt,cuint(relayIndex),2,3)!=0 or eventSignalRaw(3)!=0:return false
-      return awaitRelayState(context,control,relayIndex,4,relayReceipt) and controlCurrent() and
+      return awaitRelayState(context,control,relayIndex,4,relayReceipt) and controlCurrent(context,controlReceipt,allowMapped) and
         ownedSocketRaw(17,cuint(verifiedPort),context.proxyUid,context.proxyCgroup,
           context.deadline,addr relayCookie,allowMapped)==0 and verifySocksFlowCompletion(flow)
     of sfrFailed:return false
@@ -891,7 +900,7 @@ proc flowExchange(control:cint; cookie,listenerCookie:uint64; context:ProxyProbe
       # one actual outbound socket of the reserved local service.
       if target.channel==channelTcp and
           (connectBoundEndpoint(flow).port!=0 or connectBoundUnspecified(flow)) and
-          connectCookie==0 and not connectedTargetCurrent():return false
+          connectCookie==0 and not connectedTargetCurrent(context,controlReceipt,allowMapped,flow,target,connectCookie):return false
       let events=if flowResult(flow)==sfrNeedControlRead:POLLIN else:POLLOUT
       if waitRaw(control,cshort(events),-1,context.deadline)!=0:return false
     of sfrNeedUdpWrite,sfrNeedUdpRead:

@@ -432,6 +432,52 @@ class WebAppContractRegression(unittest.TestCase):
         app_aa = (TARGET / 'etc/apparmor.d/desktop/labwc-appearance').read_text(encoding='utf-8')
         self.assertIn('labwc-webapp-manager/style.css', app_aa)
 
+    def test_gpu_fallback_and_policy_self_test_contracts(self):
+        # Same-layer explicit fallback authorization in generic_prepare self-test
+        # and clean software-fallback stripping of stale GPU selectors.
+        gprep = (NATIVE / 'application/generic_prepare.nim').read_text(encoding='utf-8')
+        self.assertIn('rendererExplicitInOverlay = true', gprep)
+        self.assertIn('fallbackExplicitInOverlay = true', gprep)
+        self.assertIn('vkImplicitFallbackPrefs', gprep)
+        self.assertGreaterEqual(gprep.count('for name in gpuSelectorNames: fields.del(name)'), 2)
+
+        # Web app preparation and supervision treat both software and cairo as
+        # non-accelerated and guard discoverGpu() against fail-closed ValueError.
+        wprep = (NATIVE / 'application/webapp_prepare.nim').read_text(encoding='utf-8')
+        self.assertIn('in ["software", "cairo"]', wprep)
+        wsup = (NATIVE / 'application/webapp_supervisor.nim').read_text(encoding='utf-8')
+        self.assertIn('notin ["software", "cairo"]', wsup)
+        self.assertIn('managedPrefs.effectiveGraphics("opengl", managedMode)', wsup)
+        self.assertIn('except ValueError:\n        if fallbackReject: reject("required GPU unavailable")', wsup)
+
+        # All runtime application callers wrap discoverGpu() so explicit
+        # gpu_fallback = "software" works on hosts without matching GPU nodes.
+        nprep = (NATIVE / 'application/named_prepare.nim').read_text(encoding='utf-8')
+        self.assertIn('selection = discoverGpu(effective,gpuRoots,0)', nprep)
+        self.assertIn('if not gfx.fallbackSoftware: raise', nprep)
+        self.assertIn('if gfx.acceleration and effective in ["intel","nvidia"] and not selection.available:', nprep)
+        for rel in ('application/supervisor.nim', 'application/torrent_session.nim', 'session/dispatch.nim'):
+            text = (NATIVE / rel).read_text(encoding='utf-8')
+            self.assertIn('except ValueError:', text, rel)
+            self.assertIn('fallbackSoftware: raise', text, rel)
+
+        # webapp_supervisor imports native_app_capabilities for LaunchMode enums.
+        self.assertIn('native_app_capabilities', wsup)
+
+        # Non-capturing probe helpers in managed_network_proxy_owner.nim avoid
+        # nested-closure ClE_0 and uninitialized-result -Wmaybe-uninitialized
+        # diagnostics under GCC 16.
+        pown = (NATIVE / 'networking/managed_network_proxy_owner.nim').read_text(encoding='utf-8')
+        self.assertIn('proc controlCurrent(context:ProxyProbeContext;', pown)
+        self.assertIn('proc connectedTargetCurrent(context:ProxyProbeContext;', pown)
+        self.assertIn('connectCookie:var uint64):bool =\n  result=false\n', pown)
+        self.assertNotIn('proc controlCurrent():bool =', pown)
+        self.assertNotIn('proc connectedTargetCurrent():bool =', pown)
+
+        # Explicit C ABI calling convention on LuaJIT transfer_policy import.
+        dl = (NATIVE / 'transfer/download-manager.nim').read_text(encoding='utf-8')
+        self.assertIn('{.importc: "transfer_policy", cdecl.}', dl)
+
 
 if __name__ == '__main__':
     unittest.main()

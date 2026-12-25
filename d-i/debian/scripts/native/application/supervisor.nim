@@ -700,10 +700,14 @@ when not defined(configuredSupervisor):
     if not symlinkExists(resolverDestination) or expandFilename(resolverDestination)!=stubFile:reject()
     discard validateNamedIdentity(account,owner.plan.environment,false,false)
     let profile = profileFor(scopeManaged, owner.plan.app)
-    if preferences.accelerationAllowed() and owner.plan.mode == "intel":
-      graphics=discoverGpu(owner.plan.mode,gpuRoots,systemOwner)
+    let tmpGfx = preferences.effectiveGraphics(profile.defaultRenderer, modeIntel)
+    if tmpGfx.acceleration and owner.plan.mode == "intel":
+      try:
+        graphics=discoverGpu(owner.plan.mode,gpuRoots,systemOwner)
+      except ValueError:
+        if not tmpGfx.fallbackSoftware: raise
       if not graphics.available:
-        if preferences.gpuFallbackReject(): reject()
+        if not tmpGfx.fallbackSoftware: reject()
         owner.plan.mode = "launch"
     prepareGraphics(owner.plan,graphics,preferences,profile.defaultRenderer)
     let resources=temporaryBrowserTransfers(owner,account,systemOwner,preferences)
@@ -1006,8 +1010,12 @@ proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
         recordGraphics(account,owner.plan,graphics,preferences)
       elif plan.backend=="direct":
         stage="direct-resources"
-        if preferences.accelerationAllowed():
-          graphics = discoverGpu(plan.mode, gpuRoots, systemOwner)
+        let directGfx = preferences.effectiveGraphics(profile.defaultRenderer, supervisorModeEnum(plan.mode))
+        if directGfx.acceleration:
+          try:
+            graphics = discoverGpu(plan.mode, gpuRoots, systemOwner)
+          except ValueError:
+            if not directGfx.fallbackSoftware: raise
         prepareGraphics(owner.plan, graphics, preferences, profile.defaultRenderer)
         let resolverContent=workloadResolverContents(plan.brokerDns,
           (if plan.hostNetwork:"host" elif plan.online:"private" else:"isolated"),
@@ -1061,8 +1069,12 @@ proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
         let devices=discoverPeripheralMounts(profile,plan.backend,preferences,systemOwner)
         owner.plan.mounts.add(projectDeviceMounts(devices,profile,plan.backend,preferences))
         stage="graphics-preparation"
-        if plan.mode != "pure-privacy" and preferences.accelerationAllowed():
-          graphics = discoverGpu(plan.mode, gpuRoots, systemOwner)
+        let namedGfx = preferences.effectiveGraphics(profile.defaultRenderer, supervisorModeEnum(plan.mode))
+        if plan.mode != "pure-privacy" and namedGfx.acceleration:
+          try:
+            graphics = discoverGpu(plan.mode, gpuRoots, systemOwner)
+          except ValueError:
+            if not namedGfx.fallbackSoftware: raise
         prepareGraphics(owner.plan, graphics, preferences, profile.defaultRenderer)
         stage="resolver-preparation"
         let resolverContent=workloadResolverContents(plan.brokerDns,

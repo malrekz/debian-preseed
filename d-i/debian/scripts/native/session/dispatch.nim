@@ -783,12 +783,26 @@ proc runHelpReentry*(arguments: seq[string]) {.noreturn.} =
   if requestedDisplay.len == 0: reject()
   let display = admittedHelpDisplay(requestedDisplay, recoverActivationDisplay(address))
   discard runtimeSocket(account,display)
-  if preferences.accelerationAllowed() and admitted.mode in ["intel","nvidia"]:
-    let gpu = discoverGpu(admitted.mode,gpuRoots,0)
-    if gpu.available:
-      for name,value in gpuEnvironment(gpu,gpuRoots.dev,gpuRoots.egl):
-        if value.kind != JString: reject()
-        admitted.fields[name] = value.getStr()
+  if admitted.mode in ["intel","nvidia"]:
+    let helpMode = if admitted.mode == "nvidia": modeNvidia else: modeIntel
+    let helpGfx = preferences.effectiveGraphics(profile.defaultRenderer, helpMode)
+    if helpGfx.acceleration:
+      var gpu = GpuSelection()
+      try:
+        gpu = discoverGpu(admitted.mode,gpuRoots,0)
+      except ValueError:
+        if not helpGfx.fallbackSoftware: raise
+      if gpu.available:
+        for name,value in gpuEnvironment(gpu,gpuRoots.dev,gpuRoots.egl):
+          if value.kind != JString: reject()
+          admitted.fields[name] = value.getStr()
+      elif not helpGfx.fallbackSoftware:
+        reject()
+      else:
+        for name in gpuSelectorNames: admitted.fields.del(name)
+        admitted.fields["LIBGL_ALWAYS_SOFTWARE"] = "1"
+        admitted.fields["GSK_RENDERER"] = "cairo"
+        admitted.fields["GDK_DISABLE"] = "vulkan,gl,egl"
   var environment: seq[string]
   for name,value in admitted.fields:
     environment.add(name & "=" & value)
@@ -1138,9 +1152,12 @@ proc submitGeneric*(kind,mode,sourceExecutable,desktopId,requested:string; waite
       of "nvidia": modeNvidia
       else: modeLaunch
     var gfx = preferences.effectiveGraphics("opengl", modeVal)
-    let selection=if gfx.acceleration:
-      discoverGpu(mode,gpuRoots,systemOwnerUid(ownerAnchor))
-    else: GpuSelection()
+    var selection = GpuSelection()
+    if gfx.acceleration:
+      try:
+        selection = discoverGpu(mode,gpuRoots,systemOwnerUid(ownerAnchor))
+      except ValueError:
+        if not gfx.fallbackSoftware: raise
     if gfx.acceleration and not selection.available:
       if not gfx.fallbackSoftware and mode in ["intel","nvidia"]: reject()
       gfx.acceleration = false

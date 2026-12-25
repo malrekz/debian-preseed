@@ -250,6 +250,7 @@ proc applyGraphics(fields:var Table[string,string]; mode:string;
   fields["MOZ_ENABLE_WAYLAND"]="1"
   fields["QT_QPA_PLATFORM"]="wayland"
   if software:
+    for name in gpuSelectorNames: fields.del(name)
     fields["LIBGL_ALWAYS_SOFTWARE"]="1"
     fields["MOZ_WEBRENDER_SOFTWARE"]="1"
     fields["GSK_RENDERER"]="cairo"
@@ -334,9 +335,12 @@ proc temporaryCommand(account:DesktopAccount; kind:string; payload:seq[string];
   let accelMode = if preferences.accelerationAllowed(): "intel" else: "launch"
   let modeVal = if accelMode == "intel": modeIntel else: modeLaunch
   let gfx = preferences.effectiveGraphics("opengl", modeVal)
-  let selection = if gfx.acceleration:
-    discoverGpu("intel",gpuRoots,systemOwnerUid(anchor))
-  else: GpuSelection()
+  var selection = GpuSelection()
+  if gfx.acceleration:
+    try:
+      selection = discoverGpu("intel",gpuRoots,systemOwnerUid(anchor))
+    except ValueError:
+      if not gfx.fallbackSoftware: raise
   if gfx.acceleration and not selection.available and not gfx.fallbackSoftware: reject()
   var effectiveGfx = gfx
   if not selection.available:
@@ -534,17 +538,30 @@ proc genericPreparationSelfTest*():bool =
   vkRejectPrefs.graphics.acceleration = gateTrue
   vkRejectPrefs.graphics.renderer = rendererVulkan
   vkRejectPrefs.graphics.gpuFallback = gpuFallbackReject
+  vkRejectPrefs.graphics.rendererExplicitInOverlay = true
+  vkRejectPrefs.graphics.fallbackExplicitInOverlay = true
   var vkFields = initTable[string, string]()
   try:
     applyGraphics(vkFields, "intel", vkRejectPrefs, missingRoots, uint32(getuid()), uint32(getuid()))
     return false
   except ValueError: discard
+  var vkImplicitFallbackPrefs = vkRejectPrefs
+  vkImplicitFallbackPrefs.graphics.gpuFallback = gpuFallbackSoftware
+  vkImplicitFallbackPrefs.graphics.fallbackExplicitInOverlay = false
+  vkImplicitFallbackPrefs.graphics.fallbackExplicitInDefaults = true
+  vkFields.clear()
+  try:
+    applyGraphics(vkFields, "intel", vkImplicitFallbackPrefs, missingRoots, uint32(getuid()), uint32(getuid()))
+    return false
+  except ValueError: discard
   var vkFallbackPrefs = vkRejectPrefs
   vkFallbackPrefs.graphics.gpuFallback = gpuFallbackSoftware
   vkFields.clear()
+  vkFields["DRI_PRIME"] = "stale"
   applyGraphics(vkFields, "intel", vkFallbackPrefs, missingRoots, uint32(getuid()), uint32(getuid()))
   if vkFields.getOrDefault("GSK_RENDERER") != "cairo" or
-      vkFields.getOrDefault("LIBGL_ALWAYS_SOFTWARE") != "1":
+      vkFields.getOrDefault("LIBGL_ALWAYS_SOFTWARE") != "1" or
+      vkFields.hasKey("DRI_PRIME"):
     return false
   true
 

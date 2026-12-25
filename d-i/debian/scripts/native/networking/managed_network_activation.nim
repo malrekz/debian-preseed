@@ -1949,17 +1949,19 @@ proc recoveryOwnerIndex(journal:ActivationJournal; id:ReservationId; generation:
                         claims:openArray[ResourceClaim]):int =
   ## Complete receipts only. Unknown/partially acknowledged creation
   ## intents remain recoverable obligations, never deletion authority.
-  if journal.phase!=apRecovery or id==0 or not digest(generation):return -1
   result= -1
+  if journal.phase!=apRecovery or id==0 or not digest(generation):return
   for i,row in journal.rows:
     let physical=recoveryPhysicalOwner(journal,row)
     if physical.id!=id:continue
     if result>=0 or physical.generation!=generation or row.infrastructure!=infrastructure or
         (if infrastructure:row.infrastructureKind!=kind else:row.owner!=owner):return -1
     let fresh=row.decision==rdCreate or row.replacement!=0
-    let expected=if fresh:row.newClaims else:row.oldClaims
-    if expected.len==0 or (fresh and expected.len!=row.intents.len) or
-        claimInventory(expected)!=claimInventory(claims):return -1
+    if fresh:
+      if row.newClaims.len==0 or row.newClaims.len!=row.intents.len or
+          claimInventory(row.newClaims)!=claimInventory(claims):return -1
+    else:
+      if row.oldClaims.len==0 or claimInventory(row.oldClaims)!=claimInventory(claims):return -1
     result=i
 
 proc recoveryOwnerReceiptMatches*(journal:ActivationJournal; id:ReservationId; generation:string;

@@ -33,7 +33,7 @@ proc resolveGpuChoice(managedPrefs: ApplicationPreferences; requestedGpu: string
   ## Intersect CLI/action GPU request with user settings and managed-apps ceiling.
   if not managedPrefs.accelerationAllowed() or
       settingStr(effective, acceleration, "auto") == "disabled" or
-      settingStr(effective, renderer, "auto") == "software":
+      settingStr(effective, renderer, "auto") in ["software", "cairo"]:
     if requestedGpu in ["intel", "nvidia"] and settingStr(effective, gpuFallback, "software") == "reject":
       reject("hardware acceleration disabled by policy")
     return "launch"

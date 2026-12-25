@@ -1059,6 +1059,58 @@ class ManualNativeContract(unittest.TestCase):
                          'executable_admission_smoke', 'zram_executable_smoke',
                          'appearance_smoke'}.isdisjoint(manual_calls))
 
+    def test_authored_module_note_attribution_surfaces_hidden_actionable_warnings(self):
+        work = Path('/fixture/owners/appearance-cli')
+        inputs = {'palette_css.nim': 'scripts/native/labwc-appearance/palette_css.nim'}
+        lines = [
+            "/usr/lib/nim/lib/system.nim: In function 'states_u0__palette95css':\n",
+            "/usr/lib/nim/lib/system.nim:409:9: warning: 'result' may be used uninitialized [-Wmaybe-uninitialized]\n",
+            str(work / 'palette_css.nim') + ":69:46: note: 'result' was declared here\n",
+            "iterators.nim: In function 'other_u0__palette95css':\n",
+            "iterators.nim:205:9: warning: 'result' may be used uninitialized [-Wmaybe-uninitialized]\n",
+            "/usr/lib/nim/lib/system.nim:10:5: note: 'result' was declared here\n",
+        ]
+        diagnostics = nim_compile_test.parse_diagnostics(
+            lines, work=work, inputs=inputs, log='stderr.log', isolated_compiler=True)
+        authored_record = {'unit': {'kind': 'nim-generated-c', 'path': 'cache-release/@mpalette_css.nim.c'}}
+        nim_compile_test.annotate_authored_source_note_attribution(diagnostics, authored_record)
+        self.assertEqual(diagnostics[0]['origin'], 'nim-library')
+        self.assertEqual(diagnostics[0]['authored_note_attribution']['source'],
+                         'scripts/native/labwc-appearance/palette_css.nim')
+        self.assertEqual(diagnostics[0]['authored_note_attribution']['line'], 69)
+        self.assertNotIn('authored_note_attribution', diagnostics[2])
+        self.assertEqual(
+            nim_compile_test.console_diagnostic_summary(diagnostics[0]),
+            "  WARNING scripts/native/labwc-appearance/palette_css.nim:69 "
+            "(via /usr/lib/nim/lib/system.nim:409): "
+            "'result' may be used uninitialized [-Wmaybe-uninitialized]")
+        self.assertIsNone(nim_compile_test.console_diagnostic_summary(diagnostics[2]))
+
+        # Stdlib translation units (@p*.nim.c) are never reattributed.
+        stdlib_diags = nim_compile_test.parse_diagnostics(
+            lines[:3], work=work, inputs=inputs, log='stderr.log', isolated_compiler=True)
+        stdlib_record = {'unit': {'kind': 'nim-generated-c', 'path': 'cache-release/@psystem.nim.c'}}
+        nim_compile_test.annotate_authored_source_note_attribution(stdlib_diags, stdlib_record)
+        self.assertNotIn('authored_note_attribution', stdlib_diags[0])
+
+        with tempfile.TemporaryDirectory(prefix='manual-authored-note-') as directory:
+            root = Path(directory)
+            data = {
+                'expected_owners': ['appearance-cli'],
+                'results': [{
+                    'owner': 'appearance-cli', 'status': 'passed',
+                    'diagnostics': diagnostics,
+                    'diagnostics_by_origin': nim_compile_test.diagnostics_by_origin(diagnostics),
+                    'diagnostic_counts': {'error': 0, 'warning': 2, 'hint': 0, 'note': 2},
+                }],
+            }
+            nim_compile_test.publish_matrix_report(root, data, final=True)
+            summary = data['summary']['actionable_summary']
+            self.assertEqual(summary['actionable_nim_source_c_warnings'], 1)
+            self.assertEqual(summary['upstream_nim_codegen_warnings'], 1)
+            self.assertIn('Authored note attribution:',
+                          (root / 'report.txt').read_text(encoding='utf-8'))
+
 
 if __name__ == '__main__':
     unittest.main()

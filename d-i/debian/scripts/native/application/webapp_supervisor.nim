@@ -16,7 +16,7 @@ when not defined(webappEnabled):
 import std/[json, os, posix, tables]
 import native_child_process, native_deadlines, native_descriptors
 import native_sandbox_command, native_sandbox_process, native_session_account
-import native_trusted_paths, native_app_preferences
+import native_trusted_paths, native_app_capabilities, native_app_preferences
 import native_dbus_lifecycle, native_dbus_proxy, native_gpu_selection, native_document_portal
 import managed_network_workload_ipc
 import native_webapp_identity, native_webapp_preferences, native_webapp_registry
@@ -698,13 +698,20 @@ proc superviseBrokerWebApp*(plan: WebAppPlan; channel: cint; generation: string)
     var gpuEffective = "software"
     let accelAllowed = not maintenance and managedPrefs.accelerationAllowed() and
       settingStr(eff.effective, acceleration, "auto") != "disabled" and
-      settingStr(eff.effective, renderer, "auto") != "software"
+      settingStr(eff.effective, renderer, "auto") notin ["software", "cairo"]
     if accelAllowed and plan.gpuMode in ["intel", "nvidia"]:
-      gpuSelection = discoverGpu(plan.gpuMode, gpuRoots, systemOwner)
+      let managedMode = if plan.gpuMode == "nvidia": modeNvidia else: modeIntel
+      let managedGfx = managedPrefs.effectiveGraphics("opengl", managedMode)
+      let fallbackReject = settingStr(eff.effective, gpuFallback, "software") == "reject" or
+        settingStr(eff.effective, acceleration, "auto") == "required" or
+        not managedGfx.fallbackSoftware
+      try:
+        gpuSelection = discoverGpu(plan.gpuMode, gpuRoots, systemOwner)
+      except ValueError:
+        if fallbackReject: reject("required GPU unavailable")
       if gpuSelection.available:
         gpuEffective = "opengl"
-      elif settingStr(eff.effective, gpuFallback, "software") == "reject" or
-          settingStr(eff.effective, acceleration, "auto") == "required":
+      elif fallbackReject:
         reject("required GPU unavailable")
     let videoDec = gpuEffective == "opengl" and settingStr(eff.effective, videoDecode, "auto") != "disabled"
     let videoEnc = gpuEffective == "opengl" and settingStr(eff.effective, videoEncode, "disabled") == "required"

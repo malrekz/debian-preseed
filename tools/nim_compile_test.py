@@ -12,6 +12,7 @@ import argparse
 import ast
 import codecs
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -180,13 +181,18 @@ def write(path: Path, data: bytes) -> None:
         stream.write(data)
 
 
-def report(path: Path, data: dict) -> None:
+def report(path: Path, data: dict, *, durable: bool = False) -> None:
+    # Single-shot C-accelerated JSON encoding before creating the temp file
+    # avoids millions of per-token TextIOWrapper writes and leaks no FD on error.
+    payload = json.dumps(data, indent=2, sort_keys=True) + '\n'
     fd, name = tempfile.mkstemp(prefix='.report-', dir=path.parent)
     temporary = Path(name)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            json.dump(data, stream, indent=2, sort_keys=True)
-            stream.write('\n')
+            stream.write(payload)
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -381,6 +387,25 @@ def console_diagnostic_visible(diagnostic: dict, hide_gcc_warnings: bool,
         return False
     return not (verbose and hide_gcc_warnings and not gcc and
                 diagnostic['severity'] != 'error')
+
+
+def console_diagnostic_summary(diagnostic: dict) -> str | None:
+    """Format a live console line for errors, source/other, or attributed warnings."""
+    severity = diagnostic['severity']
+    note_attr = diagnostic.get('authored_note_attribution')
+    if not (severity == 'error' or
+            ((diagnostic.get('origin') in ('source', 'other') or note_attr) and
+             severity in ('warning', 'hint'))):
+        return None
+    location = diagnostic.get('source') or diagnostic.get('path', '')
+    if diagnostic.get('line') is not None:
+        location += ':' + str(diagnostic['line'])
+    if note_attr:
+        note_loc = note_attr['source']
+        if note_attr.get('line') is not None:
+            note_loc += ':' + str(note_attr['line'])
+        location = f'{note_loc} (via {location})' if location else note_loc
+    return f"  {severity.upper()} {location}: {diagnostic['message']}"
 
 
 def snapshot_lines(log: Path):
@@ -595,6 +620,45 @@ def annotate_eqcopy_colontmp_signature(diagnostics: list[dict], record: dict) ->
             }
 
 
+def annotate_authored_source_note_attribution(diagnostics: list[dict], record: dict) -> None:
+    """Attribute authored-module C warnings whose GCC note points to authored Nim source.
+
+    GCC can report the use/return site of an authored Nim function through an
+    inlined stdlib #line (such as system.nim or iterators.nim) while emitting
+    the paired declaration note on the authored .nim source. Record that
+    attribution without mutating raw compiler locations or waiving diagnostics.
+    """
+    unit = record.get('unit', {})
+    unit_name = Path(unit.get('path', '')).name
+    if unit.get('kind') != 'nim-generated-c' or not unit_name.startswith('@m'):
+        return
+    for index, diagnostic in enumerate(diagnostics):
+        if (diagnostic.get('severity') != 'warning'
+                or diagnostic.get('phase') != 'c-compiler'
+                or diagnostic.get('origin') == 'source'
+                or diagnostic.get('category') not in ACTIONABLE_NIM_C_WARNINGS
+                or diagnostic.get('root_cause_signature', {}).get('id')
+                == 'nim-eqcopy-variant-colontmp-unused'):
+            continue
+        context = diagnostic.get('c_context')
+        if not context:
+            continue
+        for note in diagnostics[index + 1:]:
+            if note.get('severity') != 'note' or note.get('c_context') != context:
+                break
+            if (note.get('phase') == 'c-compiler'
+                    and note.get('origin') == 'source'
+                    and note.get('location_kind') == 'nim-line-map'
+                    and note.get('source')):
+                diagnostic['authored_note_attribution'] = {
+                    'source': note['source'],
+                    'line': note.get('line'),
+                    'log_line': note.get('log_line'),
+                    'message': note.get('message'),
+                }
+                break
+
+
 def annotate_thread_macro_signature(diagnostics: list[dict], record: dict, work: Path) -> None:
     """Recognize the recorded Nim pthread header conflict without waiving it.
 
@@ -710,6 +774,7 @@ def collect_diagnostics(row: dict, logs: Path, work: Path,
                                          inputs=inputs, log=str(stderr),
                                          isolated_compiler=True)
             annotate_eqcopy_colontmp_signature(captured, record)
+            annotate_authored_source_note_attribution(captured, record)
             if settled and row.get('owner') in ('help-gtk', 'webapp-manager'):
                 annotate_thread_macro_signature(captured, record, work)
             for diagnostic in captured:
@@ -809,9 +874,14 @@ def publish_matrix_report(root: Path, data: dict, *, final=False) -> None:
     if final and 'setup_diagnostics' not in data:
         data['setup_diagnostics'] = setup_diagnostics(root)
     setup = data.get('setup_diagnostics', [])
-    counts = {level: sum(row.get('diagnostic_counts', {}).get(level, 0) for row in rows)
-                     + sum(d['severity'] == level for d in setup)
-              for level in DIAGNOSTIC_LEVELS}
+    counts = dict.fromkeys(DIAGNOSTIC_LEVELS, 0)
+    for row in rows:
+        row_counts = row.get('diagnostic_counts')
+        if row_counts:
+            for level in DIAGNOSTIC_LEVELS:
+                counts[level] += row_counts.get(level, 0)
+    for item in setup:
+        counts[item['severity']] += 1
     # Keep every diagnostic and its original severity. The origin breakdown
     # distinguishes source fixes from compiler/library issues, without waiving
     # warnings or weakening the existing strict-diagnostics contract.
@@ -835,7 +905,7 @@ def publish_matrix_report(root: Path, data: dict, *, final=False) -> None:
         'actionable_nim_source_c_warnings': 0,
         'upstream_nim_codegen_warnings': 0,
     }
-    for diagnostic in setup + [d for row in rows for d in row.get('diagnostics', [])]:
+    for diagnostic in itertools.chain(setup, *(row.get('diagnostics', ()) for row in rows)):
         severity = diagnostic.get('severity')
         phase = diagnostic.get('phase')
         origin = diagnostic.get('origin', 'other')
@@ -861,7 +931,8 @@ def publish_matrix_report(root: Path, data: dict, *, final=False) -> None:
         if (diagnostic.get('root_cause_signature', {}).get('id')
                 == 'nim-eqcopy-variant-colontmp-unused'):
             actionable_summary['upstream_nim_codegen_warnings'] += 1
-        elif (origin == 'source' and location_kind == 'nim-line-map'
+        elif ((origin == 'source' and location_kind == 'nim-line-map'
+               or diagnostic.get('authored_note_attribution'))
               and category in ACTIONABLE_NIM_C_WARNINGS):
             actionable_summary['actionable_nim_source_c_warnings'] += 1
         elif (not (origin == 'source' and location_kind == 'c-location')
@@ -905,7 +976,7 @@ def publish_matrix_report(root: Path, data: dict, *, final=False) -> None:
         data['diagnostic_status'] = 'incomplete'
     else:
         data['diagnostic_status'] = 'clean'
-    report(root / 'report.json', data)
+    report(root / 'report.json', data, durable=final)
     if not final:
         return
     fd, name = tempfile.mkstemp(prefix='.report-text-', dir=root)
@@ -932,6 +1003,8 @@ def publish_matrix_report(root: Path, data: dict, *, final=False) -> None:
                         emit(f"    GCC context: {diagnostic['c_context']}")
                     if diagnostic.get('root_cause_signature'):
                         emit(f"    Root-cause signature: {diagnostic['root_cause_signature']}")
+                    if diagnostic.get('authored_note_attribution'):
+                        emit(f"    Authored note attribution: {diagnostic['authored_note_attribution']}")
                     if diagnostic.get('generated_input'):
                         emit(f"    Generated input: {diagnostic['generated_input']}")
                     for detail in diagnostic['details']:
@@ -985,6 +1058,8 @@ def publish_matrix_report(root: Path, data: dict, *, final=False) -> None:
                 for log, output in row.get('failure_output', {}).items():
                     emit(f'  Unclassified failure output ({log}):')
                     emit(output)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temporary, root / 'report.txt')
     finally:
         temporary.unlink(missing_ok=True)
@@ -1689,14 +1764,9 @@ def run_matrix(root: Path, source: dict, values: dict, fingerprint: str,
             for diagnostic in row['diagnostics']:
                 if not console_diagnostic_visible(diagnostic, args.hide_gcc_warnings, args.verbose):
                     continue
-                if (diagnostic['severity'] == 'error' or
-                        (diagnostic.get('origin') in ('source', 'other') and
-                         diagnostic['severity'] in ('warning', 'hint'))):
-                    location = diagnostic.get('source') or diagnostic.get('path', '')
-                    if diagnostic.get('line') is not None:
-                        location += ':' + str(diagnostic['line'])
-                    print(f"  {diagnostic['severity'].upper()} {location}: {diagnostic['message']}",
-                          flush=True)
+                summary_line = console_diagnostic_summary(diagnostic)
+                if summary_line is not None:
+                    print(summary_line, flush=True)
                     if args.verbose:
                         for detail in diagnostic['details']:
                             print(detail, flush=True)

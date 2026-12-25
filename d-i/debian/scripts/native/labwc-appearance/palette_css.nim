@@ -65,19 +65,28 @@ proc skipGroup(raw: string; cursor: var int) =
     inc cursor
   invalid("unterminated selector group")
 
-proc states(name: string; pseudo: bool): set[State] =
-  case name.toLowerAscii()
+proc statesLower(name: string; pseudo: bool): set[State] =
+  result = {}
+  case name
   of "active":
-    if pseudo: {selectedState, pressedState} else: {selectedState}
-  of "checked", "selected", "suggested-action": {selectedState}
-  of "hover": {hoveredState}
-  of "focus", "focus-visible", "focus-within": {focusedState}
-  of "critical", "urgent", "error", "shutdown", "recording": {alertState}
-  of "warning", "reboot", "disconnected": {warningState}
-  of "success", "connected", "charging": {successState}
-  of "disabled", "hidden", "off", "unavailable", "no-controller", "muted": {disabledState}
-  of "minimized": {minimizedState}
-  else: {}
+    result = if pseudo: {selectedState, pressedState} else: {selectedState}
+  of "checked", "selected", "suggested-action": result = {selectedState}
+  of "hover": result = {hoveredState}
+  of "focus", "focus-visible", "focus-within": result = {focusedState}
+  of "critical", "urgent", "error", "shutdown", "recording": result = {alertState}
+  of "warning", "reboot", "disconnected": result = {warningState}
+  of "success", "connected", "charging": result = {successState}
+  of "disabled", "hidden", "off", "unavailable", "no-controller", "muted": result = {disabledState}
+  of "minimized": result = {minimizedState}
+  else: discard
+
+proc states(name: string; pseudo: bool): set[State] =
+  result = {}
+  if name.len < 3 or name.len > 16: return
+  for ch in name:
+    if ch in 'A'..'Z':
+      return statesLower(name.toLowerAscii(), pseudo)
+  result = statesLower(name, pseudo)
 
 proc parseGroup(text: string): SelectorGroup =
   result.text = text.strip()
@@ -111,9 +120,11 @@ proc parseGroup(text: string): SelectorGroup =
       let first = cursor
       while cursor < result.text.len and result.text[cursor] in NameChars: inc cursor
       if cursor > first:
-        let word = result.text[first ..< cursor]
         # Functional pseudos such as :not() do not imply their inner states.
-        if cursor >= result.text.len or result.text[cursor] != '(':
+        let wordLen = cursor - first
+        if wordLen >= 3 and wordLen <= 16 and
+            (cursor >= result.text.len or result.text[cursor] != '('):
+          let word = result.text[first ..< cursor]
           result.final = result.final + states(word, ch == ':')
     else:
       inc cursor

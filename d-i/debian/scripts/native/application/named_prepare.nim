@@ -316,11 +316,21 @@ proc runNamedPreparation*(args:seq[string]) {.noreturn.} =
     of "nvidia": modeNvidia
     else: modeLaunch
   var gfx = preferences.effectiveGraphics(profile.defaultRenderer, modeVal)
-  let selection=if gfx.acceleration and effective in ["intel","nvidia"]:
-    discoverGpu(effective,gpuRoots,0)
-  else: GpuSelection()
-  if gfx.acceleration and effective in ["intel","nvidia"] and
-      not selection.available and not gfx.fallbackSoftware: reject()
+  var selection = GpuSelection()
+  if gfx.acceleration and effective in ["intel","nvidia"]:
+    try:
+      selection = discoverGpu(effective,gpuRoots,0)
+    except ValueError:
+      if not gfx.fallbackSoftware: raise
+  if gfx.acceleration and effective in ["intel","nvidia"] and not selection.available:
+    if not gfx.fallbackSoftware: reject()
+    gfx.acceleration = false
+    gfx.opengl = false
+    gfx.vulkan = false
+    gfx.renderer = if profile.defaultRenderer == "cairo": "cairo" else: "software"
+    gfx.videoDecode = false
+    gfx.videoEncode = false
+    gfx.webgpu = false
   var vulkanIcd = ""
   if selection.available and gfx.acceleration and gfx.vulkan:
     vulkanIcd = resolveVulkanIcd(gpuRoots, 0, selection.vendor)

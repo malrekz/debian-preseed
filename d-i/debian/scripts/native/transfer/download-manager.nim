@@ -3,7 +3,7 @@ import std/[os, posix, strutils, uri]
 import transfer_common
 
 {.compile: "download_policy.c".}
-proc transferPolicy(text: cstring; size: csize_t; values: ptr cint): cint {.importc: "transfer_policy".}
+proc transferPolicy(text: cstring; size: csize_t; values: ptr cint): cint {.importc: "transfer_policy", cdecl.}
 const
   policyText = staticRead("download_policy.lua")
   aria = "__INSTALLER_PATH_DIR_USR_BIN__/aria2c"

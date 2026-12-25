@@ -63,10 +63,10 @@ proc readFailure*(request:ViewRequest; status:ReplyStatus):string =
   else:raise newException(ValueError,"not a remote read")
 
 proc itemState(item:ItemProjection):RowState =
-  case item.status.toUpperAscii()
-  of "COMPLETED":completedRow
-  of "CANCELLED":cancelledRow
-  else:currentRow
+  result=currentRow
+  if item.status.len!=9:return
+  if cmpIgnoreCase(item.status,"COMPLETED")==0:result=completedRow
+  elif cmpIgnoreCase(item.status,"CANCELLED")==0:result=cancelledRow
 
 proc framed(target:var string; value:string) =
   target.add($value.len & ":" & value)

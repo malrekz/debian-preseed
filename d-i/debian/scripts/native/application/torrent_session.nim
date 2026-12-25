@@ -407,7 +407,12 @@ proc superviseBrokerTorrent*(planDescriptor,channelDescriptor,storageDescriptor:
     if torrentResolverCreate(path.cstring,resolver.cstring,csize_t(resolver.len),directory.device,directory.inode)!=0:reject()
     resolverCreated=true
     let gfx = preferences.effectiveGraphics(profile.defaultRenderer, supervisorModeEnum(packet.mode))
-    let gpu = if gfx.acceleration: discoverGpu(packet.mode,gpuRoots,systemUid) else: GpuSelection()
+    var gpu = GpuSelection()
+    if gfx.acceleration:
+      try:
+        gpu = discoverGpu(packet.mode,gpuRoots,systemUid)
+      except ValueError:
+        if not gfx.fallbackSoftware: raise
     if gfx.acceleration and not gpu.available and not gfx.fallbackSoftware and
         packet.mode in ["intel","nvidia"]: reject()
     var options=torrentRecipe(account,root,path & "/resolv.conf",gpu,packet.environment,
