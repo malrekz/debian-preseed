@@ -87,12 +87,46 @@ proc bit(s: string): bool =
 proc bitStr(v: bool): string =
   if v: "1" else: "0"
 
+func isPermissionDecision(s: string): bool =
+  s == "deny" or s == "ask" or s == "allow"
+
+func isPermissionName(s: string): bool =
+  case s
+  of "microphone", "camera", "screen_capture", "clipboard_read", "clipboard_write",
+      "notifications", "geolocation", "persistent_storage", "pointer_lock",
+      "fullscreen", "upload", "download", "midi", "gamepad": true
+  else: false
+
+func isNavScope(s: string): bool =
+  s == "app" or s == "origins" or s == "http"
+
+func isExternalLinkPolicy(s: string): bool =
+  s == "deny" or s == "ask" or s == "system-browser"
+
+func isPopupPolicy(s: string): bool =
+  s == "deny" or s == "ask" or s == "restricted"
+
+func isAppearancePolicy(s: string): bool =
+  s == "system" or s == "light" or s == "dark"
+
+func isAutoplayPolicy(s: string): bool =
+  s == "deny" or s == "user-gesture"
+
+func isGpuMode(s: string): bool =
+  s == "software" or s == "opengl"
+
+func isMaintenanceOp(s: string): bool =
+  case s
+  of "", "clear-cache", "clear-cookies", "clear-site-data", "reset-permissions": true
+  else: false
+
 proc encodePermissionMap(m: Table[string, string]): string =
   var parts: seq[string]
-  for name in validPermissionNames:
+  for i in 0 ..< validPermissionNames.len:
+    let name = validPermissionNames[i]
     if m.hasKey(name):
       let d = m[name]
-      if d notin ["deny", "ask", "allow"]: invalid()
+      if not isPermissionDecision(d): invalid()
       parts.add(name & "=" & d)
   parts.join(",")
 
@@ -104,7 +138,7 @@ proc decodePermissionMap(raw: string): Table[string, string] =
     if eq <= 0 or eq >= entry.len - 1: invalid()
     let name = entry[0..<eq]
     let decision = entry[eq+1..^1]
-    if name notin validPermissionNames or decision notin ["deny", "ask", "allow"]: invalid()
+    if not isPermissionName(name) or not isPermissionDecision(decision): invalid()
     if result.hasKey(name): invalid()
     result[name] = decision
 
@@ -141,10 +175,10 @@ proc encodeRuntime*(r: RuntimeRequest): string =
   discard applicationId(r.id)
   if displayText(r.name, true) != r.name or r.url.canonical.len == 0 or
       (r.url.insecure and not r.allowHttp): invalid()
-  if r.navigationScope notin validNavScopes or r.externalLinks notin validExternalLinks or
-      r.popups notin validPopups or r.appearance notin validAppearances or
-      r.autoplay notin validAutoplays or r.gpuMode notin validGpuModes or
-      r.maintenanceOp notin validMaintenanceOps: invalid()
+  if not isNavScope(r.navigationScope) or not isExternalLinkPolicy(r.externalLinks) or
+      not isPopupPolicy(r.popups) or not isAppearancePolicy(r.appearance) or
+      not isAutoplayPolicy(r.autoplay) or not isGpuMode(r.gpuMode) or
+      not isMaintenanceOp(r.maintenanceOp): invalid()
   if r.userAgent.len > maxUserAgentBytes or (r.userAgent.len > 0 and displayText(r.userAgent) != r.userAgent):
     invalid()
   if r.width notin 240..8192 or r.height notin 160..8192 or r.zoom notin 50..300 or
@@ -169,7 +203,8 @@ proc encodeRuntime*(r: RuntimeRequest): string =
     r.maintenanceOp, encodePermissionMap(r.permissions),
     (block:
       var deniedParts: seq[string]
-      for name in validPermissionNames:
+      for i in 0 ..< validPermissionNames.len:
+        let name = validPermissionNames[i]
         if name in r.policyDeniedPermissions: deniedParts.add(name)
       deniedParts.join(",")),
     $r.origins.len,
@@ -207,13 +242,13 @@ proc decodeRuntime*(raw: string; uid: uint32): RuntimeRequest =
   result.name = displayText(f[7], true)
   result.url = webUrl(f[8])
   if result.url.canonical != f[8]: invalid()
-  if f[9] notin ["persistent", "ephemeral"]: invalid()
+  if f[9] != "persistent" and f[9] != "ephemeral": invalid()
   result.ephemeral = f[9] == "ephemeral"
   result.allowHttp = bit(f[10])
   if result.url.insecure and not result.allowHttp: invalid()
-  if f[11] notin validNavScopes or f[12] notin validExternalLinks or
-      f[13] notin validPopups or f[14] notin validAppearances or
-      f[15] notin validAutoplays: invalid()
+  if not isNavScope(f[11]) or not isExternalLinkPolicy(f[12]) or
+      not isPopupPolicy(f[13]) or not isAppearancePolicy(f[14]) or
+      not isAutoplayPolicy(f[15]): invalid()
   result.navigationScope = f[11]
   result.externalLinks = f[12]
   result.popups = f[13]
@@ -243,16 +278,16 @@ proc decodeRuntime*(raw: string; uid: uint32): RuntimeRequest =
   result.zoom = int(integerField(f[36], 50, 300))
   result.downloadLimitBytes = integerField(f[37], 0, maxDownloadLimitBytes)
   result.portalMask = uint32(integerField(f[38], 0, int64(portalMaskValid)))
-  if f[39] notin validGpuModes: invalid()
+  if not isGpuMode(f[39]): invalid()
   result.gpuMode = f[39]
   result.videoDecode = bit(f[40])
   result.videoEncode = bit(f[41])
-  if f[42] notin validMaintenanceOps: invalid()
+  if not isMaintenanceOp(f[42]): invalid()
   result.maintenanceOp = f[42]
   result.permissions = decodePermissionMap(f[43])
   if f[44].len > 0:
     for name in f[44].split(','):
-      if name notin validPermissionNames or name in result.policyDeniedPermissions: invalid()
+      if not isPermissionName(name) or name in result.policyDeniedPermissions: invalid()
       result.policyDeniedPermissions.add(name)
   var idx = 45
   let originCount = int(integerField(f[idx], 0, maxRuntimeOrigins))

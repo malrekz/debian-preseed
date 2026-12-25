@@ -515,12 +515,24 @@ proc validWebAppProfileField(profile: string): bool =
     if ch notin {'a'..'z', 'A'..'Z', '0'..'9', '_', '-'}: return false
   true
 
+func isWorkloadTopology(value: string; allowEmpty = false): bool =
+  case value
+  of "host", "private", "isolated": true
+  of "": allowEmpty
+  else: false
+
+func isWorkloadDnsMode(value: string; allowEmpty = false): bool =
+  case value
+  of "local", "private", "none": true
+  of "": allowEmpty
+  else: false
+
 proc admittedResolverAddresses*(value,topology:string; dnsMode = ""):seq[string] =
   if value=="-":
-    check(dnsMode in ["", "none"],"workload.ipc","explicit no-DNS mode required for empty resolver")
+    check(dnsMode.len == 0 or dnsMode == "none","workload.ipc","explicit no-DNS mode required for empty resolver")
     return
-  check(value.len in 2..91 and '%' notin value and topology in ["host","private"] and
-    dnsMode in ["", "local", "private"],
+  check(value.len in 2..91 and '%' notin value and (topology == "host" or topology == "private") and
+    (dnsMode.len == 0 or dnsMode == "local" or dnsMode == "private"),
     "workload.ipc","invalid admitted resolver address")
   result=value.split(',',maxsplit=2)
   check(result.len<=2,"workload.ipc","too many admitted resolver addresses")
@@ -539,7 +551,7 @@ proc admittedResolverAddresses*(value,topology:string; dnsMode = ""):seq[string]
         let allowedHost =
           if dnsMode=="private": address=="127.0.0.54"
           elif dnsMode=="local": address=="127.0.0.53"
-          else: address in ["127.0.0.53", "127.0.0.54"]
+          else: address == "127.0.0.53" or address == "127.0.0.54"
         check(allowedHost,"workload.ipc","invalid IPv4 host resolver scope")
       else:
         check(privateAddress,"workload.ipc","invalid IPv4 private resolver scope")
@@ -560,8 +572,8 @@ proc workloadResolverContents*(value,topology:string; dnsMode = ""):string =
   result.add("options timeout:2 attempts:3\n")
 
 proc validReceiptFields(frame:WorkloadFrame):bool =
-  if frame.topology notin ["host","private","isolated"]:return false
-  if frame.dnsMode notin ["local","private","none"]:return false
+  if not isWorkloadTopology(frame.topology):return false
+  if not isWorkloadDnsMode(frame.dnsMode):return false
   if frame.topology=="isolated" and (frame.dns!="-" or frame.dnsMode!="none" or frame.dnsPort!=0):
     return false
   if frame.dns=="-":
@@ -579,7 +591,7 @@ proc encodeWorkload*(frame:WorkloadFrame):string =
       "workload.ipc","unexpected preparation fields")
   elif frame.operation==woGeneration:
     check(frame.dns.len==0 and frame.dnsMode.len==0 and frame.dnsPort==0 and
-      frame.topology in ["","host","private","isolated"],
+      isWorkloadTopology(frame.topology, allowEmpty = true),
       "workload.ipc","unexpected generation fields")
   if frame.operation notin {woWebAppQuery, woWebAppLaunch}:
     check(frame.webappId.len == 0 and frame.webappInstance.len == 0 and
@@ -626,7 +638,7 @@ proc encodeWorkload*(frame:WorkloadFrame):string =
   of woGeneration:
     check(validWorkloadIdentity(frame.identity) and validDigest(frame.generation) and
       validDigest(frame.policyRevision) and frame.status==0 and
-      frame.topology in ["","host","private","isolated"],"workload.ipc","invalid generation receipt")
+      isWorkloadTopology(frame.topology, allowEmpty = true),"workload.ipc","invalid generation receipt")
     if frame.topology.len>0:
       "MN2 generation " & frame.identity & " " & frame.generation & " " &
         frame.policyRevision & " " & frame.topology & "\n"
@@ -694,18 +706,18 @@ proc decodeWorkload*(raw:string):WorkloadFrame =
     check(fields.len==5,"workload.ipc","invalid configured enroll frame")
     result=WorkloadFrame(operation:woConfiguredEnroll,identity:fields[2],generation:fields[3],policyRevision:fields[4])
   of "webapp-query":
-    check(fields.len == 6 and fields[5] in ["online", "offline"], "workload.ipc", "invalid webapp query frame")
+    check(fields.len == 6 and (fields[5] == "online" or fields[5] == "offline"), "workload.ipc", "invalid webapp query frame")
     result = WorkloadFrame(operation: woWebAppQuery, webappId: fields[2], webappInstance: fields[3],
       webappProfile: (if fields[4] == "-": "" else: fields[4]), webappOnline: fields[5] == "online")
   of "webapp-launch":
-    check(fields.len == 8 and fields[5] in ["online", "offline"], "workload.ipc", "invalid webapp launch frame")
+    check(fields.len == 8 and (fields[5] == "online" or fields[5] == "offline"), "workload.ipc", "invalid webapp launch frame")
     result = WorkloadFrame(operation: woWebAppLaunch, webappId: fields[2], webappInstance: fields[3],
       webappProfile: (if fields[4] == "-": "" else: fields[4]), webappOnline: fields[5] == "online",
       generation: fields[6], policyRevision: fields[7])
   of "generation":
     check(fields.len in 5..6,"workload.ipc","invalid generation receipt")
     let topo = if fields.len==6: fields[5] else: ""
-    check(topo in ["","host","private","isolated"],"workload.ipc","invalid generation topology")
+    check(isWorkloadTopology(topo, allowEmpty = true),"workload.ipc","invalid generation topology")
     result=WorkloadFrame(operation:woGeneration,identity:fields[2],generation:fields[3],
       policyRevision:fields[4],topology:topo)
   of "launch","torrent-launch":

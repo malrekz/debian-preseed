@@ -9,9 +9,11 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -39,21 +41,54 @@ int lc_popup_write_handoff(const char *path, const char *output, const char *top
         !text_ok(top_margin, 3, 0)) return EINVAL;
     size_t path_len = strnlen(path, 256);
     if (path_len < 14 || path_len >= 240 || strncmp(path, "/run/user/", 10)) return EINVAL;
-    char temporary[256];
-    int written = snprintf(temporary, sizeof temporary, "%s.new", path);
-    if (written <= 0 || (size_t)written >= sizeof temporary) return EINVAL;
-    int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0) return errno;
+    char temporary[280];
+    int fd = -1;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        uint64_t token = 0;
+        size_t got = 0;
+        while (got < sizeof token) {
+            ssize_t r = getrandom(((unsigned char *)&token) + got, sizeof token - got, 0);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) return errno ? errno : EIO;
+            got += (size_t)r;
+        }
+        int written = snprintf(temporary, sizeof temporary, "%s.%016llx.new",
+                               path, (unsigned long long)token);
+        if (written <= 0 || (size_t)written >= sizeof temporary) return EINVAL;
+        fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd >= 0 || errno != EEXIST) break;
+    }
+    if (fd < 0) return errno ? errno : EIO;
     char content[512];
-    written = snprintf(content, sizeof content,
-                       "LABWC_CALENDAR_POPUP_OUTPUT=%s\n"
-                       "LABWC_CALENDAR_POPUP_TOP_MARGIN=%s\n", output, top_margin);
+    int written = snprintf(content, sizeof content,
+                           "LABWC_CALENDAR_POPUP_OUTPUT=%s\n"
+                           "LABWC_CALENDAR_POPUP_TOP_MARGIN=%s\n", output, top_margin);
     int result = 0;
-    if (written <= 0 || (size_t)written >= sizeof content ||
-        write(fd, content, (size_t)written) != written || fsync(fd) != 0 ||
-        fchmod(fd, 0600) != 0) result = errno ? errno : EIO;
-    if (close(fd) != 0 && result == 0) result = errno;
-    if (result == 0 && rename(temporary, path) != 0) result = errno;
+    if (written <= 0 || (size_t)written >= sizeof content) {
+        result = EINVAL;
+    } else {
+        size_t off = 0, total = (size_t)written;
+        while (off < total) {
+            ssize_t n = write(fd, content + off, total - off);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) { result = (n < 0 && errno) ? errno : EIO; break; }
+            off += (size_t)n;
+        }
+        if (result == 0) {
+            while (fsync(fd) != 0) {
+                if (errno == EINTR) continue;
+                result = errno ? errno : EIO;
+                break;
+            }
+        }
+        if (result == 0 && fchmod(fd, 0600) != 0) result = errno ? errno : EIO;
+    }
+    if (close(fd) != 0 && result == 0) result = errno ? errno : EIO;
+    int renamed = 0;
+    if (result == 0) {
+        if (rename(temporary, path) != 0) result = errno ? errno : EIO;
+        else renamed = 1;
+    }
     if (result == 0) {
         char parent[256];
         memcpy(parent, path, path_len + 1);
@@ -62,11 +97,18 @@ int lc_popup_write_handoff(const char *path, const char *output, const char *top
         else {
             *slash = 0;
             int directory = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-            if (directory < 0 || fsync(directory) != 0) result = errno ? errno : EIO;
-            if (directory >= 0) close(directory);
+            if (directory < 0) result = errno ? errno : EIO;
+            else {
+                while (fsync(directory) != 0) {
+                    if (errno == EINTR) continue;
+                    result = errno ? errno : EIO;
+                    break;
+                }
+                close(directory);
+            }
         }
     }
-    if (result != 0) unlink(temporary);
+    if (result != 0 && !renamed) (void)unlink(temporary);
     return result;
 }
 

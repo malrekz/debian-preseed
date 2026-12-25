@@ -11,7 +11,8 @@ const
   nfsidmap = "__INSTALLER_PATH_DIR_USR__/sbin/nfsidmap"
   nfsconf = "__INSTALLER_PATH_DIR_USR__/sbin/nfsconf"
   fileLimit = 65536
-  childEnvironment = @["PATH=__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin","LANG=C","LC_ALL=C"]
+
+let childEnvironment = @["PATH=__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin","LANG=C","LC_ALL=C"]
 
 {.emit: """
 #include <errno.h>

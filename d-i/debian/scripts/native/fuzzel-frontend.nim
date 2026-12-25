@@ -144,21 +144,25 @@ proc parseOptions(args: seq[string], settings: FrontSettings): FrontOptions =
       raise newException(ValueError, "Fuzzel argument bound")
   result.mode = "launcher"
   var i = 0
-  if args.len > 0 and args[0] in ["launcher","action","menu","computer-management","power-confirm"]:
-    result.mode = args[0]; inc i
-  result.configMode = if result.mode in ["action","power-confirm"]: "menu" else: result.mode
+  if args.len > 0:
+    case args[0]
+    of "launcher", "action", "menu", "computer-management", "power-confirm":
+      result.mode = args[0]; inc i
+    else: discard
+  result.configMode = if result.mode == "action" or result.mode == "power-confirm": "menu" else: result.mode
   result.powerConfirmation = result.mode == "power-confirm"
-  if result.mode in ["power-confirm","computer-management"]: result.mode = "menu"
+  if result.mode == "power-confirm" or result.mode == "computer-management": result.mode = "menu"
   let managed = settings.getOrDefault("LABWC_FUZZEL_MANAGED_ICONS", "0")
   let root = settings.getOrDefault("LABWC_FUZZEL_ROOT_MENU", "0")
-  if managed notin ["0","1"] or root notin ["0","1"]:
+  if (managed != "0" and managed != "1") or (root != "0" and root != "1"):
     raise newException(ValueError, "invalid managed Fuzzel flags")
   result.managedIcons = managed == "1"
   result.rootMenu = root == "1"
   result.scope = settings.getOrDefault("LABWC_FUZZEL_LOG_SCOPE", "desktop")
   result.palette = settings.getOrDefault("LABWC_FUZZEL_PALETTE", "desktop")
-  if result.scope notin ["desktop","computer-management","android-debug-bridge"] or
-      result.palette notin ["desktop","computer-management"]:
+  if (result.scope != "desktop" and result.scope != "computer-management" and
+      result.scope != "android-debug-bridge") or
+      (result.palette != "desktop" and result.palette != "computer-management"):
     raise newException(ValueError, "invalid Fuzzel context")
   var haveOutput = false
   var haveDmenu = false
@@ -168,11 +172,11 @@ proc parseOptions(args: seq[string], settings: FrontSettings): FrontOptions =
     let equal = word.find('=')
     let key = if equal < 0: word else: word[0..<equal]
     var value = if equal < 0: "" else: word[equal+1..^1]
-    if word in ["--output","-o"] or key == "--output" or
+    if word == "--output" or word == "-o" or key == "--output" or
         (word.startsWith("-o") and not word.startsWith("--")):
       if haveOutput: raise newException(ValueError, "duplicate Fuzzel output")
       haveOutput = true
-      if word in ["--output","-o"]:
+      if word == "--output" or word == "-o":
         if i == args.len: raise newException(ValueError, "missing Fuzzel output")
         value = args[i]; inc i
       elif word.startsWith("-o"):
@@ -184,19 +188,19 @@ proc parseOptions(args: seq[string], settings: FrontSettings): FrontOptions =
     for option in profileOptions:
       if option.len == 2 and word.startsWith(option):
         raise newException(ValueError, "profile-owned Fuzzel geometry")
-    if word in ["--dmenu","-d","--dmenu0"]:
+    if word == "--dmenu" or word == "-d" or word == "--dmenu0":
       if result.mode == "launcher": result.mode = "menu"
       result.nul = result.nul or word == "--dmenu0"
       haveDmenu = true
     elif word in valueOptions:
       if i == args.len: raise newException(ValueError, "missing Fuzzel option value")
       value = args[i]; inc i
-      if word in ["--prompt","--prompt-only","-p"]: result.prompt = value
+      if word == "--prompt" or word == "--prompt-only" or word == "-p": result.prompt = value
       result.argv.add(word); result.argv.add(value)
       continue
     elif equal >= 0 and ((key in valueOptions and key.startsWith("--")) or
-        key in ["--password","--filter-desktop","--log-colorize"]):
-      if key in ["--prompt","--prompt-only"]: result.prompt = value
+        key == "--password" or key == "--filter-desktop" or key == "--log-colorize"):
+      if key == "--prompt" or key == "--prompt-only": result.prompt = value
     elif word.startsWith("-p") and not word.startsWith("--") and word.len > 2:
       result.prompt = word[2..^1]
     elif word notin flagOptions:

@@ -66,7 +66,8 @@ static int icon_read_reg_fd(int fd, uint32_t uid, uint8_t *out, size_t cap, size
         off += (size_t)n;
     }
     uint8_t extra = 0;
-    ssize_t tail = read(fd, &extra, 1);
+    ssize_t tail;
+    do { tail = read(fd, &extra, 1); } while (tail < 0 && errno == EINTR);
     if (tail != 0) return -1;
     if (fstat(fd, &after) != 0 || after.st_dev != before.st_dev ||
         after.st_ino != before.st_ino || after.st_size != before.st_size) {
@@ -272,6 +273,7 @@ static int decode_jpeg_rgba(const uint8_t *in, size_t in_len,
     if (in_len < 3 || in[0] != 0xFF || in[1] != 0xD8 || in[2] != 0xFF) return -1;
 
     struct jpeg_decompress_struct cinfo;
+    memset(&cinfo, 0, sizeof cinfo);
     JpegErrMgr jerr;
     uint8_t *volatile pixels = NULL;
     uint8_t *volatile row_buf = NULL;
@@ -356,23 +358,16 @@ static int decode_webp_rgba(const uint8_t *in, size_t in_len,
     if (!WebPGetInfo(in, in_len, &iw, &ih)) return -1;
     if (iw <= 0 || ih <= 0 || (uint32_t)iw > ICON_MAX_DIM || (uint32_t)ih > ICON_MAX_DIM)
         return -1;
-    int dw = 0, dh = 0;
-    uint8_t *decoded = WebPDecodeRGBA(in, in_len, &dw, &dh);
-    if (!decoded || dw != iw || dh != ih) {
-        if (decoded) WebPFree(decoded);
-        return -1;
-    }
-    size_t total = (size_t)dw * (size_t)dh * 4U;
+    size_t total = (size_t)iw * (size_t)ih * 4U;
     uint8_t *copy = (uint8_t *)malloc(total);
-    if (!copy) {
-        WebPFree(decoded);
+    if (!copy) return -1;
+    if (!WebPDecodeRGBAInto(in, in_len, copy, total, iw * 4)) {
+        free(copy);
         return -1;
     }
-    memcpy(copy, decoded, total);
-    WebPFree(decoded);
     *out_rgba = copy;
-    *out_w = (uint32_t)dw;
-    *out_h = (uint32_t)dh;
+    *out_w = (uint32_t)iw;
+    *out_h = (uint32_t)ih;
     return 0;
 }
 

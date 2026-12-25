@@ -17,9 +17,11 @@ const
 {.emit: """
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/close_range.h>
 #include <linux/magic.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <poll.h>
 #include <string.h>
 #include <sys/prctl.h>
@@ -29,6 +31,7 @@ const
 #include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #define PD_ROOT "__INSTALLER_PATH_DIR_TMP__/labwc-private-display"
@@ -164,26 +167,57 @@ static int pd_accept(int listener,pid_t compositor_session) {
     return fd;
 }
 
+static int64_t pd_now_ms(void) {
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC,&ts)) return -1;
+    return (int64_t)ts.tv_sec*1000+(int64_t)(ts.tv_nsec/1000000);
+}
+
 static int pd_receive(int fd,char *out,size_t cap) {
     struct iovec iov={out,cap};
     struct msghdr msg={0};
     msg.msg_iov=&iov;
     msg.msg_iovlen=1;
-    ssize_t n=recvmsg(fd,&msg,MSG_DONTWAIT|MSG_CMSG_CLOEXEC);
+    ssize_t n;
+    do { n=recvmsg(fd,&msg,MSG_DONTWAIT|MSG_CMSG_CLOEXEC); } while(n<0 && errno==EINTR);
     if(n<=0 || (msg.msg_flags&(MSG_TRUNC|MSG_CTRUNC))) return -1;
     return (int)n;
 }
 
 static int pd_wait_ack(int fd,int timeout) {
-    struct pollfd poller={.fd=fd,.events=POLLIN};
     char ack[1];
-    if(poll(&poller,1,timeout)!=1 || !(poller.revents&POLLIN))return -1;
-    return pd_receive(fd,ack,sizeof ack)==1 && ack[0]=='1'?0:-1;
+    if(timeout<=0) {
+        struct pollfd poller={.fd=fd,.events=POLLIN};
+        int rc;
+        do { rc=poll(&poller,1,0); } while(rc<0 && errno==EINTR);
+        if(rc!=1 || !(poller.revents&POLLIN)) return -1;
+        return pd_receive(fd,ack,sizeof ack)==1 && ack[0]=='1'?0:-1;
+    }
+    int64_t start=pd_now_ms();
+    if(start<0) return -1;
+    int64_t deadline=start+(int64_t)timeout;
+    for(;;) {
+        int64_t now=pd_now_ms();
+        if(now<0 || now>=deadline) return -1;
+        int64_t left=deadline-now;
+        int wait_ms=left>INT_MAX?INT_MAX:(int)left;
+        struct pollfd poller={.fd=fd,.events=POLLIN};
+        int rc=poll(&poller,1,wait_ms);
+        if(rc<0 && errno==EINTR) continue;
+        if(rc!=1 || !(poller.revents&POLLIN)) return -1;
+        return pd_receive(fd,ack,sizeof ack)==1 && ack[0]=='1'?0:-1;
+    }
+}
+
+static int pd_send_exact(int fd,const char *data,size_t len) {
+    ssize_t n;
+    do { n=send(fd,data,len,MSG_NOSIGNAL); } while(n<0 && errno==EINTR);
+    return n==(ssize_t)len?0:-1;
 }
 
 static int pd_ack(int fd,pid_t compositor_session) {
     return pd_peer(fd,compositor_session,0) &&
-           send(fd,"1",1,MSG_NOSIGNAL)==1?0:-1;
+           pd_send_exact(fd,"1",1)==0?0:-1;
 }
 
 static int pd_report(const char *packet,size_t len) {
@@ -192,7 +226,7 @@ static int pd_report(const char *packet,size_t len) {
     int fd=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
     if(fd<0) return -1;
     int ok=!connect(fd,(struct sockaddr*)&a,sizeof a) && pd_peer(fd,0,1) &&
-           send(fd,packet,len,MSG_NOSIGNAL)==(ssize_t)len &&
+           pd_send_exact(fd,packet,len)==0 &&
            !pd_wait_ack(fd,10000);
     close(fd);
     return ok?0:-1;

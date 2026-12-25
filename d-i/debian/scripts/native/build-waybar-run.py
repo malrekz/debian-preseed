@@ -1300,18 +1300,25 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
     executable = work / ('library-audit' if help_audit else 'contract-test' if test else 'release')
     tuning, _ = native_tuning(work)
     # GCC treats both existing GNU feature flag spellings identically.
-    # Preserve the owner argv/cache identity. Nim 2.4.2's threaded runtime
+    # Preserve the owner argv/cache identity. Nim 2.4.x's threaded runtime
     # emits a second, empty definition after nimbase.h; that upstream warning
     # must remain visible until its header is fixed.
     gnu_feature = '-D_GNU_SOURCE=1' if kind in ('help-gtk', 'webapp-manager') and not help_audit else '-D_GNU_SOURCE'
+    # Own signals explicitly via signalfd/POSIX APIs across all native owners;
+    # never install Nim's pre-main signal() crash/Ctrl-C wrapper. Use glibc's
+    # hardened malloc/free directly under --mm:arc so freed pages return to the
+    # OS cleanly and long-running daemons avoid Nim's internal slab allocator.
     command = ['/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on', '--skipParentCfg:on',
                '--skipProjCfg:on', '--noNimblePath', '--mm:arc',
-               '--threads:on' if kind in ('help-gtk', 'webapp-manager') and not help_audit else '--threads:off', '-d:release',
+               '--threads:on' if kind in ('help-gtk', 'webapp-manager') and not help_audit else '--threads:off',
+               '-d:release', '-d:noSignalHandler', '-d:useMalloc',
                '--opt:speed', '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                '--assertions:on', '--stackTrace:off', '--lineTrace:off',
                '--parallelBuild:' + str(jobs), '--passC:' + gnu_feature,
                '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=2',
+               '--passC:-ffunction-sections', '--passC:-fdata-sections',
                '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
+               '--passL:-Wl,--gc-sections',
                '--nimcache:' + str(work / ('cache-audit' if help_audit else 'cache-test' if test else 'cache-release')),
                '--out:' + str(executable)]
     if _MANUAL_WORKSPACE.get() is not None:
@@ -1323,24 +1330,17 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
     command.extend('--passC:' + flag for flag in tuning)
     if kind in ('timeshift-retention', 'output-topology'):
         prefix = {'timeshift-retention': 'TimeshiftNative', 'output-topology': 'OutputTopology'}[kind]
-        command += ['--app:lib', '--noMain:on', '--nimMainPrefix:' + prefix,
-                    '-d:noSignalHandler', '--passC:-fPIC']
+        command += ['--app:lib', '--noMain:on', '--nimMainPrefix:' + prefix]
     else:
         command += ['--passC:-fPIE', '--passL:-pie']
     for query, prefix in (('--cflags', '--passC:'), ('--libs', '--passL:')):
         extend_pkgconfig_flags(command, native_pkgconfig(work, kind, query), prefix)
     if kind in ('tomat-surface', 'tomat-config', 'tomat-hook', 'tomat-overlay'):
-        command.extend(['-d:noSignalHandler', '--passC:-I' + str(work)])
+        command.append('--passC:-I' + str(work))
     if kind == 'managed-veth-broker':
         # The emitted native conntrack observer uses the same socket
         # receipt ABI header as the precompiled BPF loader.
         command.append('--passC:-I' + str(work))
-    if kind in ('archive-manager', 'download-manager'):
-        command.append('-d:noSignalHandler')
-    if kind in ('payload-gate', 'configured-payload', 'credential-gate', 'dbus-proxy-start', 'sandbox-supervisor', 'torrent-launcher', 'debug-session', 'configured-supervisor', 'torrent-storage', 'session-discover', 'session-dispatch', 'app-launcher', 'private-xwayland', 'filen-supervisor', 'firewall-root'):
-        command.append('-d:noSignalHandler')
-    if kind in ('ai-coordinate', 'whisper-record-timed', 'whisper-record-transcribe', 'ai-model-install-root', 'ai-action'):
-        command.append('-d:noSignalHandler')
     if kind == 'configured-supervisor':
         command.append('-d:configuredSupervisor')
     if kind == 'torrent-launcher':
@@ -1370,8 +1370,7 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
     if kind == 'help-gtk':
         # The GUI alone owns threads. Retain only directly used libraries;
         # pkg-config may also list the graphical stack's transitive ABI.
-        command.extend(['-d:noSignalHandler', '--passC:-I' + str(work),
-                        '--passL:-Wl,--as-needed'])
+        command.extend(['--passC:-I' + str(work), '--passL:-Wl,--as-needed'])
         if not help_audit:
             for query, prefix in (('--cflags', '--passC:'), ('--libs', '--passL:')):
                 extend_pkgconfig_flags(command, help_pkgconfig(work, query), prefix)
@@ -1386,12 +1385,9 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
     if kind in HIERARCHICAL_CANDIDATES:
         folders = ('web-apps', 'session', 'application') if kind in WEBAPP_CANDIDATES else ('calendar', 'labwc-appearance')
         command.extend('--passC:-I' + str(work / folder) for folder in folders)
-        # signalfd and the private worker own shutdown, not Nim's handlers.
-        command.append('-d:noSignalHandler')
         for query, prefix in (('--cflags', '--passC:'), ('--libs', '--passL:')):
             extend_pkgconfig_flags(command, calendar_pkgconfig(work, kind, query), prefix)
     if kind in HARDWARE_OWNERS:
-        command.append('-d:noSignalHandler')
         if kind in HARDWARE_DEFINES:
             command.append('-d:' + HARDWARE_DEFINES[kind])
     if test:

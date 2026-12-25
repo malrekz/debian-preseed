@@ -10103,7 +10103,7 @@ proc privateProxyPolicyRouteSpecs(plane:DataPlanePlan; dns:set[schemaFirewall.Wi
       secondary.protocols<={schemaFirewall.fpTcp,schemaFirewall.fpUdp} and
       secondary.port in 1..65535 and parseIpAddress(secondary.address).family==IpAddressFamily.IPv6,
       "unqualified secondary private DNS family")
-  for ipv6 in [false,true]:
+  for ipv6 in false..true:
     if (ipv6 and not ipv6Ready) or (not ipv6 and not ipv4Ready):continue
     if plane.dispatch.len>0:result.add((rrIntercept,ipv6))
     result.add((rrEgress,ipv6))
@@ -10181,7 +10181,7 @@ proc privateTunnelIntents(routing:PrivateRouting; allocation:TunnelAllocation;
     tag.len==41 and tag.startsWith("app-veth:") and
     tag[9..^1].allCharsInSet({'0'..'9','a'..'f'}),"invalid private TUN intent")
   result.add(ResourceClaim(kind:ckTun,role:"workload-tunnel",tag:allocation.name & ":" & tag))
-  for ipv6 in [false,true]:
+  for ipv6 in false..true:
     if (if ipv6:allocation.ipv6.len==0 else:allocation.ipv4.len==0):continue
     result.add(ResourceClaim(kind:ckRoute,role:"workload-egress-route",
       tag:privatePolicyRouteTag(routing,rrPacket,ipv6)))
@@ -10284,7 +10284,7 @@ proc claimPrivateTunnel(store:ActivationStore; transaction:string; ledger:Resour
   # A route failure must not discard an independently proven device.
   liveAdmissionReceipts(store,transaction,t.router.reservation,ledger,[device])
   result.add(device)
-  for ipv6 in [false,true]:
+  for ipv6 in false..true:
     if (if ipv6:t.address6.len==0 else:t.address.len==0):continue
     t.packetRoutes[ipv6]=preparePrivateRoute(t.router,t.routing,rrPacket,ipv6,int(t.index),
       t.name,t.tag,default(array[16,uint8]))
@@ -10297,7 +10297,7 @@ proc verifyPrivateTunnel(t:PrivateTunnelReceipt; client:cint; deadline:int64):bo
   if t==nil or not t.claimed or t.retired or
       not privateTunnelPrelaunchMatches(t.owner,t.tag) or not privateTunnelLaunchAttempted(t.owner) or
       not verifyPrivateProxyServices(t.owner,deadline) or not reconcilePrivateTunnel(t,client,2,deadline):return false
-  for ipv6 in [false,true]:
+  for ipv6 in false..true:
     if (if ipv6:t.address6.len==0 else:t.address.len==0):
       if t.packetRoutes[ipv6]!=nil:return false
     else:
@@ -10309,7 +10309,7 @@ proc verifyPrivateTunnel(t:PrivateTunnelReceipt; client:cint; deadline:int64):bo
 proc privateTunnelClaims(t:PrivateTunnelReceipt; client:cint; deadline:int64):seq[ResourceClaim] =
   require(verifyPrivateTunnel(t,client,deadline),"private TUN or packet route changed")
   result.add(tunnelDeviceClaim(t))
-  for ipv6 in [false,true]:
+  for ipv6 in false..true:
     if t.packetRoutes[ipv6]!=nil:result.add(tunnelPacketRouteClaim(t,ipv6))
 
 proc retirePrivateTunnel(t:PrivateTunnelReceipt; deadline:int64):bool =
@@ -11368,7 +11368,7 @@ proc routedFingerprintSelfTest():bool =
   combinedReadback["nftables"][3]["set"]["elem"]= %*[1,7]
   combinedReadback["nftables"][2]["set"]["elem"]= %*[1,7]
   if routedSnapshot($combinedReadback,startup,1,false,true):return false
-  for index in [1,2,3]:
+  for index in 1..3:
     let changed=parseJson($serviceReadback)
     changed["nftables"][index]["set"]["elem"] = %*[1,12]
     if routedSnapshot($changed,startup,1,false,false,serviceOnly=true):return false
@@ -12239,12 +12239,12 @@ proc currentPinnedUplink(veth:VethCatalog; host:ServicePin; family:IpAddressFami
   else:
     pinnedUplinkRaw(host.fd,addr name[0],addr source[0],addr gateway[0],
       addr result.index,addr result.mtu,addr wifi,addr pathMtu,deadline)
-  require(rc in [0.cint,1.cint],"pinned host FIB/link snapshot unavailable")
+  require(rc in 0.cint..1.cint,"pinned host FIB/link snapshot unavailable")
   if rc == 0: return default(PinnedUplink)
   let nameEnd = name.find('\0')
   let sourceEnd = source.find('\0')
   require(nameEnd in 1..15 and (if ipv6:sourceEnd in 2..45 else:sourceEnd in 7..15) and
-          result.index > 0 and result.mtu in 576..9000 and wifi in [0.cint,1.cint],
+          result.index > 0 and result.mtu in 576..9000 and wifi in 0.cint..1.cint,
           "invalid pinned uplink")
   result.name = name[0..<nameEnd]
   result.source = source[0..<sourceEnd]
@@ -12399,7 +12399,7 @@ proc hostInventory(candidate:schemaGeneration.CandidateGeneration; inputs:var Bo
   var ulaConflict:cint
   let ula=if inputs.ulaState==upsPending:addr inputs.ulaPrefix[0] else:nil
   let count=hostFactsRaw(addr facts[0],csize_t(facts.len),ula,addr ulaConflict,deadline)
-  require(count>=0 and count<=facts.len and ulaConflict in [0.cint,1.cint],
+  require(count>=0 and count<=facts.len and ulaConflict in 0.cint..1.cint,
     "complete H address/route inventory unavailable")
   if inputs.ulaState==upsPending:
     inputs.ulaState=if ulaConflict!=0:upsRouteConflict else:upsClear
@@ -12452,7 +12452,7 @@ proc hostInventory(candidate:schemaGeneration.CandidateGeneration; inputs:var Bo
     hostFamilies.ipv6!=frDisabled and verifyResolvedStub6Vacant(inputs.resolved,deadline)
   var keys=initHashSet[string]()
   var reachable=0
-  for role in [dorUpstream,dorFrontendLocal,dorFrontendPrivacy]:
+  for role in {dorUpstream, dorFrontendLocal, dorFrontendPrivacy}:
     let listener=dnsListenerEndpoint(candidate.dns,role)
     let account=inputs.accounts[2*ord(role)]
     let address=parseIpAddress(listener.address)
@@ -12498,8 +12498,8 @@ proc bootstrapDnsFloor(candidate:CandidateGeneration; inputs:BootstrapInputs):ar
   # the global physical map pool is retained or newly allocated.
   let dns=withDns6Address(candidate.dns,inputs.dns6Address)
   var owners,addresses,ports:int
-  for role in [dorUpstream,dorFrontendLocal,dorFrontendPrivacy]:
-    for probe in [false,true]:
+  for role in {dorUpstream, dorFrontendLocal, dorFrontendPrivacy}:
+    for probe in false..true:
       let projection=if probe:
         compileDnsProbeOutbound(dns,candidate.firewall,role,inputs.inventory,candidate.transport.bounds.maxRules)
       else:
@@ -12577,7 +12577,7 @@ proc qualifyBootstrapInputs(store:ActivationStore; candidate:CandidateGeneration
     inputs.dns6Address= $ulaDnsAddress(inputs.ulaPrefix)
     let dns=withDns6Address(candidate.dns,inputs.dns6Address)
     inputs.dns6Ports=[dns.cache.port,dns.privacyPort]
-    for role in [dorFrontendLocal,dorFrontendPrivacy]:
+    for role in {dorFrontendLocal, dorFrontendPrivacy}:
       let endpoint=dnsListenerEndpoints(dns,role)[1]
       for protocol in [6.cuint,17.cuint]:
         var cookie:uint64
@@ -13033,7 +13033,7 @@ proc hostWorkloadBudget(candidate:CandidateGeneration; selected:EffectiveCandida
       (inbound.compiled and inbound.bindings.len>0 and
         rule.protocol in {fpTcp,fpUdp} and rule.kind in {schemaFirewall.fmPorts,schemaFirewall.fmListener}),
       "workload.host","inbound listener owner unavailable")
-  for channel in [channelTcp,channelUdp]:
+  for channel in {channelTcp, channelUdp}:
     if transport.profile.channels[channel].enabled:
       check(transport.selectedBackends[channel].driver==(if direct or routed:dkDirect else:dkFast),
         "workload.host","incompatible native client driver")
@@ -13047,7 +13047,7 @@ proc hostWorkloadBudget(candidate:CandidateGeneration; selected:EffectiveCandida
   result[capBpfMemory]=ceiling[capBpfMemory] div leases
   result[capReservedFds]=ceiling[capReservedFds] div leases
   if projection.cells.len>0 or binds.len>0 or icmp.cells.len>0:
-    for kind in [capTcpSessions,capUdpAssociations,capSessions,capFlows,capNewSessions]:
+    for kind in {capTcpSessions, capUdpAssociations, capSessions, capFlows, capNewSessions}:
       result[kind]=ceiling[kind] div leases
     for kind in trafficRateCaps:
       result[kind]=ceiling[kind] div leases
@@ -13114,7 +13114,7 @@ proc privateWorkloadBudget(candidate:CandidateGeneration; selected:EffectiveCand
   # rate ceilings. Private service leaves share only the remainder;
   # no leaf receives a second copy of the workload's rate grant.
   var client=result.reservation
-  for kind in [capSessions,capTcpSessions,capUdpAssociations,capReservedFds]:
+  for kind in {capSessions, capTcpSessions, capUdpAssociations, capReservedFds}:
     client[kind]=client[kind] div 2
   for kind in workloadRateCaps:
     client[kind]=client[kind] div 2
@@ -13177,7 +13177,7 @@ proc privateAttachmentBudget(candidate:CandidateGeneration; selected:EffectiveCa
   result.reservation[capProcesses]=0
   result.reservation[capWorkers]=0
   var client=result.reservation
-  for kind in [capSessions,capTcpSessions,capUdpAssociations,capReservedFds]:
+  for kind in {capSessions, capTcpSessions, capUdpAssociations, capReservedFds}:
     client[kind]=client[kind] div 2
   for kind in workloadRateCaps:
     client[kind]=client[kind] div 2
@@ -15929,7 +15929,7 @@ proc preflightInboundListeners(candidate:CandidateGeneration; selected:Effective
     uplinks.add(schemaFirewall.ListenerUplink(address:parseIpAddress(uplink.source),
       ifindex:int(uplink.index),ifname:uplink.name,wifi:uplink.wifi))
   var channels:set[ChannelKind]
-  for channel in [channelTcp,channelUdp]:
+  for channel in {channelTcp, channelUdp}:
     if selected.transport.profile.channels[channel].enabled:channels.incl(channel)
   let scoped=scopedControlInventory(candidate,inputs,inventory)
   result=schemaFirewall.compileInboundListenerProjection(candidate.firewall,selected.firewall,

@@ -85,7 +85,7 @@ elif defined(hardwarePolicyOwner):
     reply(owner.execute(args[0]))
 elif defined(hardwareNvidiaBootstrap):
   import child_runner, nvidia_policy
-  const environment= @["PATH=__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_USR_SBIN__","LC_ALL=C"]
+  let environment= @["PATH=__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_USR_SBIN__","LC_ALL=C"]
   proc command(argv:seq[string]; milliseconds:int) =
     # A previous interruption does not veto the rollback/reload path. The
     # parent service owns the hard cgroup deadline.

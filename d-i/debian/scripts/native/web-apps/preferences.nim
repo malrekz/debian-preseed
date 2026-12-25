@@ -172,13 +172,14 @@ proc parseDefaults*(source: string): Settings =
   # Defaults cannot contain an app ID, URL, profile, origin list, or grants
   # for a particular site. Administrator and personal precedence is separate.
   result = decodeSettings(decodeLiteral(source))
-  for key in [origins, authOrigins, originPermissions]:
+  for key in {origins, authOrigins, originPermissions}:
     if result.hasKey(key): invalid()
 
 proc categoryValue*(category: string): string =
-  if category notin ["Network", "Office", "Utility", "Development",
-      "Education", "Game", "Graphics", "AudioVideo", "Science", "Settings"]: invalid()
-  category
+  case category
+  of "Network", "Office", "Utility", "Development",
+      "Education", "Game", "Graphics", "AudioVideo", "Science", "Settings": category
+  else: invalid()
 
 proc decodeRecord(n: JsonNode; expectedId: string): WebRecord =
   if n.kind != JObject: invalid()
@@ -316,11 +317,11 @@ proc fallback(): Settings =
       (acceleration, "auto"), (renderer, "auto"), (gpu, "auto"),
       (gpuFallback, "reject"), (videoDecode, "auto"), (videoEncode, "disabled")]:
     result[key] = SettingValue(kind: choiceValue, text: value)
-  for key in [maximized, fullscreen, allowHttp, webgl, webgpu, webrtc, spellcheck,
-      backgroundAudio, developerExtras, rememberPermissions]:
+  for key in {maximized, fullscreen, allowHttp, webgl, webgpu, webrtc, spellcheck,
+      backgroundAudio, developerExtras, rememberPermissions}:
     result[key] = SettingValue(kind: boolValue, enabled: false)
-  for key in [resizable, restoreWindow, javascript, webassembly, siteStorage,
-      serviceWorkers, trackingPrevention, audioOutput, networkOnline]:
+  for key in {resizable, restoreWindow, javascript, webassembly, siteStorage,
+      serviceWorkers, trackingPrevention, audioOutput, networkOnline}:
     result[key] = SettingValue(kind: boolValue, enabled: true)
   var requests = SettingValue(kind: permissionsValue)
   for feature in Permission:
@@ -369,7 +370,7 @@ proc resolveSettings*(system, personal, app: Settings; policy: Policy): Effectiv
   if not policy.allowArbitraryOrigins and result.requested[navigationScope].text == "http":
     result.locked.incl(navigationScope)
     result.effective[navigationScope] = SettingValue(kind: choiceValue, text: "app")
-  for key in [origins, authOrigins]:
+  for key in {origins, authOrigins}:
     if result.requested.hasKey(key):
       let entries = result.requested[key].values
       if entries.len > policy.originLimit: invalid()

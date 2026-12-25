@@ -14,7 +14,8 @@ const
   configRoot="__INSTALLER_PATH_DIR_ETC__/hardware-tuning"
   stateRoot=runRoot & "/hardware-tuning"
   socketPath=stateRoot & "/control.sock"
-  environment= @["PATH=__INSTALLER_PATH_DIR_USR_SBIN__:__INSTALLER_PATH_DIR_USR_BIN__","LANG=C.UTF-8"]
+
+let environment= @["PATH=__INSTALLER_PATH_DIR_USR_SBIN__:__INSTALLER_PATH_DIR_USR_BIN__","LANG=C.UTF-8"]
 
 proc fail(message:string) {.noreturn.}=raise newException(TuningError,message)
 

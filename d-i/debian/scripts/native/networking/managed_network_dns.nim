@@ -374,7 +374,7 @@ proc dnsOwnerEndpoints*(dns:DnsCatalog; role:DnsOwnerRole):seq[VerifiedEndpoint]
         port:server.endpoint.port,protocol:fpTcp,kind:epConfiguredDnsUpstream))
   else:
     let endpoint=if role==dorHost:dns.cache else:dns.upstream
-    for proto in [fpTcp,fpUdp]:
+    for proto in {fpTcp, fpUdp}:
       result.add(VerifiedEndpoint(address:parseIpAddress(endpoint.address),
         port:endpoint.port,protocol:proto,kind:epResolverListener))
 
@@ -460,7 +460,7 @@ proc compileDnsProbeOutbound*(dns:DnsCatalog; firewall:FirewallCatalog;
   result=compileOutboundProjection(firewall,firewall.ownerPolicies[name],scoped,
     {channelTcp,channelUdp},maximum,endpointOnly=true)
   for endpoint in listeners:
-    for protocol in [fpTcp,fpUdp]:
+    for protocol in {fpTcp, fpUdp}:
       check(outboundCell(result,parseIpAddress(endpoint.address),protocol,endpoint.port)>=0,
         "dns.probe","unverified or denied listener")
 
@@ -505,10 +505,12 @@ proc dnsQuery(probe: DnsProbe; identifier: int): string =
     check(probe.name=="." and probe.queryType==48 and probe.expected.len==0,
       "dns.probe","forwarded readiness queries the root DNSKEY")
   of dpLocalAnswer:
-    check(probe.name!="." and probe.queryType in [1,12,28] and
+    check(probe.name!="." and (probe.queryType == 1 or probe.queryType == 12 or probe.queryType == 28) and
       probe.expected.len in 1..256,"dns.probe","local answer expectation required")
   of dpPrivateNegative:
-    check(probe.name!="." and probe.queryType in [1,12,15,16,28] and
+    check(probe.name!="." and
+      (probe.queryType == 1 or probe.queryType == 12 or probe.queryType == 15 or
+       probe.queryType == 16 or probe.queryType == 28) and
       probe.expected.len==0,"dns.probe","invalid negative query")
   result.appendDns16(identifier)
   # RD and AD requested; CD must remain clear. Advertise EDNS DO so
@@ -606,7 +608,7 @@ proc verifyDnsReply*(probe:DnsProbe; query,reply:string):bool =
   of dpLocalAnswer:
     if rcode!=0 or answerCount==0:return false
   of dpPrivateNegative:
-    if rcode notin [0,3,5] or answerCount!=0:return false
+    if (rcode != 0 and rcode != 3 and rcode != 5) or answerCount!=0:return false
   var position=12
   var name=""
   if not readDnsName(reply,position,name) or name!=probe.name.toLowerAscii() or
@@ -829,7 +831,7 @@ proc probeDnsListener*(endpoint:DnsEndpoint; probe:DnsProbe; protocol:WireProtoc
   discard dnsExpected(probe)
   var response=newString(dnsReplyMaximum)
   let count=exchangeDnsRaw(endpoint.address.cstring,service6.cstring,cuint(endpoint.port),
-    cint(protocol==fpTcp),addr query[0],csize_t(query.len),
+    (if protocol == fpTcp: 1.cint else: 0.cint),addr query[0],csize_t(query.len),
     addr response[0],csize_t(response.len),cancel,deadline)
   if count<12 or count>cint(response.len):return false
   response.setLen(int(count))
@@ -900,7 +902,7 @@ proc probeDnsService*(dns:DnsCatalog; role:DnsOwnerRole; cancel:cint; deadline:i
   let probes=dnsReadinessProbes(dns,role)
   for endpoint in dnsListenerEndpoints(dns,role):
     for probe in probes:
-      for protocol in [fpTcp,fpUdp]:
+      for protocol in {fpTcp, fpUdp}:
         if not probeDnsListener(endpoint,probe,protocol,cancel,deadline,dns.serviceAddress6):return false
   true
 
@@ -1012,7 +1014,7 @@ proc dnsCatalogSelfTest*(): bool =
   if dnsListenerEndpoint(d,dorFrontendPrivacy).port!=1054:return false
   let targets=dnsOwnerEndpoints(d,dorUpstream)
   if targets.len!=2 or targets[0].protocol!=fpTcp or targets[0].ownerAuthorized:return false
-  for role in [dorFrontendLocal,dorFrontendPrivacy,dorHost]:
+  for role in {dorFrontendLocal, dorFrontendPrivacy, dorHost}:
     let listeners=dnsOwnerEndpoints(d,role)
     let target=if role==dorHost:d.cache else:d.upstream
     if listeners.len!=2 or listeners[0].port!=target.port or

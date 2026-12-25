@@ -2548,7 +2548,7 @@ proc sampleOwnedResources*(pin:ServicePin; deadline:int64):JsonNode =
         let cpus=cpuList(parseKernelCpuList(raw))
         if cpus.len<=512:result[name]= %cpus
       except ValueError:discard
-    else:result[name]=sampledUnsigned(raw[0..^2],i in [5,6,9])
+    else:result[name]=sampledUnsigned(raw[0..^2],i == 5 or i == 6 or i == 9)
 
 proc sampleBrokerResources*(parent:ServicePin; deadline:int64):JsonNode =
   if remainingMillis(deadline)<=0:return newJNull()

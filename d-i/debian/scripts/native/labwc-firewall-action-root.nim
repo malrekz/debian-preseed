@@ -18,9 +18,10 @@ const
   confirmation="confirmed-firewall-action"
   outputLimit=8*1024*1024
   ownedTables=[("inet","labwc_filter"),("ip","labwc_nat")]
-  environment = @["HOME=__INSTALLER_PATH_DIR_ROOT_HOME__", "LANG=C", "LC_ALL=C",
-    "PATH=__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin",
-    "SYSTEMD_COLORS=0","SYSTEMD_PAGER=cat"]
+
+let environment = @["HOME=__INSTALLER_PATH_DIR_ROOT_HOME__", "LANG=C", "LC_ALL=C",
+  "PATH=__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin",
+  "SYSTEMD_COLORS=0","SYSTEMD_PAGER=cat"]
 
 type OutcomeUnknown = object of IOError
 

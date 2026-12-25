@@ -413,7 +413,7 @@ proc addNetkitDnsHandoff(batch:var DnsNftBatch; endpoint:DnsEndpoint; uid:uint32
   let peer="10.255.253.2"
   let original="ct original ip saddr " & peer & " ct original ip daddr 10.255.253.1 " &
     "ct original proto-dst 53 meta mark & " & netkitDnsMark & " == " & netkitDnsMark & " "
-  for protocol in [fpTcp,fpUdp]:
+  for protocol in {fpTcp, fpUdp}:
     batch.addRule(dnsLeaseChain(index,true),"meta iifkind \"netkit\" ip saddr " & peer & " " &
       endpointMatch(endpoint,protocol,false) & original &
       "ct direction original ct state { new, established } ","jump",quota)
@@ -438,17 +438,17 @@ proc renderDnsNft(dns:DnsCatalog; veth:VethCatalog; generation,transaction:strin
   result.addChain("forward","forward")
   result.closedWorkloadBoundary(veth,ula)
   for i in 0..<dnsOwners:
-    for inbound in [false,true]:
+    for inbound in false..true:
       result.addChain(gateName(i,inbound))
       result.addChain(allowName(i,inbound))
     if i in [dnsNftIndex(dorFrontendLocal,false),dnsNftIndex(dorFrontendPrivacy,false)]:
-      for inbound in [false,true]:result.addChain(dnsLeaseChain(i,inbound))
+      for inbound in false..true:result.addChain(dnsLeaseChain(i,inbound))
   result.addNetkitDnsHandoff(dns.cache,uids[dnsNftIndex(dorFrontendLocal,false)])
   if dns.serviceAddress6.len>0:
     check(ula[0]==0xfd'u8 and parseIpAddress(dns.serviceAddress6)==ulaDnsAddress(ula),
       "dns.nft","native IPv6 service address is not the reserved lane")
     let self="ip6 saddr " & dns.serviceAddress6 & " ip6 daddr " & dns.serviceAddress6 & " "
-    for role in [dorFrontendLocal,dorFrontendPrivacy]:
+    for role in {dorFrontendLocal, dorFrontendPrivacy}:
       let endpoint=dnsListenerEndpoints(dns,role)[1]
       let owner=dnsNftIndex(role,false)
       let probe=dnsNftIndex(role,true)
@@ -456,7 +456,7 @@ proc renderDnsNft(dns:DnsCatalog; veth:VethCatalog; generation,transaction:strin
       let probeScope=socketScope(paths[probe].path,paths[probe].level)
       let ownerUid="meta skuid " & $uids[owner] & " "
       let probeUid="meta skuid " & $uids[probe] & " "
-      for proto in [fpTcp,fpUdp]:
+      for proto in {fpTcp, fpUdp}:
         let request=self & endpointMatch(endpoint,proto,false) &
           "ct direction original ct state { new, established } "
         let reply=self & endpointMatch(endpoint,proto,true) &
@@ -513,9 +513,9 @@ proc renderDnsNft(dns:DnsCatalog; veth:VethCatalog; generation,transaction:strin
       result.addRule("output",uid,"drop")
       result.addRule("input",scope,"jump",inGate)
     else:
-      for listener in [dorUpstream,dorFrontendLocal,dorFrontendPrivacy]:
+      for listener in {dorUpstream, dorFrontendLocal, dorFrontendPrivacy}:
         let endpoint=dnsListenerEndpoint(dns,listener)
-        for proto in [fpTcp,fpUdp]:
+        for proto in {fpTcp, fpUdp}:
           result.addRule("output",scope & endpointMatch(endpoint,proto,false),"jump",outGate)
           result.addRule("output",uid & endpointMatch(endpoint,proto,false),"drop")
           result.addRule("input",scope & endpointMatch(endpoint,proto,true),"jump",inGate)
@@ -523,7 +523,7 @@ proc renderDnsNft(dns:DnsCatalog; veth:VethCatalog; generation,transaction:strin
     # cannot inherit an independently authorized DNS listener.
     # DNAT is accepted only through the exact routed-lease dispatch,
     # never by falling through to an ordinary loopback owner rule.
-    for inbound in [false,true]:
+    for inbound in false..true:
       let chain=allowName(i,inbound)
       result.addRule(chain,"ct status expected ","drop")
       # Source NAT of an independently authorized outbound upstream
@@ -550,7 +550,7 @@ proc renderDnsNft(dns:DnsCatalog; veth:VethCatalog; generation,transaction:strin
           "ct direction reply ct state established ct status confirmed " & original,"accept")
     if not probe and role!=dorHost:
       for endpoint in dnsListenerEndpoints(dns,role):
-        for proto in [fpTcp,fpUdp]:
+        for proto in {fpTcp, fpUdp}:
           # Only locally authorized clients can enter these listeners at
           # qualification. A routed or DNAT workload is never implied.
           # The local listener itself cannot inherit source-translated
@@ -567,11 +567,11 @@ proc renderDnsNft(dns:DnsCatalog; veth:VethCatalog; generation,transaction:strin
       result.addRule(chain,"","drop")
   # Reject every unmatched local or forwarded attempt at the reserved
   # service tuples. Existing unrelated host traffic is not a managed grant.
-  for role in [dorUpstream,dorFrontendLocal,dorFrontendPrivacy]:
+  for role in {dorUpstream, dorFrontendLocal, dorFrontendPrivacy}:
     for endpoint in dnsListenerEndpoints(dns,role):
-      for proto in [fpTcp,fpUdp]:
+      for proto in {fpTcp, fpUdp}:
         for chain in ["input","output","forward"]:
-          for source in [false,true]:
+          for source in false..true:
             result.addRule(chain,endpointMatch(endpoint,proto,source),"drop")
 
 proc ownedNft(owner:DnsNftOwner; operation,cleanup:cint; command,output:cstring;
@@ -944,7 +944,7 @@ proc verifyDnsNft*(owner:DnsNftOwner; deadline:int64; cleanup=false):bool =
 proc gateProgram(owner:DnsNftOwner; opened,changed:DnsGateSet):string =
   for i in 0..<owner.batch.gateCount:
     if DnsGateIndex(i) notin changed:continue
-    for inbound in [false,true]:
+    for inbound in false..true:
       let chain=gateName(i,inbound)
       result.add("flush chain inet " & owner.batch.table & " " & chain & "\n")
       if DnsGateIndex(i) in opened:
@@ -962,7 +962,7 @@ proc recoveryGateReadback(table,raw:string; handle:uint64; gateCount=dnsOwners; 
       root["nftables"].kind!=JArray or root["nftables"].len>16384:return false
   var wanted=initHashSet[string]()
   for i in 0..<gateCount:
-    for inbound in [false,true]:wanted.incl(gateName(i,inbound))
+    for inbound in false..true:wanted.incl(gateName(i,inbound))
   var chains,rules:HashSet[string]
   chains=initHashSet[string]()
   rules=initHashSet[string]()
@@ -1032,7 +1032,7 @@ proc revokeRecoveredTable(owner:DnsNftOwner; forward:bool; deadline:int64):bool 
         except CatchableError:discard
         dec remaining
     for i in 0..<owner.batch.gateCount:
-      for inbound in [false,true]:
+      for inbound in false..true:
         let chain=gateName(i,inbound)
         let command="flush chain inet " & owner.batch.table & " " & chain & "\n" &
           "add rule inet " & owner.batch.table & " " & chain & " drop comment \"mn-" & chain & "-0\"\n"
@@ -1629,12 +1629,12 @@ proc addForwardPolicy(batch:var DnsNftBatch; o:HostForwardNft) =
   let natAdmission=if o.routed.startupOnly:"" else:"meta iif @mn_forward_admit "
   batch.addRule("mn_forward_nat",hostScope & natAdmission & "ct direction original ct state new ",
     "jump",nat,forwardNatTag(o.reservation))
-  for startup in [false,true]:
+  for startup in false..true:
     if startup and not o.routed.startupOnly:continue
     let defaultAdmission=if startup:"mn_forward_startup" else:"mn_forward_admit"
     # Both phases share the dispatch, but each child NAT rule
     # requires its own admission membership.
-    for proxy in [false,true]:
+    for proxy in false..true:
       if (proxy and not o.routed.interceptOnly) or (startup and not proxy):continue
       let admission=if proxy and not startup and o.routed.startupOnly:"mn_forward_service" else:defaultAdmission
       let natScope=if o.routed.startupOnly:"meta iif @" & admission & " " else:""
@@ -1678,10 +1678,10 @@ proc addForwardPolicy(batch:var DnsNftBatch; o:HostForwardNft) =
     if o.delegatedIpv6 and o.delegatedPrefix.len>0:
       for chain in [policy,local]:
         batch.addRule(chain,"meta nfproto ipv6 ct original ip6 daddr " & o.delegatedPrefix & " ","drop")
-  for startup in [false,true]:
+  for startup in false..true:
     if startup and not o.routed.startupOnly:continue
     let defaultAdmission=if startup:"mn_forward_startup" else:"mn_forward_admit"
-    for proxy in [false,true]:
+    for proxy in false..true:
       if (proxy and not o.routed.interceptOnly) or (startup and not proxy):continue
       let admission=if proxy and not startup and o.routed.startupOnly:"mn_forward_service" else:defaultAdmission
       let scoped=if startup:o.startupProxyProjection elif proxy:o.proxyProjection else:o.projection
@@ -1756,10 +1756,10 @@ proc addForwardPolicy(batch:var DnsNftBatch; o:HostForwardNft) =
   # H-local requests/replies never enter FORWARD or the NAT chain.
   # Exact lease interface, address, original tuple, direction and
   # shared quota are required; do not infer a listener from a LAN grant.
-  for startup in [false,true]:
+  for startup in false..true:
     if startup and not o.routed.startupOnly:continue
     let defaultAdmission=if startup:"mn_forward_startup" else:"mn_forward_admit"
-    for proxy in [false,true]:
+    for proxy in false..true:
       if (proxy and not o.routed.interceptOnly) or (startup and not proxy):continue
       let admission=if proxy and not startup and o.routed.startupOnly:"mn_forward_service" else:defaultAdmission
       let scoped=if startup:o.startupProxyLocalProjection elif proxy:o.proxyLocalProjection else:o.localProjection
@@ -1976,9 +1976,9 @@ proc prepareHostForwardNft*(boundary:DnsNftOwner; original,candidate:CandidateGe
   check(not privateProxy or (startupProjection==routed.startupProjection and
     serviceProjection==routed.liveProxyProjection),
     "network.forward","H startup or live proxy projection differs from E")
-  for startup in [false,true]:
+  for startup in false..true:
     if startup and not privateProxy:continue
-    for proxy in [false,true]:
+    for proxy in false..true:
       if (proxy and not privateProxy) or (startup and not proxy):continue
       let scoped=if startup:startupProjection elif proxy:serviceProjection else:projection
       for cell in scoped.cells:
@@ -2455,8 +2455,8 @@ proc hostForwardNftSelfTest*():bool =
   sharedBoundary.quarantined=false
   sharedBoundary.retired=true
   if not dnsNftBoundaryUncertain(sharedBoundary):return false
-  for live in [false,true]:
-    for probe in [false,true]:
+  for live in false..true:
+    for probe in false..true:
       for service in [false,true]:
         if forwardGateMembershipMatches(live,probe,service,false,false)!=(not live and not probe and not service) or
             forwardGateMembershipMatches(live,probe,service,true,true)!=(probe and not live and not service) or
@@ -2478,7 +2478,7 @@ proc hostForwardNftSelfTest*():bool =
   batch.addChain("mn_local_in")
   batch.addChain("mn_local_out")
   let index=dnsNftIndex(dorFrontendPrivacy,false)
-  for inbound in [false,true]:
+  for inbound in false..true:
     batch.addChain(gateName(index,inbound))
     batch.addChain(dnsLeaseChain(index,inbound))
   let link=HostForwardLink(hostIndex:12,uplinkIndex:7,uplinkName:"eth0",ipv4Ready:true,
@@ -2870,7 +2870,7 @@ proc addHostResolverFence(batch:var DnsNftBatch; resolver:HostResolverFence;
     for status in ["snat","dnat","expected"]:
       batch.addRule(chain,"ct status " & status & " ","drop")
   let cacheZone="ct original zone 0 ct reply zone 0 "
-  for protocol in [fpTcp,fpUdp]:
+  for protocol in {fpTcp, fpUdp}:
     batch.addRule("resolver_out",uid & "oifname \"lo\" " & cacheLocal & " saddr " &
       cachePrefix & " " & cacheZone &
       "ct direction original ct state { new, established } " &
@@ -2931,14 +2931,14 @@ proc renderHostWorkload(transaction:string; reservation:ReservationId; uid:uint3
   result.chains=initTable[string,seq[DnsNftRule]]()
   result.addChain("output","output")
   result.addChain("input","input")
-  for inbound in [false,true]:
+  for inbound in false..true:
     result.addChain(gateName(0,inbound))
     result.addChain(allowName(0,inbound))
   if hasTraffic:
     # An expected/helper-created connection is not an independently
     # authorized workload flow, even after it becomes established.
     # Do not let a matching TCP/UDP tuple adopt that connection.
-    for inbound in [false,true]:
+    for inbound in false..true:
       result.addRule(allowName(0,inbound),"ct status expected ","drop")
     result.addChain("quota0")
     result.addChain("quota_total0")
@@ -3122,7 +3122,7 @@ proc renderDirectApplication(candidate:CandidateGeneration; transaction:string;
   result.stage="create table inet " & result.table & " { comment \"" & result.marker & "\"; }\n"
   result.chains=initTable[string,seq[DnsNftRule]]()
   for chain in ["input","output","forward"]:result.addChain(chain,chain)
-  for inbound in [false,true]:
+  for inbound in false..true:
     result.addChain(gateName(0,inbound))
     result.addChain(allowName(0,inbound))
   result.addRule("input","","jump","ig0")
@@ -3835,7 +3835,7 @@ proc dnsNftSelfTest*():bool =
     maxLeases:2,hostPrefix:"veth",hostSuffix:"-app")
   let batch=renderDnsNft(dns,veth,repeat('a',64),repeat('b',32),1,uids,paths,projections)
   for i in 0..<dnsOwners:
-    for inbound in [false,true]:
+    for inbound in false..true:
       let chain=allowName(i,inbound)
       let rules=batch.chains[chain]
       if rules.len<4 or rules[0].verdict!="drop" or rules[1].verdict!="drop":return false
@@ -3906,7 +3906,7 @@ proc dnsNftSelfTest*():bool =
   var inventory = %*{"nftables":[{"table":{"family":"inet","name":batch.table,"handle":1}},
     {"set":{"family":"inet","table":batch.table,"name":"mn_forward_admit","handle":2,"type":"iface_index"}}]}
   for i in 0..<dnsOwners:
-    for inbound in [false,true]:
+    for inbound in false..true:
       let name=gateName(i,inbound)
       inventory["nftables"].add(%*{"chain":{"family":"inet","table":batch.table,
         "name":name,"handle":3}})
@@ -3933,7 +3933,7 @@ proc dnsNftSelfTest*():bool =
   # Their exact table handle and both directional terminal drops remain
   # mandatory; the DNS-table proof cannot substitute for this contract.
   var hostInventory = %*{"nftables":[{"table":{"family":"inet","name":batch.table,"handle":1}}]}
-  for inbound in [false,true]:
+  for inbound in false..true:
     let name=gateName(0,inbound)
     hostInventory["nftables"].add(%*{"chain":{"family":"inet","table":batch.table,
       "name":name,"handle":3}})

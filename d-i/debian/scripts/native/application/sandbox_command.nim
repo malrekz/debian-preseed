@@ -138,9 +138,13 @@ proc gpuPath(path: string): bool =
   below(path, devRoot & "/dri") or path == devRoot & "/kfd" or
     below(path, devRoot & "/accel") or path.startsWith(devRoot & "/nvidia")
 
+func isBrokerNetworkMode(value: string): bool =
+  value == "broker-host" or value == "broker-private" or value == "broker-isolated"
+
 proc validateBind(option, source, destination: string) =
   for path in [source, destination]:
-    if not normalizedPath(path) or path in ["/", procRoot, devRoot, runRoot] or
+    if not normalizedPath(path) or path == "/" or path == procRoot or
+        path == devRoot or path == runRoot or
         below(path, brokerRoot) or below(path, devRoot & "/snd") or
         path == devRoot & "/nvidia-modeset":
       reject()
@@ -208,7 +212,7 @@ proc namedEnvironmentArguments*(fields: openArray[string]): seq[string] =
       discard decodeGraphicsPolicy(value)
       name = "LABWC_PAYLOAD_GRAPHICS"
     elif name.startsWith("LD_"):
-      if name notin ["LD_PRELOAD", "LD_LIBRARY_PATH"]: reject()
+      if name != "LD_PRELOAD" and name != "LD_LIBRARY_PATH": reject()
       name = "LABWC_PAYLOAD_" & name
     if name in values: reject()
     values[name] = value
@@ -262,7 +266,7 @@ proc validateNamedCommand*(argv, prefix: openArray[string];
           if ch notin {'a'..'z','A'..'Z','0'..'9','-','_','.'}: reject()
       else:
         if not normalizedPath(value): reject()
-        if option == "--tmpfs" and value in ["/", procRoot, devRoot]: reject()
+        if option == "--tmpfs" and (value == "/" or value == procRoot or value == devRoot): reject()
       inc i, 2
     of "--bind", "--bind-try", "--ro-bind", "--ro-bind-try",
        "--dev-bind", "--dev-bind-try":
@@ -293,7 +297,7 @@ proc validateNamedCommand*(argv, prefix: openArray[string];
         else:reject()
       inc i, 3
     of "--chmod":
-      if i + 2 >= argv.len or argv[i+1] notin ["0700", "01777"] or
+      if i + 2 >= argv.len or (argv[i+1] != "0700" and argv[i+1] != "01777") or
           not normalizedPath(argv[i+2]): reject()
       inc i, 3
     of "--setenv":
@@ -301,8 +305,8 @@ proc validateNamedCommand*(argv, prefix: openArray[string];
       let name = argv[i+1]
       if not validName(name) or name in envNames or name.startsWith("LD_"): reject()
       if name.startsWith("LABWC_PAYLOAD_") and
-          name notin ["LABWC_PAYLOAD_LD_PRELOAD", "LABWC_PAYLOAD_LD_LIBRARY_PATH",
-                      "LABWC_PAYLOAD_GRAPHICS"]:
+          name != "LABWC_PAYLOAD_LD_PRELOAD" and name != "LABWC_PAYLOAD_LD_LIBRARY_PATH" and
+          name != "LABWC_PAYLOAD_GRAPHICS":
         reject()
       envNames.incl(name)
       if name == "LABWC_PAYLOAD_GRAPHICS":
@@ -316,14 +320,14 @@ proc validateNamedCommand*(argv, prefix: openArray[string];
   if not (requiredOptions <= seen): reject()
   if i >= argv.len or argv[i] != "--" or argv.len - i < 10: reject()
   inc i
-  if argv[i] != gate or argv[i+1] notin ["--named-normal", "--named-graceful"]: reject()
+  if argv[i] != gate or (argv[i+1] != "--named-normal" and argv[i+1] != "--named-graceful"): reject()
   let authorizationFd = parseDescriptor(argv[i+2])
-  if infoFd in [blockFd, authorizationFd, packetFd] or
-      blockFd in [authorizationFd, packetFd] or authorizationFd == packetFd: reject()
+  if infoFd == blockFd or infoFd == authorizationFd or infoFd == packetFd or
+      blockFd == authorizationFd or blockFd == packetFd or authorizationFd == packetFd: reject()
   let app = argv[i+3]
   let networkMode=argv[i+7]
   if not brokerOwned or dedicatedBroker!=(argv[i+5]=="dedicated-torrent") or
-      networkMode notin ["broker-host","broker-private","broker-isolated"] or
+      not isBrokerNetworkMode(networkMode) or
       (soShareNet in seen)!=(networkMode=="broker-host"):reject()
   if dedicatedBroker and (app!="qbittorrent" or argv[i+1]!="--named-graceful"):reject()
   if argv[i+4]=="pure-privacy" and gpuNodes.len!=0:reject()
@@ -344,7 +348,7 @@ proc validateNamedCommand*(argv, prefix: openArray[string];
           (renderer.len==0 or argument!=render & renderer):reject()
       if argument.startsWith(video) and
           (renderer.len==0 or argument!=video & renderer):reject()
-  if app in ["code", "tor-browser"]:
+  if app == "code" or app == "tor-browser":
     let expected = if app == "code": "--profile=labwc-app//code-bwrap"
                    else: "--profile=labwc-app//tor-bwrap"
     if @prefix != @[aaExec, expected, "--", bwrap]: reject()
@@ -359,7 +363,7 @@ proc torrentRecipeDescriptors*(options, payload: openArray[string]; runtime, acc
   ## The unprivileged adapter may supply only its existing pipe/socket FDs.
   ## It may not choose any D-Bus address, runtime bus mount or proxy rules.
   if payload.len < 8 or payload[0]!="--named-graceful" or payload[2]!="qbittorrent" or
-      payload[4]!="dedicated-torrent" or payload[6] notin ["broker-host","broker-private","broker-isolated"] or
+      payload[4]!="dedicated-torrent" or not isBrokerNetworkMode(payload[6]) or
       not normalizedPath(runtime):reject()
   var i = 0
   var displayFound = false
@@ -422,7 +426,7 @@ proc boundedCount(value: string; maximum: int): int =
   if result > maximum: reject()
 
 proc temporaryDisplay(value: string): bool =
-  if value.len == 0 or value.len > 128 or value in ["bus", "no-system-bus"] or
+  if value.len == 0 or value.len > 128 or value == "bus" or value == "no-system-bus" or
       value[0] notin {'a'..'z','A'..'Z','0'..'9'}: return false
   for ch in value:
     if ch notin {'a'..'z','A'..'Z','0'..'9','_','-','.'}: return false
@@ -431,7 +435,7 @@ proc temporaryDisplay(value: string): bool =
 proc temporaryEnvironmentName(name: string): string =
   if not validName(name) or name.startsWith("LABWC_PAYLOAD_") or name.startsWith("DBUS_"): reject()
   if name == "LABWC_GRAPHICS_POLICY": return "LABWC_PAYLOAD_GRAPHICS"
-  if name in ["LD_PRELOAD", "LD_LIBRARY_PATH"]: return "LABWC_PAYLOAD_" & name
+  if name == "LD_PRELOAD" or name == "LD_LIBRARY_PATH": return "LABWC_PAYLOAD_" & name
   if name.startsWith("LD_"): reject()
   name
 
@@ -442,7 +446,7 @@ proc validateTemporaryGpu(mounts: openArray[string]; mode: string;
   if mode == "launch":
     if mounts.len != 0: reject()
     return
-  if mode notin ["intel", "nvidia"] or mounts.len < 5 or
+  if (mode != "intel" and mode != "nvidia") or mounts.len < 5 or
       mounts[0] != "--dir" or mounts[1] != devRoot & "/dri" or
       (mounts.len - 2) mod 3 != 0 or mounts.len > 104: reject()
   var seen = initHashSet[string]()

@@ -449,7 +449,7 @@ proc selectDnsEndpoint*(candidate:CandidateGeneration; selected:var EffectiveCan
   selected.dnsPort=0
   selected.dnsProtocols={}
   if not selected.transport.profile.dns:return
-  for protocol in [fpTcp,fpUdp]:
+  for protocol in {fpTcp, fpUdp}:
     let facts=TupleFacts(remote:parseIpAddress(address),protocol:protocol,
       direction:fdOutbound,port:hostStubPort,scopeVerified:true,
       endpoint:epManagedDns,endpointOwnerVerified:true)
@@ -627,7 +627,7 @@ proc resolveSelection(candidate:CandidateGeneration; selected:ProfileSelectors):
   if result.transport.needsPrivateProxy:
     let serviceFloor=privateServiceBpfFloor(candidate.firewall,
       result.transport.minimumReservation[capProcesses])
-    for kind in [capBpfLinks,capBpfMapEntries,capReservedFds]:
+    for kind in {capBpfLinks, capBpfMapEntries, capReservedFds}:
       result.minimumResources[kind]+=serviceFloor[kind]
     if serviceFloor[capBpfLinks]>0:
       inc result.minimumResources[capBpfMapEntries] # application owner
@@ -734,11 +734,11 @@ proc compileCandidateOutbound*(candidate:CandidateGeneration; selected:Effective
   ## live broker; parsing configuration alone cannot grant it.
   check(selected.generation==candidate.digest,"candidate","outbound generation mismatch")
   var channels:set[ChannelKind]
-  for channel in [channelTcp,channelUdp]:
+  for channel in {channelTcp, channelUdp}:
     if selected.transport.profile.channels[channel].enabled:channels.incl(channel)
   check(inventory.hostLocal==(selected.transport.topology.kind==tkHost),
     "firewall.projection","workload topology and socket scope differ")
-  check((if inventory.hostLocal:selected.dnsAddress in [hostStubAddress,hostStubAddress6]
+  check((if inventory.hostLocal:(selected.dnsAddress == hostStubAddress or selected.dnsAddress == hostStubAddress6)
     else:privateDnsAddressAllowed(candidate,selected.transport.profile,selected.dnsAddress,ula)),
     "dns.owner","foreign selected resolver address")
   var expected:array[IpAddressFamily,set[WireProtocol]]
@@ -751,7 +751,7 @@ proc compileCandidateOutbound*(candidate:CandidateGeneration; selected:Effective
       elif selected.firewall.localDns==ldAllow:candidate.dns.cache.port
       else:candidate.dns.privacyPort
     let hostAddrOk=if selected.firewall.localDns==ldAllow:
-        grant.address in [hostStubAddress,hostStubAddress6]
+        grant.address == hostStubAddress or grant.address == hostStubAddress6
       else:
         grant.address==hostPrivacyAddress or
           (candidate.dns.applicationIpv6 and ula[0]==0xfd'u8 and grant.address == $ulaDnsAddress(ula))
@@ -808,7 +808,7 @@ proc compileCandidateOutbound*(candidate:CandidateGeneration; selected:Effective
     for address in [hostStubAddress,hostStubAddress6,"127.0.0.54",hostPrivacyAddress]:
       if address==selected.dnsAddress or address==selected.secondaryDns.address:continue
       let secondary=parseIpAddress(address)
-      for protocol in [fpTcp,fpUdp]:
+      for protocol in {fpTcp, fpUdp}:
         var found=false
         for endpoint in scoped.endpoints:
           if endpoint.address==secondary and endpoint.protocol==protocol and endpoint.port==hostStubPort:
@@ -825,7 +825,7 @@ proc compileCandidateOutbound*(candidate:CandidateGeneration; selected:Effective
     for address in reserved:
       if address==selected.dnsAddress or address==selected.secondaryDns.address:continue
       let secondary=parseIpAddress(address)
-      for protocol in [fpTcp,fpUdp]:
+      for protocol in {fpTcp, fpUdp}:
         var found=false
         for endpoint in scoped.endpoints:
           if endpoint.address==secondary and endpoint.protocol==protocol and endpoint.port==hostStubPort:
@@ -837,7 +837,7 @@ proc compileCandidateOutbound*(candidate:CandidateGeneration; selected:Effective
   for address in [selected.dnsAddress,selected.secondaryDns.address]:
     if address.len==0:continue
     let endpoint=parseIpAddress(address)
-    for protocol in [fpTcp,fpUdp]:
+    for protocol in {fpTcp, fpUdp}:
       if protocol notin observed[endpoint.family]:
         scoped.endpoints.add(VerifiedEndpoint(address:endpoint,protocol:protocol,
           port:hostStubPort,kind:epManagedDns))
@@ -869,7 +869,7 @@ proc hostDnsSelectionSelfTest*():bool =
   selected.transport.profile.ipv4=frDisabled
   selected.transport.profile.dns=true
   selected.firewall.localDns=ldAllow
-  for protocol in [fpTcp,fpUdp]:
+  for protocol in {fpTcp, fpUdp}:
     selected.firewall.allows.add(FirewallRule(action:faAllow,direction:fdOutbound,zone:0,
       protocol:protocol,anyAddress:true,kind:fmEndpoint,endpoint:epManagedDns))
   selectDnsEndpoint(candidate,selected,hostStubAddress6)
@@ -877,7 +877,7 @@ proc hostDnsSelectionSelfTest*():bool =
       selected.dnsProtocols!={fpTcp,fpUdp}:return false
   let loopback=parseIpAddress(hostStubAddress6)
   var inventory=TupleInventory(complete:true,ipv6Ready:true,hostLocal:true,hostAddresses: @[loopback])
-  for protocol in [fpTcp,fpUdp]:
+  for protocol in {fpTcp, fpUdp}:
     inventory.endpoints.add(VerifiedEndpoint(address:loopback,protocol:protocol,
       port:53,kind:epManagedDns,ownerAuthorized:true))
   let projection=compileCandidateOutbound(candidate,selected,inventory)
@@ -965,7 +965,7 @@ proc hostDnsSelectionSelfTest*():bool =
   inventory.hostLocal=false
   inventory.endpoints = @[]
   inventory.reservedOrdinary = @[Cidr(address:ulaPoolAddress(ula),bits:48)]
-  for protocol in [fpTcp,fpUdp]:
+  for protocol in {fpTcp, fpUdp}:
     inventory.endpoints.add(VerifiedEndpoint(address:ulaDnsAddress(ula),protocol:protocol,
       port:53,kind:epManagedDns,ownerAuthorized:true))
   let privateProjection=compileCandidateOutbound(candidate,selected,inventory,ula)
@@ -979,7 +979,7 @@ proc hostDnsSelectionSelfTest*():bool =
   bindPrivateDnsSelection(candidate,dual,true,true,service6,ula)
   var dualInventory=inventory
   dualInventory.ipv4Ready=true
-  for protocol in [fpTcp,fpUdp]:
+  for protocol in {fpTcp, fpUdp}:
     dualInventory.endpoints.add(VerifiedEndpoint(address:parseIpAddress(candidate.dns.applicationAddress),
       protocol:protocol,port:53,kind:epManagedDns,ownerAuthorized:true))
   if dual.secondaryDns.address!=service6 or
@@ -1045,7 +1045,7 @@ type
 proc validDispatchSource(ip:IpAddress; family:IpAddressFamily):bool =
   if ip.family!=family or normalizeAddress(ip).family!=family:return false
   if family==IpAddressFamily.IPv4:
-    return ip.address_v4[0] notin [0'u8,127] and ip.address_v4[0]<224
+    return ip.address_v4[0] != 0'u8 and ip.address_v4[0] != 127'u8 and ip.address_v4[0]<224
   if ip.address_v6[0]==255:return false
   ip!=parseIpAddress("::") and ip!=parseIpAddress("::1")
 
@@ -1102,10 +1102,10 @@ proc compileTproxyBatch*(candidate:CandidateGeneration; selected:EffectiveCandid
             process.backend.workers==selectedGroup.backend.workers:
           inc count
       check(count==1,"tproxy","listener does not identify an exact engine process")
-    for channel in [channelTcp,channelUdp]:
+    for channel in {channelTcp, channelUdp}:
       if channel notin group.channels:continue
       let proto=if channel==channelTcp:"tcp" else:"udp"
-      for family in [IpAddressFamily.IPv4,IpAddressFamily.IPv6]:
+      for family in IpAddressFamily:
         if (family==IpAddressFamily.IPv4 and not ingress.ipv4Ready) or
             (family==IpAddressFamily.IPv6 and not ingress.ipv6Ready):continue
         let v4=family==IpAddressFamily.IPv4
@@ -1293,7 +1293,7 @@ proc tproxyBatchSelfTest*():bool =
     dnsAddress:candidate.dns.applicationAddress)
   selected.transport.topology=Topology(kind:tkApplicationEgressHost,owner:okBroker,sharing:skLease)
   selected.transport.needsPrivateProxy=true
-  for channel in [channelTcp,channelUdp]:
+  for channel in {channelTcp, channelUdp}:
     selected.transport.profile.channels[channel].enabled=true
     selected.transport.selectedBackends[channel]=backend
   selected.transport.groups= @[EngineGroup(strategy:"parallel",channels:{channelTcp,channelUdp},backend:backend)]
@@ -1488,7 +1488,7 @@ proc flowtableIntent*(candidate:CandidateGeneration; selected:EffectiveCandidate
   ## exclusive pure-forwarding E can acquire a software cache. A source
   ## intent never certifies a tuple, kernel object or open traffic gate.
   let flow=candidate.firewall.flowtable
-  for channel in [channelTcp,channelUdp]:
+  for channel in {channelTcp, channelUdp}:
     if not cacheRequested(selected,channel):continue
     result.requested.incl(channel)
     check(selected.transport.profile.channels[channel].enabled,
@@ -1572,7 +1572,7 @@ proc forwardingCacheJson*(candidate:CandidateGeneration; selected:EffectiveCandi
   let effective=if hasBatch:batch else:intent
   let request=selected.transport.profile.flowtable
   var channels=newJObject()
-  for channel in [channelTcp,channelUdp]:
+  for channel in {channelTcp, channelUdp}:
     let state=effective.cache[channel]
     let reason=case state
       of fcNotRequested:"not_requested"
@@ -1654,7 +1654,7 @@ proc compileRoutedFirewall*(candidate:CandidateGeneration; selected:EffectiveCan
       selected.transport.topology.sharing!=skLease or
       selected.transport.needsPrivateProxy:return
   var direct:set[ChannelKind]
-  for channel in [channelTcp,channelUdp]:
+  for channel in {channelTcp, channelUdp}:
     if selected.transport.profile.channels[channel].enabled and
         selected.transport.selectedBackends[channel].driver==dkDirect:
       direct.incl(channel)
@@ -1716,7 +1716,7 @@ proc compileRoutedFirewall*(candidate:CandidateGeneration; selected:EffectiveCan
     let scope="meta iif " & $index & " meta iif @admission "
     result.stage.add("add rule" & table & chain & " " & scope &
       "meta l4proto != { tcp, udp } accept\n")
-    for family in [IpAddressFamily.IPv4,IpAddressFamily.IPv6]:
+    for family in IpAddressFamily:
       let v4=family==IpAddressFamily.IPv4
       if (v4 and not ingress.ipv4Ready) or (not v4 and not ingress.ipv6Ready):continue
       let ip=if v4:"ip" else:"ip6"
@@ -1874,9 +1874,9 @@ proc compileRoutedFirewall*(candidate:CandidateGeneration; selected:EffectiveCan
   if candidate.firewall.relatedErrors:
     result.stage.add(outputRule & "ct status snat drop\n" &
       outputRule & "ct status dnat drop\n" & outputRule & "ct status expected drop\n")
-  for channel in [channelTcp,channelUdp]:
+  for channel in {channelTcp, channelUdp}:
     let proto=if channel==channelTcp:"tcp" else:"udp"
-    for family in [IpAddressFamily.IPv4,IpAddressFamily.IPv6]:
+    for family in IpAddressFamily:
       let data=rows[channel][family]
       if data.allow.len==0:continue
       let v4=family==IpAddressFamily.IPv4
@@ -1974,7 +1974,7 @@ proc routedFirewallSelfTest*():bool =
     tcpTimeoutSeconds:30,udpTimeoutSeconds:60,zones: @[0],directions:{fdOutbound})
   var selected=EffectiveCandidate(generation:c.digest)
   selected.transport.topology=Topology(kind:tkApplicationEgressHost,owner:okBroker,sharing:skLease)
-  for channel in [channelTcp,channelUdp]:
+  for channel in {channelTcp, channelUdp}:
     selected.transport.profile.channels[channel].enabled=true
     selected.transport.selectedBackends[channel]=BackendStrategy(driver:dkDirect,available:true)
   selected.transport.profile.flowtable=FlowtableRequest(enabled:true,tcp:true,udp:false)
@@ -2313,7 +2313,7 @@ proc privateRouterQuotaMatches*(batch:RoutedFirewallBatch; budget:ResourceBudget
 
 proc privateNftScope(scope:PrivateNftCgroupScope; lease:uint64; ordinal:int; role="srproxy"):string =
   const parent="system.slice/app-veth.service/mn-"
-  check(role in ["srproxy","srtproxy","srtunnel"] and ordinal in 0..2045,
+  check((role == "srproxy" or role == "srtproxy" or role == "srtunnel") and ordinal in 0..2045,
     "proxy.nft","invalid private service role")
   let suffix="-" & $lease & "-" & role & "-" & $ordinal
   check(scope.id!=0 and scope.path.startsWith(parent) and scope.path.endsWith(suffix) and
@@ -2951,7 +2951,7 @@ proc equivalentForwardingPolicy(previous,current:CandidateGeneration;
   # A-H path consumes private router cache settings.
   if f.earlyGatePriority!=n.earlyGatePriority:return false
   var requested=false
-  for channel in [channelTcp,channelUdp]:
+  for channel in {channelTcp, channelUdp}:
     let oldRequest=cacheRequested(before,channel)
     if oldRequest!=cacheRequested(after,channel):return false
     requested=requested or oldRequest
@@ -3021,11 +3021,11 @@ proc equivalentEffective*(previous,current:CandidateGeneration;
     if previous.veth.hostPool!=current.veth.hostPool or
         previous.veth.transitPool!=current.veth.transitPool or
         current.transport.bounds.maxRules<previous.transport.bounds.maxRules:return false
-    for role in [dorUpstream,dorFrontendLocal,dorFrontendPrivacy]:
+    for role in {dorUpstream, dorFrontendLocal, dorFrontendPrivacy}:
       if dnsListenerEndpoint(previous.dns,role)!=dnsListenerEndpoint(current.dns,role):return false
     if dnsOwnerEndpoints(previous.dns,dorUpstream)!=dnsOwnerEndpoints(current.dns,dorUpstream):return false
   if a.needsPrivateProxy:
-    for role in [cpuProxy,cpuEngine,cpuProbe]:
+    for role in {cpuProxy, cpuEngine, cpuProbe}:
       if previous.transport.cpu[role]!=current.transport.cpu[role] or
           previous.transport.memoryHigh[role]!=current.transport.memoryHigh[role]:return false
     if previous.proxy.driver!=current.proxy.driver or
@@ -3576,7 +3576,7 @@ proc previewPrivateEngineCpus*(ledger:ResourceLedger; candidate:CandidateGenerat
   for engine in plane.processes:
     slots+=int64(if engine.backend.driver==dkTproxy:engine.backend.workers else:1)
   var fit=true
-  for kind in [capProcesses,capWorkers]:
+  for kind in {capProcesses, capWorkers}:
     let amount=if kind==capProcesses:processes else:plane.workers
     let ceiling=candidate.transport.globalLimits[kind]
     if amount>ceiling or ledger.total[kind]>ceiling-amount or
@@ -4418,8 +4418,8 @@ proc equivalentInfrastructure*(previous,current:CandidateGeneration; kind:Infras
     if previous.firewall.bpf!=current.firewall.bpf or
         previous.transport.cpu[cpuBroker]!=current.transport.cpu[cpuBroker] or
         previous.transport.memoryHigh[cpuBroker]!=current.transport.memoryHigh[cpuBroker]:return false
-    for cap in [capBpfMapEntries,capBpfMemory,capBpfLinks,capLeases,capProcesses,
-                capFlows,capSessions,capReservedFds]:
+    for cap in {capBpfMapEntries, capBpfMemory, capBpfLinks, capLeases, capProcesses,
+                capFlows, capSessions, capReservedFds}:
       if previous.transport.globalLimits[cap]!=current.transport.globalLimits[cap]:return false
     true
   of ikDnsGraph:
@@ -4479,12 +4479,12 @@ proc reloadDnsSelectionSelfTest*():bool =
   let ula=parseUlaPrefix("fd123456789a\n")
   let endpoint= $ulaDnsAddress(ula)
   let input=ReloadLeaseInput(pinnedIdentity:true,privateIpv6Ready:true,privateDns6:endpoint,ula:ula)
-  for topology in [tkApplicationHost,tkApplicationEgressHost]:
+  for topology in {tkApplicationHost, tkApplicationEgressHost}:
     var selected=EffectiveCandidate(generation:candidate.digest)
     selected.transport.topology.kind=topology
     selected.transport.profile.dns=true
     selected.firewall.localDns=ldAllow
-    for protocol in [fpTcp,fpUdp]:
+    for protocol in {fpTcp, fpUdp}:
       selected.firewall.allows.add(FirewallRule(action:faAllow,direction:fdOutbound,zone:0,
         protocol:protocol,anyAddress:true,kind:fmEndpoint,endpoint:epManagedDns))
     selectDnsEndpoint(candidate,selected,candidate.dns.applicationAddress)
@@ -4999,7 +4999,7 @@ proc resourceLedgerSelfTest*(): bool =
   support[capSessions]=3
   support[capTcpSessions]=2
   support[capUdpAssociations]=2
-  for kind in [capReservedFds,capMemory,capSessions,capTcpSessions,capUdpAssociations,capWorkers]:
+  for kind in {capReservedFds, capMemory, capSessions, capTcpSessions, capUdpAssociations, capWorkers}:
     var excess=support
     inc excess[kind] # Tunnel owns one CPU slot, not a TPROXY worker.
     refused=false

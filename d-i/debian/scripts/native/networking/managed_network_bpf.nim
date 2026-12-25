@@ -10,6 +10,11 @@ import native_deadlines
 
 {.compile:"managed_network_bpf_loader.c".}
 const bpfElf=staticRead("managed_network_cgroup.bpf.o")
+const bpfElfLen=bpfElf.len
+static:
+  doAssert bpfElfLen>=64 and bpfElf[0..6]=="\x7fELF\x02\x01\x01" and
+    ord(bpfElf[16])==1 and ord(bpfElf[17])==0 and
+    ord(bpfElf[18])==247 and ord(bpfElf[19])==0
 const maxKernelHooks* = 16
 const descriptorHook = 9
 const allKernelHooksMask = 0x3ff'u32
@@ -163,7 +168,7 @@ proc retireRecoveredBpfLink*(pin:BpfOwnerPin; hook:int; linkId,programId:uint64;
   if hook notin 0..<maxKernelHooks or linkId notin 1'u64..uint64(high(uint32)) or
       programId notin 1'u64..uint64(high(uint32)) or remainingMillis(deadline)<=0:return false
   recoveryGateRaw(pin.fd,pin.device,pin.id,cuint(hook),cuint(linkId),cuint(programId),
-    unsafeAddr maps[0],1.cint,deadline) in [1.cint,2.cint]
+    unsafeAddr maps[0],1.cint,deadline) in 1.cint..2.cint
 
 proc recoveryBpfObjectAbsent*(kind:BpfObjectKind; id:uint64):bool =
   ## Exact typed ID readback; the caller must separately authenticate boot,
@@ -211,11 +216,18 @@ proc configuredBpfHooks*(config:CgroupBpf):array[maxKernelHooks,bool] =
     check(bit in 0..descriptorHook,"firewall.bpf","unknown kernel hook")
     result[i]=(mask and (1'u32 shl bit))!=0
 
+proc bpfElfBytes():cstring {.noinline.} =
+  ## Keep a single runtime reference so the embedded BPF object is emitted once in .rodata.
+  bpfElf.cstring
+
 proc embeddedBpfSelfTest*():bool =
   ## No kernel mutation. Check the build artifact ABI and native hook map.
-  if bpfElf.len<64 or bpfElf[0..6]!="\x7fELF\x02\x01\x01" or
-      ord(bpfElf[16])!=1 or ord(bpfElf[17])!=0 or
-      ord(bpfElf[18])!=247 or ord(bpfElf[19])!=0 or
+  let elf=bpfElfBytes()
+  if bpfElfLen<64 or elf==nil or
+      ord(elf[0])!=0x7f or ord(elf[1])!=0x45 or ord(elf[2])!=0x4c or ord(elf[3])!=0x46 or
+      ord(elf[4])!=2 or ord(elf[5])!=1 or ord(elf[6])!=1 or
+      ord(elf[16])!=1 or ord(elf[17])!=0 or
+      ord(elf[18])!=247 or ord(elf[19])!=0 or
       hookCountRaw()!=maxKernelHooks or rateSelfTestRaw()!=1 or socketScopeSelfTestRaw()!=1 or hostSampleSelfTestRaw()!=1 or poolNameSelfTestRaw()!=1:return false
   var counts:array[BpfHook,int]
   var descriptorCount=0
@@ -314,7 +326,7 @@ proc createBpfPool*(ledger:var ResourceLedger; candidate:CandidateGeneration;
     "firewall.bpf","shared map capacity not reserved")
   check(embeddedBpfSelfTest(),"firewall.bpf","embedded object ABI")
   claimBpfPoolPreparation(ledger,reservationId,candidate.digest)
-  let handle=loadRaw(cast[pointer](bpfElf.cstring),csize_t(bpfElf.len),
+  let handle=loadRaw(cast[pointer](bpfElfBytes()),csize_t(bpfElfLen),
     uint32(capacities[0]),uint32(capacities[1]),uint32(capacities[2]),
     uint32(capacities[3]),uint32(capacities[4]),mask)
   check(handle!=nil,"firewall.bpf","kernel program/map load rejected")
@@ -540,7 +552,7 @@ proc validPrivateServiceValue(value:BpfOwnerValue):bool =
       privateMappedV4Loopback else: 0'u32
   if role notin [privateProxyRole,privateProbeRole,privateTproxyRole,privateTunnelRole] or
       lanes==0 or (value.listenerChannels and 0x0c'u8)!=0 or
-      value.families notin [1'u32,3'u32] or value.channels!=(1'u32 or uint32(lanes and 2'u8)) or
+      (value.families != 1'u32 and value.families != 3'u32) or value.channels!=(1'u32 or uint32(lanes and 2'u8)) or
       value.listenerPort==default(array[2,uint8]) or value.tuneTcp!=0 or
       value.congestion!=default(array[16,char]) or value.hostLocal!=0 or
       (value.relatedErrors and not allowedRelated)!=0 or
@@ -551,7 +563,7 @@ proc validPrivateServiceValue(value:BpfOwnerValue):bool =
       value.txBytes==0 or value.rxPackets==0 or value.txPackets==0 or value.connectRate==0:return false
   if role==privateTproxyRole:
     return value.nodelay!=0 and value.notsentLowat in 1'u32..65535'u32 and
-      value.listenerFamily in [0'u32,2'u32] and
+      (value.listenerFamily == 0'u32 or value.listenerFamily == 2'u32) and
       (value.listenerFamily!=0 or value.listenerExtra6==1) and
       (value.listenerFamily==0)==(value.listenerAddress==default(array[16,uint8])) and
       value.listenerAddress[4..15]==default(array[12,uint8]) and
@@ -791,7 +803,7 @@ proc stageOwnerBpf(ledger:ResourceLedger; pool:BpfPool; pin:BpfOwnerPin; project
       validPrivateServiceValue(value)
     else:
       (if value.listenerChannels==0:value.listenerFamily==0
-       else:value.listenerChannels==3 and value.listenerFamily in [2'u32,10'u32] and
+       else:value.listenerChannels==3 and (value.listenerFamily == 2'u32 or value.listenerFamily == 10'u32) and
          value.socketLimit==0) and value.listenerExtra6<=1 and
       (if value.listenerExtra6==0:value.listenerAddress6==default(array[16,uint8])
        else:value.listenerChannels==3 and (value.families and 2)!=0 and
@@ -1033,7 +1045,7 @@ proc stageClientBpf*(ledger:ResourceLedger; pool:BpfPool; pin:BpfOwnerPin;
   # A workload must not derive its socket budget from the private proxy's
   # allocation. The retained per-role claim is immutable during staging.
   var workload=reservation
-  for kind in [capReservedFds,capSessions,capTcpSessions,capUdpAssociations,capBpfLinks,capBpfMapEntries]:
+  for kind in {capReservedFds, capSessions, capTcpSessions, capUdpAssociations, capBpfLinks, capBpfMapEntries}:
     workload[kind]=claimed[kind]
   for kind in workloadRateCaps:workload[kind]=claimed[kind]
   check(workloadBpfRequirement(candidate,projection,workload,controlFds,inbound,icmp)==claimed,
@@ -1499,7 +1511,7 @@ proc bindPrivateEngineProxy*(pool:BpfPool; proxy,engine:BpfOwnerReceipt):bool =
   if pool==nil or pool.handle==nil or proxy==nil or engine==nil or
       proxy==engine or proxy.pin.id==engine.pin.id or
       (proxy.policy.listenerChannels and 0xf0'u8)!=0x10'u8 or
-      (engine.policy.listenerChannels and 0xf0'u8) notin [0x30'u8,0x40'u8] or
+      ((engine.policy.listenerChannels and 0xf0'u8) != 0x30'u8 and (engine.policy.listenerChannels and 0xf0'u8) != 0x40'u8) or
       not verifyClosedOwner(pool,engine):return false
   let peer=startupPeerReference(proxy)
   var value=engine.policy
@@ -1518,7 +1530,7 @@ proc publishLiveRelay*(pool:BpfPool; proxy,engine:BpfOwnerReceipt;
       proxy==engine or proxy.pin.id==engine.pin.id or
       not verifyOpenOwner(pool,proxy) or not verifyOpenOwner(pool,engine) or
       (proxy.policy.listenerChannels and 0xf0'u8)!=0x10'u8 or
-      (engine.policy.listenerChannels and 0xf0'u8) notin [0x30'u8,0x40'u8] or
+      ((engine.policy.listenerChannels and 0xf0'u8) != 0x30'u8 and (engine.policy.listenerChannels and 0xf0'u8) != 0x40'u8) or
       (proxy.policy.listenerChannels and 2'u8)==0 or
       (engine.policy.listenerChannels and 2'u8)==0 or
       clientCookie==0 or relayCookie==0 or controlCookie==0 or

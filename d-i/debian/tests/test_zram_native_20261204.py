@@ -62,6 +62,8 @@ class NativeZramContract(unittest.TestCase):
         self.assertIn('ownerControlWait(fd,controllerSignal,0,cint(left))', owner)
         self.assertIn('ownerControlWait(fd,controllerSignal,1,cint(left))', owner)
         self.assertIn('ownerControlWait(-1, fd, 0, 1000) == 2', owner)
+        self.assertIn('accept4(fd,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC)', owner)
+        self.assertIn('struct ucred cred;', owner)
         self.assertIn('fileExists(attr) and runtimeBackingAttached(cfg)', owner)
         self.assertIn('zram_native_reactor_arm(0.001)==1', owner)
         source = (SEED / 'scripts/native/zram-native.nim').read_text()

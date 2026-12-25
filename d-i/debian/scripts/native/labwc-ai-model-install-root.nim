@@ -11,8 +11,9 @@ var linuxOpenDirectory {.importc: "O_DIRECTORY", header: "<fcntl.h>".}: cint
 const
   Admission="__INSTALLER_PATH_DIR_VAR_LIB__/ai-model-download"
   Curl="__INSTALLER_PATH_DIR_USR__/bin/curl"
-  Environment = @["PATH=__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin","LC_ALL=C.UTF-8","LANG=C.UTF-8","HOME=/"]
   Headroom=1073741824'u64
+
+let Environment = @["PATH=__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin","LC_ALL=C.UTF-8","LANG=C.UTF-8","HOME=/"]
 
 {.emit: """
 #include <errno.h>

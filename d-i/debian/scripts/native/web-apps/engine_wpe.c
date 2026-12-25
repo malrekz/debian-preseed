@@ -48,9 +48,16 @@ static gboolean runtime_domain(void)
     const char expected[] = "labwc-app//webapp-runtime (enforce)\n";
     int fd = open("/proc/self/attr/current", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return FALSE;
-    ssize_t n = read(fd, label, sizeof label);
+    size_t used = 0;
+    while (used < sizeof label) {
+        ssize_t n = read(fd, label + used, sizeof label - used);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { close(fd); return FALSE; }
+        if (n == 0) break;
+        used += (size_t)n;
+    }
     close(fd);
-    return n == (ssize_t)(sizeof expected - 1) && !memcmp(label, expected, sizeof expected - 1);
+    return used == sizeof expected - 1 && !memcmp(label, expected, sizeof expected - 1);
 }
 
 static gboolean control_peer(int fd)
@@ -117,9 +124,15 @@ int webapp_read_admission(int snapshot, int control, void *data, size_t cap, int
     for (char **e = environ; *e; ++e)
         if (g_str_has_prefix(*e, "WEBKIT_") || g_str_has_prefix(*e, "WPE_"))
             return -1;
-    ssize_t n = pread(snapshot, data, (size_t)s.st_size, 0);
+    size_t want = (size_t)s.st_size, off = 0;
+    while (off < want) {
+        ssize_t n = pread(snapshot, (char *)data + off, want - off, (off_t)off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { close(snapshot); return -1; }
+        off += (size_t)n;
+    }
     close(snapshot);
-    return n == s.st_size ? (int)n : -1;
+    return (int)off;
 }
 
 typedef int (*NavigationCheck)(const char *, void *);
@@ -207,9 +220,13 @@ typedef struct {
     char *notifications[MAX_NOTIFICATIONS];
     int notification_count;
 
-    /* Active async FileChooser & Download contexts tracked for clean teardown */
+    /* Active async FileChooser, Download, and Maintenance contexts tracked for clean teardown */
     GPtrArray *active_choosers;
     GPtrArray *active_downloads;
+    GPtrArray *active_maint;
+    guint peer_id;
+    guint term_id;
+    guint intr_id;
 
     /* Single outstanding trusted consent request per instance */
     PendingConsentKind pending_kind;
@@ -1288,6 +1305,10 @@ static void on_view_closed(WPEView *view, Engine *e)
 static gboolean on_unix_stop(gpointer data)
 {
     Engine *e = data;
+    GSource *cur = g_main_current_source();
+    guint id = cur ? g_source_get_id(cur) : 0;
+    if (id && id == e->term_id) e->term_id = 0;
+    else if (id && id == e->intr_id) e->intr_id = 0;
     g_main_loop_quit(e->loop);
     return G_SOURCE_REMOVE;
 }
@@ -1416,11 +1437,15 @@ static void on_live_clear_done(GObject *src, GAsyncResult *res, gpointer data)
     LiveMaintCtx *ctx = data;
     g_autoptr(GError) err = NULL;
     gboolean ok = webkit_website_data_manager_clear_finish(WEBKIT_WEBSITE_DATA_MANAGER(src), res, &err);
-    if (ctx->nonce[0] && ctx->engine) {
+    Engine *e = ctx->engine;
+    ctx->engine = NULL;
+    if (e && e->active_maint)
+        g_ptr_array_remove_fast(e->active_maint, ctx);
+    if (e && ctx->nonce[0] && !(err && g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))) {
         g_autofree char *esc = json_escape(ctx->nonce);
         g_autofree char *frame = g_strdup_printf(
             "{\"v\":1,\"op\":\"maint-reply\",\"nonce\":%s,\"ok\":%s}", esc, ok ? "true" : "false");
-        send_json_frame(ctx->engine, frame);
+        send_json_frame(e, frame);
     }
     g_free(ctx);
 }
@@ -1440,6 +1465,7 @@ static void handle_live_clear(Engine *e, WebKitWebsiteDataTypes types, const cha
     LiveMaintCtx *ctx = g_new0(LiveMaintCtx, 1);
     ctx->engine = e;
     if (nonce && *nonce) g_strlcpy(ctx->nonce, nonce, sizeof ctx->nonce);
+    if (e->active_maint) g_ptr_array_add(e->active_maint, ctx);
     webkit_website_data_manager_clear(wdm, types, 0, e->cancellable, on_live_clear_done, ctx);
 }
 
@@ -1447,15 +1473,22 @@ static gboolean on_control_event(gint fd, GIOCondition cond, gpointer data)
 {
     Engine *e = data;
     if (cond & (G_IO_HUP | G_IO_ERR | G_IO_NVAL)) {
+        e->peer_id = 0;
         e->status = 75;
         g_main_loop_quit(e->loop);
         return G_SOURCE_REMOVE;
     }
     char buf[MAX_CTRL_FRAME + 1];
+    struct iovec iov = { buf, MAX_CTRL_FRAME };
+    struct msghdr msg;
+    memset(&msg, 0, sizeof msg);
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
     ssize_t n;
-    do { n = recv(fd, buf, MAX_CTRL_FRAME, MSG_DONTWAIT); } while (n < 0 && errno == EINTR);
-    if (n <= 0) {
+    do { n = recvmsg(fd, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC); } while (n < 0 && errno == EINTR);
+    if (n <= 0 || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))) {
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return G_SOURCE_CONTINUE;
+        e->peer_id = 0;
         e->status = 75;
         g_main_loop_quit(e->loop);
         return G_SOURCE_REMOVE;
@@ -1524,8 +1557,8 @@ static gboolean on_control_event(gint fd, GIOCondition cond, gpointer data)
                 } else {
                     webkit_authentication_request_cancel(e->pending_auth);
                 }
-                memset(user, 0, sizeof user);
-                memset(pass, 0, sizeof pass);
+                explicit_bzero(user, sizeof user);
+                explicit_bzero(pass, sizeof pass);
                 g_clear_object(&e->pending_auth);
             } else if (e->pending_kind == PENDING_EXTERNAL_URI) {
                 if (allow && e->pending_uri)
@@ -1696,6 +1729,7 @@ int webapp_engine_run(const EngineConfig *cfg)
         .last_maximized = cfg->maximized ? TRUE : FALSE,
         .active_choosers = g_ptr_array_new(),
         .active_downloads = g_ptr_array_new(),
+        .active_maint = g_ptr_array_new(),
     };
     setup_appearance(&engine);
 
@@ -1719,10 +1753,10 @@ int webapp_engine_run(const EngineConfig *cfg)
     g_signal_connect(view, "web-process-terminated", G_CALLBACK(on_process_terminated), &engine);
     g_signal_connect(session, "download-started", G_CALLBACK(on_download_started), &engine);
 
-    guint peer = g_unix_fd_add(cfg->control_fd, G_IO_IN | G_IO_HUP | G_IO_ERR | G_IO_NVAL,
-                               on_control_event, &engine);
-    guint term = g_unix_signal_add(SIGTERM, on_unix_stop, &engine);
-    guint intr = g_unix_signal_add(SIGINT, on_unix_stop, &engine);
+    engine.peer_id = g_unix_fd_add(cfg->control_fd, G_IO_IN | G_IO_HUP | G_IO_ERR | G_IO_NVAL,
+                                   on_control_event, &engine);
+    engine.term_id = g_unix_signal_add(SIGTERM, on_unix_stop, &engine);
+    engine.intr_id = g_unix_signal_add(SIGINT, on_unix_stop, &engine);
 
     webkit_web_view_load_uri(view, cfg->initial_uri);
     g_autofree char *ready_msg = g_strdup_printf(
@@ -1736,6 +1770,13 @@ int webapp_engine_run(const EngineConfig *cfg)
 
     /* Clean reverse-order teardown */
     g_cancellable_cancel(cancellable);
+    if (engine.active_maint) {
+        for (guint i = 0; i < engine.active_maint->len; ++i) {
+            LiveMaintCtx *mctx = g_ptr_array_index(engine.active_maint, i);
+            if (mctx) mctx->engine = NULL;
+        }
+        g_clear_pointer(&engine.active_maint, g_ptr_array_unref);
+    }
     while (engine.active_choosers && engine.active_choosers->len > 0)
         file_chooser_ctx_cancel(g_ptr_array_index(engine.active_choosers, 0));
     g_clear_pointer(&engine.active_choosers, g_ptr_array_unref);
@@ -1758,9 +1799,9 @@ int webapp_engine_run(const EngineConfig *cfg)
     }
     if (engine.settings_sub_id && bus)
         g_dbus_connection_signal_unsubscribe(bus, engine.settings_sub_id);
-    if (peer) g_source_remove(peer);
-    if (term) g_source_remove(term);
-    if (intr) g_source_remove(intr);
+    if (engine.peer_id) { g_source_remove(engine.peer_id); engine.peer_id = 0; }
+    if (engine.term_id) { g_source_remove(engine.term_id); engine.term_id = 0; }
+    if (engine.intr_id) { g_source_remove(engine.intr_id); engine.intr_id = 0; }
     g_signal_handlers_disconnect_by_data(top, &engine);
     g_signal_handlers_disconnect_by_data(platform_view, &engine);
     g_signal_handlers_disconnect_by_data(view, &engine);

@@ -50,6 +50,8 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('png_set_user_limits(png_ptr, ICON_MAX_DIM, ICON_MAX_DIM)', icon_c)
         self.assertIn('cinfo.image_width > ICON_MAX_DIM', icon_c)
         self.assertIn('WebPGetInfo', icon_c)
+        self.assertIn('WebPDecodeRGBAInto', icon_c)
+        self.assertNotIn('WebPDecodeRGBA(', icon_c)
         self.assertNotIn('gdk_pixbuf', icon_c)
         self.assertNotIn('rsvg', icon_c)
 
@@ -155,6 +157,10 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('StartUnit', ctrl_c)
         self.assertIn('JobRemoved', ctrl_c)
         self.assertIn('inotify_init1', ctrl_c)
+        self.assertIn('SIGEV_THREAD_ID', ctrl_c)
+        self.assertIn('pthread_sigmask', ctrl_c)
+        self.assertIn('sigtimedwait', ctrl_c)
+        self.assertIn('POLLERR | POLLHUP | POLLNVAL', ctrl_c)
 
         unit = (TARGET / 'etc/skel-desktop/.config/systemd/user/labwc-webapp-manager.service').read_text(encoding='utf-8')
         self.assertIn('Restart=no', unit)
@@ -228,6 +234,9 @@ class WebAppContractRegression(unittest.TestCase):
         ctrl_ipc = (WEBAPPS / 'control_ipc.nim').read_text(encoding='utf-8')
         self.assertIn('wc_peer_label_allowed', ctrl_ipc)
         self.assertIn('wc_probe_batch', ctrl_ipc)
+        self.assertIn('wc_remaining_ms', ctrl_ipc)
+        self.assertIn('sdevs[WC_PROBE_BATCH_MAX]', ctrl_ipc)
+        self.assertIn('matchesPrefixCI', ctrl_ipc)
         self.assertIn('SYS_pidfd_send_signal', ctrl_ipc)
 
         # A03: WPE 2.54 maintenance, resource limits, popups=ask, strict JSON, async cleanup
@@ -238,6 +247,10 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('on_live_clear_done', eng)
         self.assertIn('active_choosers', eng)
         self.assertIn('active_downloads', eng)
+        self.assertIn('active_maint', eng)
+        self.assertIn('explicit_bzero(pass, sizeof pass)', eng)
+        self.assertIn('MSG_DONTWAIT | MSG_CMSG_CLOEXEC', eng)
+        self.assertIn('if (engine.peer_id) { g_source_remove(engine.peer_id); engine.peer_id = 0; }', eng)
         self.assertIn('g_dbus_connection_flush_sync', eng)
         self.assertIn('WPE_TOPLEVEL_STATE_ACTIVE', eng)
         self.assertGreaterEqual(eng.count('cookies.sqlite'), 2)
@@ -503,6 +516,8 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('offOverlayFlags = 305', prefs)
         self.assertIn('dbusExplicitInOverlay*, peripheralDenyExplicitInOverlay*: bool', prefs)
         self.assertIn('proc fallbackRejectedFor*', prefs)
+        self.assertGreater(prefs.index('proc fallbackRejectedFor*'),
+                           prefs.index('proc effectiveGraphics*'))
         self.assertIn('profile.family != familyWpe', prefs)
         pgate = (NATIVE / 'entrypoints/payload_gate.nim').read_text(encoding='utf-8')
         self.assertIn('if preferences.dbusExplicitInOverlay: quit(1)', pgate)

@@ -588,7 +588,7 @@ proc stageNativeDns(state:NativeBootstrap; candidate:CandidateGeneration; revisi
   state.graph=prepareDnsGraph(state.ledger,state.dnsId,candidate,inputs.host,
     state.pool,state.nft,inputs.resolved,inputs.allocations,inputs.probes,inputs.inventory,
     inputs.hostStub,inputs.ipv4LoopbackReady,deadline,inputs.dns6Address,inputs.hostDualStack)
-  for role in [dorUpstream,dorFrontendLocal,dorFrontendPrivacy]:
+  for role in {dorUpstream, dorFrontendLocal, dorFrontendPrivacy}:
     let i=2*ord(role)
     check(candidateCurrent(revision,candidate.digest),"activation.bootstrap","source changed during startup")
     startDnsRole(state.graph,role,state.identities[i],
@@ -814,7 +814,7 @@ proc nativeInfrastructureClaims*(state:NativeBootstrap; candidate:CandidateGener
       inventory.generation==state.infrastructureGeneration and inventory.reservation==state.dnsId,
       "activation.bootstrap","BPF owner no longer belongs to generation")
     claims.add(linkReceipts(state.pool,identity.bpf,i,hooks,i mod 2==0))
-  for role in [dorUpstream,dorFrontendLocal,dorFrontendPrivacy]:
+  for role in {dorUpstream, dorFrontendLocal, dorFrontendPrivacy}:
     claims.add(dnsLeaderReceipt(state.graph,role,deadline))
     let sockets=dnsRoleListenerIdentity(state.graph,role,deadline)
     claims.add(ResourceClaim(kind:ckSocket,role:ownerName(2*ord(role)),tag:"tcp",
@@ -1340,7 +1340,7 @@ proc qualifiedDns6Address*(state:NativeBootstrap; deadline:int64):string =
   let original=state.retainedCandidates[state.infrastructureGeneration]
   check(verifyDnsGraph(state.graph,original,deadline,true) and verifyDnsNft(state.nft,deadline),
     "dns.address6","native frontend graph unavailable")
-  for role in [dorFrontendLocal,dorFrontendPrivacy]:
+  for role in {dorFrontendLocal, dorFrontendPrivacy}:
     check(verifiedDnsCookies(state,ownerName(2*ord(role)),dnsRoleListenerIdentity(state.graph,role,deadline),
       dnsRoleListener6Identity(state.graph,role,deadline),state.dns6Ports[ord(role)-1]),
       "dns.address6","native frontend socket identity changed")
@@ -1407,7 +1407,7 @@ proc compileNativeWorkloadOutbound*(state:NativeBootstrap; candidate:CandidateGe
             check(inventory.ipv6Ready and candidate.dns.applicationIpv6 and
               grant.address==qualifiedDns6Address(state,deadline),
               "activation.workload","native IPv6 host privacy endpoint unavailable")
-          for protocol in [fpTcp,fpUdp]:
+          for protocol in {fpTcp, fpUdp}:
             scoped.endpoints.add(VerifiedEndpoint(address:address,
               protocol:protocol,port:hostStubPort,kind:epManagedDns,
               ownerAuthorized:protocol in grant.protocols))
@@ -1429,7 +1429,7 @@ proc compileNativeWorkloadOutbound*(state:NativeBootstrap; candidate:CandidateGe
           check(inventory.ipv6Ready and candidate.dns.applicationIpv6 and
             grant.address==qualifiedDns6Address(state,deadline),
             "activation.workload","native IPv6 frontend unavailable")
-        for protocol in [fpTcp,fpUdp]:
+        for protocol in {fpTcp, fpUdp}:
           scoped.endpoints.add(VerifiedEndpoint(address:address,
             protocol:protocol,port:hostStubPort,kind:epManagedDns,
             ownerAuthorized:protocol in grant.protocols))

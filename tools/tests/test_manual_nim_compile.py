@@ -926,26 +926,97 @@ class ManualNativeContract(unittest.TestCase):
             'source.nim(1, 1) Warning: unused import [UnusedImport]\n',
             'source.nim:10:2: warning: unused [-Wunused-but-set-variable]\n',
             'source.nim:11:2: warning: const [-Wdiscarded-qualifiers]\n',
+            'source.nim:12:2: warning: signedness [-Wpointer-sign]\n',
             'bridge.c:4:1: warning: unused param [-Wunused-parameter]\n',
             'iterators.nim:309:7: warning: unused [-Wunused-but-set-variable]\n',
             'unmapped.c:7:1: warning: review me [-Wmaybe-uninitialized]\n',
         ]
         rows = nim_compile_test.parse_diagnostics(lines, work=work, inputs=inputs, log='compile.log')
         self.assertEqual([r['origin'] for r in rows],
-                         ['source', 'source', 'source', 'source', 'nim-library', 'other'])
+                         ['source', 'source', 'source', 'source', 'source', 'nim-library', 'other'])
         with tempfile.TemporaryDirectory(prefix='manual-actionable-') as directory:
             root = Path(directory)
             data = {'status': 'failed', 'expected_owners': ['terminal'],
                     'results': [{'owner': 'terminal', 'status': 'passed',
-                                 'diagnostic_counts': {'error': 0, 'warning': 6, 'hint': 0, 'note': 0},
+                                 'diagnostic_counts': {'error': 0, 'warning': 7, 'hint': 0, 'note': 0},
                                  'diagnostics': rows}]}
             nim_compile_test.publish_matrix_report(root, data, final=True)
             summary = data['summary']['actionable_summary']
             self.assertEqual(summary['nim_warnings'], 1)
             self.assertEqual(summary['authored_c_warnings'], 1)
-            self.assertEqual(summary['actionable_nim_source_c_warnings'], 1)
+            self.assertEqual(summary['actionable_nim_source_c_warnings'], 2)
             self.assertEqual(summary['upstream_nim_codegen_warnings'], 2)
             self.assertIn('Actionable summary:', (root / 'report.txt').read_text(encoding='utf-8'))
+
+    def test_managed_network_lua_templates_render_with_production_initializer(self):
+        values = {
+            'DIR_ETC': '/etc',
+            'DIR_ETC_STUBBY': '/etc/stubby',
+            'DIR_USR_LOCAL_LIBEXEC': '/usr/local/libexec',
+            'RUNTIME_PROXY_SERVER': 'hev',
+            'SYSTEM_DNS_UPSTREAM_TLS_CA_CUSTOM_ENABLE': 'false',
+            'SYSTEM_DNS_CACHE_SIZE': '10000',
+            'SYSTEM_DNS_CACHE_MIN_TTL': '60',
+            'SYSTEM_NAMESERVERS_PORT': '853',
+            'SYSTEM_NAMESERVERS_IPV4_DNS1': '192.0.2.53',
+            'SYSTEM_NAMESERVERS_IPV6_DNS1': '2001:db8::53',
+            'SYSTEM_NAMESERVERS_HOSTNAME_DNS1': 'resolver.example',
+            'APP_VETH_IPV4_CIDR': '10.203.0.0/23',
+            'APP_VETH_MAX_LEASES': '128',
+            'APP_VETH_HOST_INTERFACE_PREFIX': 'veth',
+            'APP_VETH_HOST_INTERFACE_SUFFIX': '-app',
+            'APP_VETH_PEER_INTERFACE_SUFFIX': '-peer',
+            'APP_VETH_NAMESPACE_INTERFACE': 'eth0',
+            'APP_VETH_DNS_ADDRESS': '10.0.2.3',
+            'APP_VETH_TLS_HOST_ADDRESS': '127.0.0.1',
+            'APP_VETH_TLS_HOST_PORT': '53054',
+            'APP_VETH_DNS_HOST_ADDRESS': '127.0.0.1',
+            'APP_VETH_DNS_HOST_PORT': '53053',
+            'LABWC_QBITTORRENT_PORT': '50308,50408',
+        }
+        raw_map = nim_compile_test.managed_network_policy_map(values)
+        lines = dict(line.split('=', 1) for line in raw_map.decode('ascii').splitlines())
+        self.assertEqual(len(lines), 19)
+        self.assertEqual(lines['MANAGED_NETWORK_PROXY_DRIVER'], 'hev-socks5-server')
+        self.assertEqual(lines['LABWC_QBITTORRENT_ETHERNET_PORT'], '50308')
+        self.assertEqual(lines['LABWC_QBITTORRENT_WIFI_PORT'], '50408')
+        self.assertEqual(lines['SYSTEM_DNS_UPSTREAM_TLS_CA_FILE'], '/etc/ssl/certs/ca-certificates.crt')
+        bad_proxy = dict(values, RUNTIME_PROXY_SERVER='invalid')
+        with self.assertRaisesRegex(ValueError, 'invalid RUNTIME_PROXY_SERVER'):
+            nim_compile_test.managed_network_policy_map(bad_proxy)
+        bad_ports = dict(values, LABWC_QBITTORRENT_PORT='50308,50308')
+        with self.assertRaisesRegex(ValueError, 'invalid LABWC_QBITTORRENT_PORT'):
+            nim_compile_test.managed_network_policy_map(bad_ports)
+        # Render actual authored managed-network templates via stubby-config.py.
+        source = {
+            nim_compile_test.MANAGED_NETWORK_INITIALIZER: (
+                SEED / nim_compile_test.MANAGED_NETWORK_INITIALIZER).read_bytes(),
+        }
+        for leaf in nim_compile_test.MANAGED_NETWORK_SOURCES:
+            member = nim_compile_test.MANAGED_NETWORK_LUA + leaf
+            source[member] = (SEED / member).read_bytes()
+        with tempfile.TemporaryDirectory(prefix='manual-mn-lua-') as directory:
+            root = Path(directory)
+            renderer = object.__new__(nim_compile_test.Renderer)
+            renderer.source = source
+            renderer.values = values
+            renderer.paths = {'PATH_DIR_ETC': '/etc', 'PATH_DIR_ETC_STUBBY': '/etc/stubby',
+                              'PATH_DIR_USR_LOCAL_LIBEXEC': '/usr/local/libexec'}
+            renderer.work = root / 'render-input'
+            renderer.work.mkdir(mode=0o700)
+            renderer.log_dir = root / 'renderer-logs'
+            renderer.log_dir.mkdir(mode=0o700)
+            renderer.cache = {}
+            renderer.failures = {}
+            for leaf in ('dns.lua.tmpl', 'firewall.lua.tmpl', 'proxies.lua.tmpl', 'veth.lua.tmpl'):
+                member = nim_compile_test.MANAGED_NETWORK_LUA + leaf
+                rendered = renderer.render(member)
+                self.assertNotIn(b'__INSTALLER_', rendered)
+                self.assertIn(b'return {', rendered)
+            self.assertIn(b'"hev-socks5-server"',
+                          renderer.cache[nim_compile_test.MANAGED_NETWORK_LUA + 'proxies.lua.tmpl'])
+            self.assertIn(b'ethernet = 50308,',
+                          renderer.cache[nim_compile_test.MANAGED_NETWORK_LUA + 'firewall.lua.tmpl'])
 
     def test_build_waybar_dedupe_compiler_flags_preserves_pairs_and_link_order(self):
         spec = importlib.util.spec_from_file_location('build_waybar_dedupe', SEED / plan.RECIPE)

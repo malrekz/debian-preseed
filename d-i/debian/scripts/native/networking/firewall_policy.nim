@@ -75,7 +75,7 @@ proc dottedPrefix(value:string):int =
   var bytes:array[16,uint8]
   if parseAddress(value.cstring,addr bytes[0])!=4:invalid()
   # IPv4 dotted netmask or hostmask, preserving Python ipaddress semantics.
-  for invert in [false,true]:
+  for invert in false..true:
     var count=0
     var zero=false
     var valid=true
@@ -123,7 +123,7 @@ proc normalizeCidr*(value:string):string =
   if parts.len notin 1..2:invalid()
   var bytes:array[16,uint8]
   let size=int(parseAddress(parts[0].cstring,addr bytes[0]))
-  if size notin [4,16]:invalid()
+  if size != 4 and size != 16:invalid()
   let bits=size*8
   let prefix=if parts.len==1:bits
              elif size==4 and '.' in parts[1]:dottedPrefix(parts[1])

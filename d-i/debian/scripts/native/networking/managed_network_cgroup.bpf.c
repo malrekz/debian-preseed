@@ -175,7 +175,7 @@ static __always_inline void socket_uncharge(struct mn_socket_cap *q,__u32 protoc
 {
     #pragma clang loop unroll(disable)
     for(int i=0;i<16;++i) {
-        __u64 old=__sync_fetch_and_add(&q->live,0),next=0;
+        __u64 old=*(const volatile __u64 *)&q->live,next=0;
         if(mn_socket_count_next(old,q->limit,q->tcp_limit,q->udp_limit,protocol,0,&next)!=1)
             break;
         if(__sync_val_compare_and_swap(&q->live,old,next)==old)return;
@@ -190,7 +190,7 @@ static __always_inline int rate_take(__u64 *at,__u64 now,__u64 amount,__u32 rate
 {
     #pragma clang loop unroll(disable)
     for(int i=0;i<16;++i) {
-        __u64 old=__sync_fetch_and_add(at,0);
+        __u64 old=*(const volatile __u64 *)at;
         __u64 next=mn_rate_next(old,now,amount,rate);
         if(!next)return 0;
         if(__sync_val_compare_and_swap(at,old,next)==old)return 1;
@@ -591,7 +591,7 @@ static __always_inline int tune(struct bpf_sock_addr *ctx,const struct mn_owner 
     struct mn_socket_id *row=bpf_map_lookup_elem(&mn_socket_ids,&cookie);
     if(!row||row->cgroup!=id||!same_scope(row->scope,o->scope)||
        row->family!=ctx->family||row->protocol!=IPPROTO_TCP)return 0;
-    if(__sync_fetch_and_add(&row->tune_state,0)==MN_TUNE_APPLIED)return 1;
+    if(*(const volatile __u32 *)&row->tune_state==MN_TUNE_APPLIED)return 1;
     if(ctx->sk->state!=7)return 0;
     if(o->tune_tcp!=1||o->nodelay>1||!o->notsent_lowat||
        o->notsent_lowat>0x7fffffffU)return 0;
@@ -769,7 +769,7 @@ int mn_create(struct bpf_sock *sk)
      * deny an attempt, but cannot create a socket beyond the ceiling. */
     #pragma clang loop unroll(disable)
     for(int i=0;i<16;++i) {
-        __u64 old=__sync_fetch_and_add(&q->live,0),next=0;
+        __u64 old=*(const volatile __u64 *)&q->live,next=0;
         int decision=mn_socket_count_next(old,q->limit,q->tcp_limit,q->udp_limit,
                                           sk->protocol,1,&next);
         if(decision<0) {

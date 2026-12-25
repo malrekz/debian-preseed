@@ -189,7 +189,7 @@ static int native_resource_ensure(int root, const char *base, const char *path,
     if (fd < 0 && (errno == ENOENT || errno == EXDEV)) {
         char prefix[PATH_MAX], component[PATH_MAX];
         size_t used = 0;
-        int parent = dup(root);
+        int parent = fcntl(root, F_DUPFD_CLOEXEC, 3);
         if (parent < 0) return -1;
         const char *start = path;
         for (;;) {
@@ -566,31 +566,49 @@ static int native_obsidian_open(int root,const char *home,unsigned int uid) {
     if(!flock(dir,LOCK_EX|LOCK_NB)) {
         locked=1;
     } else if(errno==EAGAIN||errno==EWOULDBLOCK) {
-        struct sigaction sa,old_sa;
-        memset(&sa,0,sizeof sa);
-        sa.sa_handler=native_obsidian_alarm_handler;
-        sigemptyset(&sa.sa_mask);
-        sa.sa_flags=0;
-        native_obsidian_alarm_fired=0;
-        if(sigaction(SIGALRM,&sa,&old_sa)==0) {
-            struct sigevent sev;
-            memset(&sev,0,sizeof sev);
-            sev.sigev_notify=SIGEV_SIGNAL;
-            sev.sigev_signo=SIGALRM;
-            timer_t tid;
-            if(timer_create(CLOCK_MONOTONIC,&sev,&tid)==0) {
-                struct itimerspec its;
-                memset(&its,0,sizeof its);
-                its.it_value.tv_nsec=500000000L;
-                if(timer_settime(tid,0,&its,NULL)==0) {
+        sigset_t alrm_set,old_mask;
+        sigemptyset(&alrm_set);
+        sigaddset(&alrm_set,SIGALRM);
+        if(pthread_sigmask(SIG_BLOCK,&alrm_set,&old_mask)==0) {
+            struct sigaction sa,old_sa;
+            memset(&sa,0,sizeof sa);
+            sa.sa_handler=native_obsidian_alarm_handler;
+            sigemptyset(&sa.sa_mask);
+            sa.sa_flags=0;
+            native_obsidian_alarm_fired=0;
+            if(sigaction(SIGALRM,&sa,&old_sa)==0) {
+                struct sigevent sev;
+                memset(&sev,0,sizeof sev);
+                sev.sigev_notify=SIGEV_THREAD_ID;
+                sev.sigev_signo=SIGALRM;
+                sev._sigev_un._tid=(pid_t)syscall(SYS_gettid);
+                timer_t tid;
+                if(timer_create(CLOCK_MONOTONIC,&sev,&tid)==0) {
+                    struct itimerspec its;
+                    memset(&its,0,sizeof its);
+                    its.it_value.tv_nsec=500000000L;
+                    its.it_interval.tv_nsec=25000000L;
+                    if(timer_settime(tid,0,&its,NULL)==0 &&
+                       pthread_sigmask(SIG_UNBLOCK,&alrm_set,NULL)==0) {
+                        for(;;) {
+                            if(native_obsidian_alarm_fired)break;
+                            if(!flock(dir,LOCK_EX)){locked=1;break;}
+                            if(errno!=EINTR||native_obsidian_alarm_fired)break;
+                        }
+                    }
+                    (void)timer_delete(tid);
+                    (void)pthread_sigmask(SIG_BLOCK,&alrm_set,NULL);
+                    struct timespec zero={0,0};
                     for(;;) {
-                        if(!flock(dir,LOCK_EX)){locked=1;break;}
-                        if(errno!=EINTR||native_obsidian_alarm_fired)break;
+                        int r=sigtimedwait(&alrm_set,NULL,&zero);
+                        if(r>0)continue;
+                        if(r<0&&errno==EINTR)continue;
+                        break;
                     }
                 }
-                (void)timer_delete(tid);
+                (void)sigaction(SIGALRM,&old_sa,NULL);
             }
-            (void)sigaction(SIGALRM,&old_sa,NULL);
+            (void)pthread_sigmask(SIG_SETMASK,&old_mask,NULL);
         }
     }
     if(!locked)goto done;

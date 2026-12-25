@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <gio/gio.h>
 #include <glib.h>
+#include <limits.h>
 #include <linux/openat2.h>
 #include <poll.h>
 #include <signal.h>
@@ -78,21 +79,32 @@ int webapp_mgr_toggle_lock(const char *dir, uint32_t uid, int timeout_ms) {
     if (errno != EWOULDBLOCK && errno != EAGAIN) { close(fd); return -1; }
 
     int budget_ms = (timeout_ms > 0 ? timeout_ms : 3000);
+    sigset_t alrm_set, old_mask;
+    sigemptyset(&alrm_set);
+    sigaddset(&alrm_set, SIGALRM);
+    if (pthread_sigmask(SIG_BLOCK, &alrm_set, &old_mask) != 0) { close(fd); return -1; }
+
     struct sigaction sa, old_sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = mc_alarm_handler;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0; /* Clear SA_RESTART so flock() returns EINTR at exact monotonic deadline */
     mc_alarm_fired = 0;
-    if (sigaction(SIGALRM, &sa, &old_sa) != 0) { close(fd); return -1; }
+    if (sigaction(SIGALRM, &sa, &old_sa) != 0) {
+        (void)pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
+        close(fd);
+        return -1;
+    }
 
     struct sigevent sev;
     memset(&sev, 0, sizeof sev);
-    sev.sigev_notify = SIGEV_SIGNAL;
+    sev.sigev_notify = SIGEV_THREAD_ID;
     sev.sigev_signo = SIGALRM;
+    sev._sigev_un._tid = (pid_t)syscall(SYS_gettid);
     timer_t tid;
     if (timer_create(CLOCK_MONOTONIC, &sev, &tid) != 0) {
         (void)sigaction(SIGALRM, &old_sa, NULL);
+        (void)pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
         close(fd);
         return -1;
     }
@@ -100,15 +112,28 @@ int webapp_mgr_toggle_lock(const char *dir, uint32_t uid, int timeout_ms) {
     memset(&its, 0, sizeof its);
     its.it_value.tv_sec = budget_ms / 1000;
     its.it_value.tv_nsec = (long)(budget_ms % 1000) * 1000000L;
+    /* Short repeat interval closes any preemption race between timer_settime() and flock(). */
+    its.it_interval.tv_nsec = 25000000L;
     int locked = 0;
-    if (timer_settime(tid, 0, &its, NULL) == 0) {
+    if (timer_settime(tid, 0, &its, NULL) == 0 &&
+        pthread_sigmask(SIG_UNBLOCK, &alrm_set, NULL) == 0) {
         for (;;) {
+            if (mc_alarm_fired) break;
             if (flock(fd, LOCK_EX) == 0) { locked = 1; break; }
             if (errno != EINTR || mc_alarm_fired) break;
         }
     }
     (void)timer_delete(tid);
+    (void)pthread_sigmask(SIG_BLOCK, &alrm_set, NULL);
+    struct timespec zero = {0, 0};
+    for (;;) {
+        int r = sigtimedwait(&alrm_set, NULL, &zero);
+        if (r > 0) continue;
+        if (r < 0 && errno == EINTR) continue;
+        break;
+    }
     (void)sigaction(SIGALRM, &old_sa, NULL);
+    (void)pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
     if (!locked) { close(fd); return -1; }
     return fd;
 }
@@ -183,20 +208,31 @@ int webapp_mgr_wait_gone(const char *dir, const char *sock_path, int timeout_ms)
         close(ifd);
         return (lstat(sock_path, &st) != 0 && errno == ENOENT) ? 0 : -1;
     }
-    int64_t deadline = mc_now_ms();
-    if (deadline < 0) { close(ifd); return -1; }
-    deadline += (timeout_ms > 0 ? timeout_ms : 5000);
+    int64_t now = mc_now_ms();
+    if (now < 0) { close(ifd); return -1; }
+    int64_t deadline = now + (timeout_ms > 0 ? timeout_ms : 5000);
     int rc = -1;
     for (;;) {
         if (lstat(sock_path, &st) != 0 && errno == ENOENT) { rc = 0; break; }
-        int64_t left = deadline - mc_now_ms();
-        if (left <= 0) break;
+        now = mc_now_ms();
+        if (now < 0 || now >= deadline) break;
+        int64_t left = deadline - now;
+        int wait_ms = left > INT_MAX ? INT_MAX : (int)left;
         struct pollfd p = { ifd, POLLIN, 0 };
-        int pr = poll(&p, 1, (int)left);
+        int pr = poll(&p, 1, wait_ms);
         if (pr < 0 && errno == EINTR) continue;
         if (pr <= 0) break;
+        if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            if (lstat(sock_path, &st) != 0 && errno == ENOENT) rc = 0;
+            break;
+        }
         char buf[2048];
-        while (read(ifd, buf, sizeof buf) > 0) {}
+        for (;;) {
+            ssize_t n = read(ifd, buf, sizeof buf);
+            if (n > 0) continue;
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
     }
     close(ifd);
     return rc;
@@ -260,6 +296,8 @@ int webapp_mgr_start_unit(int timeout_ms) {
         G_DBUS_SIGNAL_FLAGS_NONE,
         on_job_removed, &wait, NULL);
 
+    int budget_ms = timeout_ms > 0 ? timeout_ms : 8000;
+    int64_t start_ms = mc_now_ms();
     GVariant *reply = g_dbus_connection_call_sync(
         bus,
         "org.freedesktop.systemd1",
@@ -269,7 +307,7 @@ int webapp_mgr_start_unit(int timeout_ms) {
         g_variant_new("(ss)", "labwc-webapp-manager.service", "replace"),
         G_VARIANT_TYPE("(o)"),
         G_DBUS_CALL_FLAGS_NONE,
-        timeout_ms > 0 ? timeout_ms : 8000,
+        budget_ms,
         NULL, &err);
 
     int rc = -1;
@@ -278,7 +316,13 @@ int webapp_mgr_start_unit(int timeout_ms) {
         g_variant_get(reply, "(&o)", &job);
         if (job && *job) {
             wait.job_path = g_strdup(job);
-            GSource *timer = g_timeout_source_new((guint)(timeout_ms > 0 ? timeout_ms : 8000));
+            int64_t rem_ms = budget_ms;
+            if (start_ms >= 0) {
+                int64_t now_ms = mc_now_ms();
+                rem_ms = (now_ms >= 0 && now_ms >= start_ms) ? ((int64_t)budget_ms - (now_ms - start_ms)) : 0;
+            }
+            guint wait_ms = rem_ms > 0 ? (guint)rem_ms : 0U;
+            GSource *timer = g_timeout_source_new(wait_ms);
             g_source_set_callback(timer, on_start_timeout, &wait, NULL);
             g_source_attach(timer, ctx);
             if (!wait.done) g_main_loop_run(wait.loop);

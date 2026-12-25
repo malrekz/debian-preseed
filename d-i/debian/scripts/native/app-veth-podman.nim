@@ -73,7 +73,12 @@ static int pv_namespace(const char *path) {
 static int pv_wait(int exitfd,int watched,int timeout) {
     struct pollfd f[3]={{pv_signal,POLLIN,0},{exitfd,POLLIN,0},{watched,POLLIN,0}};
     int rc;
-    int64_t deadline=timeout>=0?pv_now()+timeout:-1;
+    int64_t deadline=-1;
+    if(timeout>=0) {
+        int64_t start=pv_now();
+        if(start<0) return -1;
+        deadline=start+timeout;
+    }
     do {
         rc=poll(f,3,deadline<0?-1:pv_now_timeout(deadline));
         if(rc<0 && errno==EINTR && deadline>=0 && pv_now_timeout(deadline)==0)
@@ -97,7 +102,7 @@ static int pv_ready(int fd) {
     int flags=fcntl(fd,F_GETFL);
     ssize_t n=-1;
     if(flags>=0 && !fcntl(fd,F_SETFL,flags|O_NONBLOCK)) {
-        n=write(fd,"1",1);
+        do { n=write(fd,"1",1); } while(n<0 && errno==EINTR);
         if(fcntl(fd,F_SETFL,flags)) n=-1;
     }
     sigaction(SIGPIPE,&old,NULL);
@@ -116,7 +121,8 @@ static int pv_receive(int fd,char *out,size_t cap,int *lease) {
     struct msghdr m={0};
     m.msg_iov=&iov;m.msg_iovlen=1;
     m.msg_control=control.bytes;m.msg_controllen=sizeof control.bytes;
-    ssize_t n=recvmsg(fd,&m,MSG_DONTWAIT|MSG_CMSG_CLOEXEC);
+    ssize_t n;
+    do { n=recvmsg(fd,&m,MSG_DONTWAIT|MSG_CMSG_CLOEXEC); } while(n<0 && errno==EINTR);
     int got=-1,count=0,invalid=0;
     if(n<0) return -1;
     for(struct cmsghdr *c=CMSG_FIRSTHDR(&m);c;c=CMSG_NXTHDR(&m,c)) {
@@ -149,7 +155,9 @@ static int pv_cleanup_child(pid_t pid,int pidfd) {
     if(owned!=0) return -1;
     if(pidfd>=0) {
         if(syscall(SYS_pidfd_send_signal,pidfd,SIGKILL,NULL,0U) && errno!=ESRCH) return -1;
-        int64_t deadline=pv_now()+2000;
+        int64_t start=pv_now();
+        if(start<0) return waitpid(pid,&status,WNOHANG)==pid?0:-1;
+        int64_t deadline=start+2000;
         while(pv_now_timeout(deadline)>0) {
             owned=waitpid(pid,&status,WNOHANG);
             if(owned==pid) return 0;
@@ -184,8 +192,9 @@ static int pv_acquire(const char *worker,int ns,int exitfd,
     close(pair[1]);
     if(pid<0){close(pair[0]);return -1;}
     int pidfd=syscall(SYS_pidfd_open,pid,0);
-    int64_t deadline=pv_now()+17000;
-    if(pidfd<0) goto cleanup;
+    int64_t start=pv_now();
+    if(pidfd<0 || start<0) goto cleanup;
+    int64_t deadline=start+17000;
     result=pv_wait(exitfd,pair[0],pv_now_timeout(deadline));
     if(result!=1) { if(result==0)result=-1;goto cleanup; }
     bytes=pv_receive(pair[0],out,cap,&got);

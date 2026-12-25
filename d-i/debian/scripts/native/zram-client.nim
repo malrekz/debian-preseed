@@ -19,7 +19,7 @@ static int zr_connect_owner(const char *path, int timeout) {
         int err=0; socklen_t len=sizeof(err);
         if (getsockopt(fd,SOL_SOCKET,SO_ERROR,&err,&len) || err) goto fail;
     }
-    struct { pid_t pid; uid_t uid; gid_t gid; } cred;
+    struct ucred cred;
     socklen_t len=sizeof(cred);
     if (getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&cred,&len) || len != sizeof(cred) ||
         cred.uid || lstat(path,&after) || !S_ISSOCK(after.st_mode) ||
@@ -64,8 +64,10 @@ proc clientRequest(cfg: policy.ZramConfig, request: string): string =
     let n=posix.read(fd,addr buffer[0],min(buffer.len,65536-result.len))
     if n<0 and osLastError() in [OSErrorCode(EINTR),OSErrorCode(EAGAIN)]: continue
     ownerRequire(n>0,"incomplete controller response")
-    for i in 0..<n: result.add(buffer[i])
-    let newline=result.find('\n')
+    let previous=result.len
+    result.setLen(previous+n)
+    copyMem(addr result[previous],addr buffer[0],n)
+    let newline=result.find('\n',previous)
     if newline>=0:
       ownerRequire(newline==result.high,"multiple controller response frames")
       result.setLen(newline)

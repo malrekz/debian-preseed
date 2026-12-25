@@ -580,7 +580,7 @@ proc domainProperty(owner:ResolvedOwner; deadline:int64):seq[ResolvedDomain] =
     var index,routeOnly:cint
     var raw:cstring
     check(sd_bus_message_read(reply,"isb",addr index,addr raw,addr routeOnly)>0 and
-      raw!=nil and index>=0 and routeOnly in [0.cint,1.cint] and
+      raw!=nil and index>=0 and routeOnly in 0.cint..1.cint and
       sd_bus_message_exit_container(reply)>=0,"dns.resolved","invalid domain tuple")
     var name=($raw).toLowerAscii()
     if name!="." and name.endsWith("."):name.setLen(name.len-1)

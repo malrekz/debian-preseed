@@ -250,7 +250,7 @@ proc localControlledQualificationTargets*(channels:set[ChannelKind]; ipv4,ipv6:b
   ## the lease's H-side gateway for startup-only path verification on fresh install.
   check(channels!={} and channelIcmp notin channels and (ipv4 or ipv6) and port in 1024..65535,
     "proxy.probe","invalid controlled qualification scope")
-  for channel in [channelTcp,channelUdp]:
+  for channel in {channelTcp, channelUdp}:
     if channel notin channels:continue
     if ipv4:
       check(gateway4.len>0,"proxy.probe","missing IPv4 controlled qualification gateway")
@@ -266,7 +266,7 @@ proc proxyQualificationTargetsCover*(catalog:ProxyCatalog; channels:set[ChannelK
   if channels=={} or channelIcmp in channels or not (ipv4 or ipv6):return false
   let targets=qualificationTargetsForPolicy(catalog,policy)
   for channel in channels:
-    for family in [IpAddressFamily.IPv4,IpAddressFamily.IPv6]:
+    for family in IpAddressFamily:
       if not (if family==IpAddressFamily.IPv4:ipv4 else:ipv6):continue
       var count=0
       for target in targets:
@@ -729,7 +729,7 @@ proc hevNonsecretConfig*(child:EngineProcess; facts:HevRuntimeFacts):tuple[befor
       "backends.tproxy","invalid TPROXY launch facts")
     result.before="main:\n  workers: " & $b.workers & "\n"
     let bindAddress=if facts.ipv6Ready: "::" else: "0.0.0.0"
-    for channel in [channelTcp,channelUdp]:
+    for channel in {channelTcp, channelUdp}:
       if channel in child.channels:
         let key=if channel==channelTcp:"tcp" else:"udp"
         result.after.add(key & ":\n  address: '" & bindAddress & "'\n  port: " & $child.listenerPort & "\n")
@@ -1010,7 +1010,7 @@ proc acceptProbeReply(probe: var AuthProbe) =
       # negative test. Require a complete explicit policy denial of
       # the very request that the correct-credential probe can use.
       if rejectsAuthReply(probe.reply):probe.phase=apPassed
-      elif acceptsAuthReply(probe.reply) and probe.commandLength in [10,22]:
+      elif acceptsAuthReply(probe.reply) and (probe.commandLength == 10 or probe.commandLength == 22):
         probe.phase=apCommandSend
       else:probe.phase=apFailed
     else:probe.phase=apFailed

@@ -388,7 +388,7 @@ proc normalizeValue(kind, value, label: string): string =
   of "text": return value
   of "ensure_uint", "ensure_positive_uint", "ensure_percent", "size_percent", "_validate_key_size_bits":
     let n = unsigned(value)
-    if (kind in ["ensure_positive_uint", "size_percent", "_validate_key_size_bits"] and n == 0) or
+    if ((kind == "ensure_positive_uint" or kind == "size_percent" or kind == "_validate_key_size_bits") and n == 0) or
         (kind == "ensure_percent" and n > 100) or (kind == "size_percent" and n > 300) or
         (kind == "_validate_key_size_bits" and (n mod 8 != 0 or n > 4096)):
       reject(label)
@@ -400,7 +400,7 @@ proc normalizeValue(kind, value, label: string): string =
       reject(label)
     return (if negative and magnitude > 0: "-" else: "") & $magnitude
   of "ensure_bool":
-    if value notin ["0","1"]: reject(label)
+    if value != "0" and value != "1": reject(label)
     return value
   of "ensure_psi_millionths": return $psiUnits(value)
   of "size_to_bytes": return $sizeBytes(value)
@@ -408,7 +408,7 @@ proc normalizeValue(kind, value, label: string): string =
     if not token(value): reject(label)
     return value
   of "_validate_recompression_type":
-    if value notin ["idle","huge_idle","huge"]: reject(label)
+    if value != "idle" and value != "huge_idle" and value != "huge": reject(label)
     return value
   of "_validate_algorithm_params":
     if value.len > 512: reject(label)
@@ -423,10 +423,11 @@ proc normalizeValue(kind, value, label: string): string =
     return value
   of "log":
     let level = value.toLowerAscii()
-    if level == "warn": return "warning"
-    if level == "fatal": return "error"
-    if level notin ["debug","info","warning","error","none"]: reject(label)
-    return level
+    case level
+    of "warn": return "warning"
+    of "fatal": return "error"
+    of "debug", "info", "warning", "error", "none": return level
+    else: reject(label)
   else: reject("schema type")
 
 proc canonical(path: string): string =

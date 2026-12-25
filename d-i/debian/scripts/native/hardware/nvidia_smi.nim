@@ -7,8 +7,9 @@ import transaction, child_runner
 const
   smiPath="__INSTALLER_PATH_DIR_USR__/bin/nvidia-smi"
   packagePath="__INSTALLER_PATH_DIR_USR_LIB__/nvidia/current/nvidia-smi"
-  environment= @["PATH=__INSTALLER_PATH_DIR_USR_BIN__:/bin","LANG=C","LC_ALL=C","HOME=/"]
   formatArg="--format=csv,noheader,nounits"
+
+let environment= @["PATH=__INSTALLER_PATH_DIR_USR_BIN__:/bin","LANG=C","LC_ALL=C","HOME=/"]
 
 {.emit: """
 #include <limits.h>

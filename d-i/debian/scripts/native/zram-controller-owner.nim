@@ -68,12 +68,12 @@ static int zr_listen(const char *path) {
     return fd;
 }
 static int zr_accept_root(int fd) {
-    int c = accept(fd,NULL,NULL);
+    int c = accept4(fd,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC);
     if (c < 0) return -1;
-    struct { pid_t pid; uid_t uid; gid_t gid; } cred;
+    struct ucred cred;
     socklen_t len = sizeof(cred);
     if (getsockopt(c,SOL_SOCKET,SO_PEERCRED,&cred,&len) || len != sizeof(cred) ||
-        cred.uid != 0 || fcntl(c,F_SETFL,O_NONBLOCK) || fcntl(c,F_SETFD,FD_CLOEXEC)) {
+        cred.uid != 0) {
         close(c); return -1;
     }
     return c;
@@ -170,8 +170,10 @@ when not defined(zramClient):
         if osLastError() in [OSErrorCode(EINTR),OSErrorCode(EAGAIN)]: continue
         return ""
       if n == 0: return ""
-      for i in 0..<n: result.add(buffer[i])
-      let newline = result.find('\n')
+      let previous = result.len
+      result.setLen(previous + n)
+      copyMem(addr result[previous], addr buffer[0], n)
+      let newline = result.find('\n', previous)
       if newline >= 0:
         if newline != result.high or newline notin 1..4096: return ""
         result.setLen(newline)

@@ -534,9 +534,12 @@ class NativeCalendarCore(unittest.TestCase):
                 compiler.executable_admission_smoke(release, work, kind)
 
     def test_popup_controller_bounded_child_retirement(self):
+        source = SEED / 'scripts/native/calendar'
+        popup_c = (source / 'popup_control.c').read_text(encoding='utf-8')
+        self.assertIn('getrandom(', popup_c)
+        self.assertIn('O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC', popup_c)
         if shutil.which('gcc') != '/usr/bin/gcc':
             self.skipTest('requires packaged GCC inside isolated guest')
-        source = SEED / 'scripts/native/calendar'
         with tempfile.TemporaryDirectory(prefix='calendar-controller-lifecycle-') as name:
             root = Path(name)
             for leaf in ('popup_control.c', 'popup_control.h'):

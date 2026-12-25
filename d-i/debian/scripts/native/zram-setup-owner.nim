@@ -114,16 +114,31 @@ static int zs_child(char *const argv[], int lockfd, int timeout, char *out,
         /* The child has not been reaped. Its process group cannot be reused.
            Stop it even if the leader exited while another writer held a pipe. */
         zs_kill(pid,SIGTERM);
-        int64_t end=zs_now()+500;
-        while(zs_now()<end){
-            struct timespec ts={0,20000000};nanosleep(&ts,NULL);
+        int64_t now=zs_now();
+        if(now>=0){
+            int64_t end=now+500;
+            while((now=zs_now())>=0 && now<end){
+                if(!done){
+                    siginfo_t info;
+                    memset(&info,0,sizeof(info));
+                    if(waitid(P_PID,pid,&info,WEXITED|WNOHANG|WNOWAIT)<0){
+                        if(errno!=EINTR)break;
+                    } else if(info.si_pid==pid){
+                        done=1;
+                        break;
+                    }
+                }
+                struct timespec ts={0,20000000};nanosleep(&ts,NULL);
+            }
         }
         zs_kill(pid,SIGKILL);
-        end=zs_now()+1000;
-        while(zs_now()<end){
+        now=zs_now();
+        int64_t end=now>=0 ? now+1000 : 0;
+        for(;;){
             pid_t r=waitpid(pid,&status,WNOHANG);
             if(r==pid)return 124;
             if(r<0 && errno!=EINTR)break;
+            if(now<0 || (now=zs_now())<0 || now>=end)break;
             struct timespec ts={0,20000000};nanosleep(&ts,NULL);
         }
         return 125;

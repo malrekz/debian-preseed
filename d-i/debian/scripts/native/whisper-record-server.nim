@@ -53,8 +53,14 @@ proc serverStopped(userRuntime:string; resultName:string) =
   var ok=false
   try:
     let content="cpu\n"
-    if posix.write(fd,unsafeAddr content[0],content.len)!=content.len or fsync(fd)!=0:
-      raiseOSError(osLastError())
+    var offset=0
+    while offset<content.len:
+      let n=posix.write(fd,unsafeAddr content[offset],content.len-offset)
+      if n<0 and errno==EINTR:continue
+      if n<=0:raiseOSError(osLastError())
+      offset+=n
+    while fsync(fd)!=0:
+      if errno!=EINTR:raiseOSError(osLastError())
     ok=true
   finally:
     discard posix.close(fd)

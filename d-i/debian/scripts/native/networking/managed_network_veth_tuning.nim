@@ -966,7 +966,7 @@ proc parseRouting(node: JsonNode): PrivateRouting =
     usedMarks.incl(mark)
     result.marks[role] = mark
     let table = integer(node["tables"],name,path & ".tables",1,int(high(uint32)))
-    check(table notin [253,254,255] and table notin usedTables, path & ".tables", "reserved or duplicate table")
+    check(table notin 253..255 and table notin usedTables, path & ".tables", "reserved or duplicate table")
     usedTables.incl(table)
     result.tables[role] = table
     let priority = integer(node["priorities"],name,path & ".priorities",1,32765)

@@ -63,16 +63,36 @@ proc admittedValue(arguments:openArray[string]; index:var int):string =
   inc index
   arguments[index]
 
+func isGenericRenderer(value: string): bool =
+  case value
+  of "auto", "opengl", "vulkan", "software", "cairo": true
+  else: false
+
+func isShellBinary(name: string): bool =
+  case name
+  of "sh", "bash", "dash", "zsh", "fish": true
+  else: false
+
+func isSoftwareRenderer(value: string): bool =
+  value == "software" or value == "cairo"
+
+func isManagedDisableFlag(key: string): bool =
+  case key
+  of "--disable-gpu", "--disable-gpu-compositing",
+      "--disable-accelerated-video-decode", "--disable-accelerated-video-encode",
+      "--disable-webgl", "--disable-webgl2", "--disable-unsafe-webgpu": true
+  else: false
+
 proc prepareGenericArguments*(kind,mode:string; arguments:seq[string];
     selection:GpuSelection; devRoot:string;
     acceleration = true; videoDecode = true; videoEncode = false;
     webgl = true; webgpu = false; renderer = "opengl"):seq[string] =
-  if kind notin ["wayland","electron"] or not validMode(mode) or
-      renderer notin ["auto","opengl","vulkan","software","cairo"]:reject()
+  if (kind != "wayland" and kind != "electron") or not validMode(mode) or
+      not isGenericRenderer(renderer):reject()
   checkArguments(arguments)
   if kind=="wayland":return arguments
-  if extractFilename(arguments[0]) in ["sh","bash","dash","zsh","fish"]:reject()
-  let useHw = acceleration and selection.available and renderer notin ["software","cairo"]
+  if isShellBinary(extractFilename(arguments[0])):reject()
+  let useHw = acceleration and selection.available and not isSoftwareRenderer(renderer)
   let useVulkan = useHw and renderer == "vulkan"
   var enabled= @["UseOzonePlatform","WebRTCPipeWireCapturer"]
   if useVulkan: enabled.add("Vulkan")
@@ -95,14 +115,12 @@ proc prepareGenericArguments*(kind,mode:string; arguments:seq[string];
         if key=="--enable-features":
           if "vulkan" notin lower and "graphite" notin lower and name!="waylandwindowdecorations":
             addFeature(enabled,feature)
-        elif name notin ["useozoneplatform","webrtcpipewirecapturer"] and
+        elif name != "useozoneplatform" and name != "webrtcpipewirecapturer" and
             (not useVulkan or name != "vulkan"):
           addFeature(disabled,feature)
     elif key in valueOptions:
       discard admittedValue(arguments,index)
-    elif key in fixedFlags or key in ["--disable-gpu","--disable-gpu-compositing",
-        "--disable-accelerated-video-decode","--disable-accelerated-video-encode",
-        "--disable-webgl","--disable-webgl2","--disable-unsafe-webgpu"]:
+    elif key in fixedFlags or isManagedDisableFlag(key):
       discard
     else:
       remaining.add(argument)
@@ -139,7 +157,7 @@ proc prepareGenericArguments*(kind,mode:string; arguments:seq[string];
 
 proc genericQtFlags*(selection:GpuSelection; devRoot:string; acceleration = true;
     renderer = "opengl"):string =
-  if not acceleration or renderer in ["software","cairo"]: return qtSoftwareFlags
+  if not acceleration or isSoftwareRenderer(renderer): return qtSoftwareFlags
   let base = if renderer == "vulkan": qtVulkanFlags else: qtFlags
   if not selection.available: return base
   let node=devRoot / selection.node

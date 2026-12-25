@@ -125,9 +125,9 @@ proc closeDnsGraphGates*(graph:DnsGraphOwner; deadline:int64):bool =
   # Close every attached socket owner before the potentially blocking
   # host table readback. A failed gate does not suppress other gates.
   if not graph.retired:
-    for role in [dorUpstream,dorFrontendLocal,dorFrontendPrivacy]:
+    for role in {dorUpstream, dorFrontendLocal, dorFrontendPrivacy}:
       let state=graph.roles[roleIndex(role)]
-      for probe in [false,true]:
+      for probe in false..true:
         let identity=if probe:state.probeIdentity else:state.identity
         if identity.bpf!=nil:
           try:
@@ -310,7 +310,7 @@ proc verifyDnsGraphListeners*(graph:DnsGraphOwner; deadline:int64):bool =
       bpfReservationCharge(graph.pool,graph.generation,graph.reservation),
       graph.bpfBudget,"dns.owner")
   except ValueError:return false
-  for role in [dorUpstream,dorFrontendLocal,dorFrontendPrivacy]:
+  for role in {dorUpstream, dorFrontendLocal, dorFrontendPrivacy}:
     let state=graph.roles[roleIndex(role)]
     if state.phase!=drVerified or not verifyServiceResources(state.service) or
         not verifyServiceAllocation(state.probeIdentity.pin,graph.probeAllocations[roleIndex(role)]) or
@@ -456,7 +456,7 @@ proc hostStubEndpoints*(graph:DnsGraphOwner; candidate:CandidateGeneration;
   let verified=exclusiveHostStub(graph.resolved,candidate,graph.nft,deadline)
   for address in [hostStubAddress,hostStubAddress6,"127.0.0.54"]:
     let owned=address==selected or (graph.hostDualStack and address==hostStubAddress6)
-    for protocol in [fpTcp,fpUdp]:
+    for protocol in {fpTcp, fpUdp}:
       result.add(VerifiedEndpoint(address:parseIpAddress(address),port:hostStubPort,
         protocol:protocol,kind:(if owned:epManagedDns else:epResolverListener),
         ownerAuthorized:verified and owned))

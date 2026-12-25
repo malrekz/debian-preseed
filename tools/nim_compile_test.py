@@ -932,8 +932,9 @@ def publish_matrix_report(root: Path, data: dict, *, final=False) -> None:
                 == 'nim-eqcopy-variant-colontmp-unused'):
             actionable_summary['upstream_nim_codegen_warnings'] += 1
         elif ((origin == 'source' and location_kind == 'nim-line-map'
-               or diagnostic.get('authored_note_attribution'))
-              and category in ACTIONABLE_NIM_C_WARNINGS):
+               and category not in UPSTREAM_NIM_C_WARNINGS)
+              or (diagnostic.get('authored_note_attribution')
+                  and category in ACTIONABLE_NIM_C_WARNINGS)):
             actionable_summary['actionable_nim_source_c_warnings'] += 1
         elif (not (origin == 'source' and location_kind == 'c-location')
               and (origin in ('nim-library', 'nim-generated-c')
@@ -1446,6 +1447,7 @@ def parse_plan(data: bytes, source: dict[str, bytes]):
 class Renderer:
     def __init__(self, source: dict[str, bytes], values: dict[str, str], root: Path):
         self.source = source
+        self.values = values
         self.work = root / 'render-input'
         self.work.mkdir(mode=0o700)
         self.cache: dict[str, bytes] = {}
@@ -1464,6 +1466,7 @@ class Renderer:
                 raise ValueError('invalid runtime path schema')
             if values.get(owner):
                 paths[key] = values[owner]
+        self.paths = paths
         write(self.work / 'paths.map', ''.join(f'{key}={value}\n' for key, value in paths.items()).encode())
         for name, validator, members in (
                 ('logging', 'scripts/common/logging-validate.awk',
@@ -1501,10 +1504,46 @@ class Renderer:
         self.cache[member] = data
         return data
 
+    def render_managed_network(self, member: str) -> bytes:
+        # Fresh schema-2 managed-network templates are initialized together by
+        # scripts/late/stubby-config.py:render_initial_network, never render.pl.
+        if MANAGED_NETWORK_INITIALIZER not in self.source:
+            raise ValueError('missing managed-network initializer: ' + MANAGED_NETWORK_INITIALIZER)
+        missing = [MANAGED_NETWORK_LUA + leaf for leaf in MANAGED_NETWORK_SOURCES
+                   if MANAGED_NETWORK_LUA + leaf not in self.source]
+        if missing:
+            raise ValueError('incomplete managed-network templates: ' + ', '.join(sorted(missing)))
+        stage = self.work / 'managed-network'
+        shutil.rmtree(stage, ignore_errors=True)
+        stage.mkdir(mode=0o700)
+        helper_text = self.source[MANAGED_NETWORK_INITIALIZER].decode('utf-8')
+        for key, value in sorted(self.paths.items(), key=lambda item: len(item[0]), reverse=True):
+            helper_text = helper_text.replace('__INSTALLER_' + key + '__', value)
+        write(stage / 'stubby_config.py', helper_text.encode('utf-8'))
+        sources_dir = stage / 'sources'
+        sources_dir.mkdir(mode=0o700)
+        for leaf in MANAGED_NETWORK_SOURCES:
+            write(sources_dir / leaf, self.source[MANAGED_NETWORK_LUA + leaf])
+        write(stage / 'policy.map', managed_network_policy_map(self.values))
+        write(stage / 'driver.py', MANAGED_NETWORK_DRIVER.encode('utf-8'))
+        identity = hashlib.sha256(member.encode()).hexdigest()[:16]
+        invoke(['/usr/bin/python3', '-I', '-B', 'driver.py'], stage,
+               self.log_dir / (f'managed-network-{identity}.log'), 30)
+        rendered_dir = stage / 'rendered'
+        for leaf in MANAGED_NETWORK_SOURCES:
+            output_leaf = leaf.removesuffix('.tmpl')
+            rendered = (rendered_dir / output_leaf).read_bytes()
+            if re.search(rb'__(?:INSTALLER|THEME)_[A-Za-z0-9_]', rendered):
+                raise ValueError('unresolved compiler input: ' + MANAGED_NETWORK_LUA + leaf)
+            self.cache[MANAGED_NETWORK_LUA + leaf] = rendered
+        return self.cache[member]
+
     def render_once(self, member: str) -> bytes:
         data = self.source[member]
-        # The production renderer owns exact path, logging and theme semantics.
-        # All other native compiler input must already be concrete.
+        # Managed-network schema-2 templates use the production network
+        # initializer; render.pl owns path, logging and theme semantics.
+        if member.startswith(MANAGED_NETWORK_LUA) and member.endswith('.lua.tmpl'):
+            return self.render_managed_network(member)
         if b'__INSTALLER_' in data or b'__THEME_' in data:
             input_path = self.work / 'input'
             output_path = self.work / 'output'
@@ -1526,6 +1565,91 @@ APPLICATION_POLICY = 'scripts/native/application/policy.json'
 APPLICATION_GENERATOR = 'scripts/native/application/policy_compiler.py'
 MANAGED_LUA = 'hooks/target/etc/labwc/managed-apps/'
 TOMAT_LUA = 'hooks/target/etc/labwc/managed-tomat/'
+WEBAPPS_LUA = 'hooks/target/etc/labwc/web-apps/'
+MANAGED_NETWORK_LUA = 'hooks/target/etc/labwc/managed-network/'
+MANAGED_NETWORK_INITIALIZER = 'scripts/late/stubby-config.py'
+MANAGED_NETWORK_SOURCES = (
+    'defaults.lua', 'profiles.lua', 'backends.lua', 'proxies.lua.tmpl',
+    'firewall.lua.tmpl', 'dns.lua.tmpl', 'veth.lua.tmpl', 'limits.lua',
+)
+MANAGED_NETWORK_DRIVER = r'''
+from pathlib import Path
+import runpy
+helper = runpy.run_path('stubby_config.py', run_name='manual_managed_network')
+sources = {leaf: Path('sources', leaf).read_text(encoding='utf-8')
+           for leaf in helper['NETWORK_SOURCES']}
+rendered = helper['render_initial_network'](sources, Path('policy.map').read_bytes())
+out = Path('rendered')
+out.mkdir(mode=0o700)
+for leaf, content in rendered.items():
+    (out / leaf).write_bytes(content)
+'''
+
+
+def managed_network_policy_map(values: dict[str, str]) -> bytes:
+    """Derive the exact 19-key managed-network initializer map from profile data."""
+    proxy_drivers = {'hev': 'hev-socks5-server', '3proxy': '3proxy'}
+    proxy_driver = proxy_drivers.get(values.get('RUNTIME_PROXY_SERVER', ''))
+    if proxy_driver is None:
+        raise ValueError('invalid RUNTIME_PROXY_SERVER for managed-network initialization')
+    custom_ca = values.get('SYSTEM_DNS_UPSTREAM_TLS_CA_CUSTOM_ENABLE', '')
+    if custom_ca not in ('true', 'false'):
+        raise ValueError('invalid SYSTEM_DNS_UPSTREAM_TLS_CA_CUSTOM_ENABLE')
+    dir_etc = values.get('DIR_ETC', '')
+    dir_etc_stubby = values.get('DIR_ETC_STUBBY', '')
+    if not dir_etc.startswith('/') or '${' in dir_etc or not dir_etc_stubby.startswith('/') or '${' in dir_etc_stubby:
+        raise ValueError('unresolved target ETC paths for managed-network initialization')
+    ca_file = (f'{dir_etc_stubby}/ca/upstream-custom.pem' if custom_ca == 'true'
+               else f'{dir_etc}/ssl/certs/ca-certificates.crt')
+    port_raw = values.get('SYSTEM_NAMESERVERS_PORT', '')
+    if not re.fullmatch(r'[1-9][0-9]{0,4}', port_raw) or not 1 <= int(port_raw) <= 65535:
+        raise ValueError('invalid SYSTEM_NAMESERVERS_PORT')
+    port = int(port_raw)
+    custom_san = values.get('SYSTEM_NAMESERVERS_TLS_SAN_CUSTOM', '')
+    upstreams = []
+    for index in (1, 2, 3):
+        addr4 = values.get(f'SYSTEM_NAMESERVERS_IPV4_DNS{index}', '')
+        addr6 = values.get(f'SYSTEM_NAMESERVERS_IPV6_DNS{index}', '')
+        name = values.get(f'SYSTEM_NAMESERVERS_HOSTNAME_DNS{index}', '')
+        if index > 1 and not addr4 and not addr6 and not name:
+            continue
+        if custom_ca == 'true' and custom_san:
+            name = custom_san
+        if not name or (not addr4 and not addr6):
+            raise ValueError(f'incomplete SYSTEM_NAMESERVERS DNS{index} entry')
+        for addr in (addr4, addr6):
+            if addr:
+                upstreams.append({'dns_index': index, 'address_data': addr,
+                                  'tls_auth_name': name, 'tls_port': port})
+    if not upstreams:
+        raise ValueError('no SYSTEM_NAMESERVERS upstreams configured')
+    qbit_raw = values.get('LABWC_QBITTORRENT_PORT', '')
+    qbit_parts = qbit_raw.split(',')
+    if (not qbit_raw or len(qbit_raw) > 11 or len(qbit_parts) not in (1, 2)
+            or any(not re.fullmatch(r'[1-9][0-9]{0,4}', p) or not 1024 <= int(p) <= 65535
+                   for p in qbit_parts)
+            or (len(qbit_parts) == 2 and qbit_parts[0] == qbit_parts[1])):
+        raise ValueError('invalid LABWC_QBITTORRENT_PORT')
+    policy = {
+        'MANAGED_NETWORK_PROXY_DRIVER': proxy_driver,
+        'SYSTEM_DNS_UPSTREAM_TLS_CA_CUSTOM_ENABLE': custom_ca,
+        'SYSTEM_DNS_UPSTREAM_TLS_CA_FILE': ca_file,
+        'SYSTEM_NAMESERVERS_UPSTREAMS_JSON': json.dumps(upstreams, separators=(',', ':')),
+        'LABWC_QBITTORRENT_ETHERNET_PORT': qbit_parts[0],
+        'LABWC_QBITTORRENT_WIFI_PORT': qbit_parts[1] if len(qbit_parts) == 2 else qbit_parts[0],
+    }
+    for key in ('APP_VETH_IPV4_CIDR', 'APP_VETH_MAX_LEASES',
+                'APP_VETH_HOST_INTERFACE_PREFIX', 'APP_VETH_HOST_INTERFACE_SUFFIX',
+                'APP_VETH_PEER_INTERFACE_SUFFIX', 'APP_VETH_NAMESPACE_INTERFACE',
+                'APP_VETH_DNS_ADDRESS', 'APP_VETH_TLS_HOST_ADDRESS',
+                'APP_VETH_TLS_HOST_PORT', 'APP_VETH_DNS_HOST_ADDRESS',
+                'APP_VETH_DNS_HOST_PORT', 'SYSTEM_DNS_CACHE_SIZE',
+                'SYSTEM_DNS_CACHE_MIN_TTL'):
+        value = values.get(key, '')
+        if not value or '\n' in value or '\r' in value:
+            raise ValueError('missing or invalid managed-network profile value: ' + key)
+        policy[key] = value
+    return ''.join(f'{key}={value}\n' for key, value in sorted(policy.items())).encode('ascii')
 POLICY_DRIVER = r'''
 import hashlib
 import json
@@ -1819,6 +1943,14 @@ def run_matrix(root: Path, source: dict, values: dict, fingerprint: str,
     for origin, levels in result['summary']['diagnostics_by_origin'].items():
         if any(levels.values()):
             print(f'  {origin}: ' + ', '.join(f'{count} {level}s' for level, count in levels.items()), flush=True)
+    actionable = result['summary']['actionable_summary']
+    print('Actionable: '
+          f"{actionable['nim_errors']} nim errors, {actionable['nim_warnings']} nim warnings, "
+          f"{actionable['nim_hints']} nim hints, {actionable['authored_c_errors']} authored-C errors, "
+          f"{actionable['authored_c_warnings']} authored-C warnings, "
+          f"{actionable['actionable_nim_source_c_warnings']} actionable Nim->C warnings "
+          f"({actionable['upstream_nim_codegen_warnings']} upstream Nim codegen warnings)",
+          flush=True)
     print(f'Reports: {root / "report.txt"} and {root / "report.json"}', flush=True)
     return 0 if success else 1
 

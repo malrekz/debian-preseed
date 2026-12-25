@@ -172,7 +172,9 @@ proc managedDatabasePath*(account:DesktopAccount; directory,pool:string):string 
     if part.len==0 or (part == "." or part == ".."):reject()
     for ch in part:
       if ord(ch)<32 or ord(ch)==127:reject()
-  if pool[1..^1].split('/')[0] in ["proc","dev","run","tmp"]:reject()
+  case pool[1..^1].split('/')[0]
+  of "proc", "dev", "run", "tmp": reject()
+  else: discard
   result=pool & "/db/" & name & "/" & directory
   if result.len>4096:reject()
 
@@ -321,19 +323,20 @@ proc requireGenericDispatchConfinement*() =
 
 proc publicDesktopDispatchLabel*():string =
   let label=sessionText("__INSTALLER_PATH_DIR_PROC__/self/attr/apparmor/current",256)
-  if label notin ["labwc-app (enforce)\n","labwc-app//app-bwrap (enforce)\n"]:reject()
+  if label != "labwc-app (enforce)\n" and label != "labwc-app//app-bwrap (enforce)\n":reject()
   label
 
 proc requireNamedDispatchConfinement*(app:string) =
   if not validNamedDispatchLabel(
       sessionText("__INSTALLER_PATH_DIR_PROC__/self/attr/apparmor/current",256),app):reject()
 
-const webAppReservedIds = ["defaults", "policy", "applications", "registry", "manager",
-  "runtime", "profile", "profiles", "state", "cache", "lock", "journal", "tombstones"]
-
 proc validWebAppId*(id: string): bool =
   if id.len notin 1..63 or id[0] notin {'a'..'z'} or id[^1] == '-': return false
-  if id in webAppReservedIds: return false
+  case id
+  of "defaults", "policy", "applications", "registry", "manager",
+      "runtime", "profile", "profiles", "state", "cache", "lock", "journal", "tombstones":
+    return false
+  else: discard
   for ch in id:
     if ch notin {'a'..'z', '0'..'9', '-'}: return false
   true

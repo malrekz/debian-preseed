@@ -176,6 +176,40 @@ proc validTomatNonce(value: string): bool =
     if ch notin {'0'..'9','a'..'f'}: return false
   true
 
+func isDispatchMarker(name: string; includeNested = false): bool =
+  name == nativeMarker or name == compatibilityMarker or
+    name == bitwardenMarker or name == menuMarker or
+    (includeNested and name == "LABWC_SESSION_NESTED")
+
+func isLaunchModeBase(mode: string): bool =
+  mode == "auto" or mode == "launch" or mode == "intel" or mode == "nvidia"
+
+func isGenericKind(kind: string): bool =
+  kind == "wayland" or kind == "electron"
+
+func isWaybarButton(button: string): bool =
+  button == "cpu" or button == "memory" or button == "storage"
+
+func isDesktopAction(action: string): bool =
+  case action
+  of "Default", "Launch", "IntelAccelerated", "NvidiaAccelerated",
+      "PurePrivacy", "TemporaryProfile", "ANOM": true
+  else: false
+
+func isWebAppMaintenanceOp(op: string): bool =
+  case op
+  of "clear-cache", "clear-cookies", "clear-site-data", "reset-permissions": true
+  else: false
+
+func isRegisteredEntry(executable: string): bool =
+  executable == managedEntry or
+    executable == "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/chatgpt" or
+    executable == "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-qbittorrent"
+
+func isThunarExecutable(executable: string): bool =
+  executable == "__INSTALLER_PATH_DIR_USR__/bin/thunar" or
+    executable == "__INSTALLER_PATH_DIR_USR__/bin/Thunar"
+
 proc buildSessionUnitArguments*(app,mode,unit,workingDirectory,runtime: string;
     names,extra: openArray[string]; waitRequested: bool;
     transient: TransientPreferences = TransientPreferences(); tomatNonce = "";
@@ -206,7 +240,7 @@ proc buildSessionUnitArguments*(app,mode,unit,workingDirectory,runtime: string;
   var sortedNames: seq[string]
   for name in names:
     if not validEnvironmentName(name) or name in sortedNames or
-        name in [nativeMarker,compatibilityMarker,bitwardenMarker,menuMarker] or
+        isDispatchMarker(name) or
         (app == "help" and name notin commonNames): reject()
     sortedNames.add(name)
   sortedNames.sort()
@@ -230,10 +264,10 @@ proc buildSessionUnitArguments*(app,mode,unit,workingDirectory,runtime: string;
     if "XDG_ACTIVATION_TOKEN" notin sortedNames: unset.add("XDG_ACTIVATION_TOKEN")
   let identifier = "labwc-" & app
   let after =
-    if app in ["tutanota","bitwarden"]: "--property=After=labwc-session.target labwc-kwallet-portal.service"
+    if app == "tutanota" or app == "bitwarden": "--property=After=labwc-session.target labwc-kwallet-portal.service"
     else: "--property=After=labwc-session.target"
   let partOf =
-    if app in ["tutanota","bitwarden"]: "--property=PartOf=labwc-session.target labwc-kwallet-portal.service"
+    if app == "tutanota" or app == "bitwarden": "--property=PartOf=labwc-session.target labwc-kwallet-portal.service"
     else: "--property=PartOf=labwc-session.target"
   let description =
     if isTomat: "Tomat break application " & tomatNonce & " " & app
@@ -317,7 +351,7 @@ proc dispatchEnvironmentFields*(app: string; account: DesktopAccount;
   var bytes = 0
   for name,value in source:
     if not validEnvironmentName(name) or '\0' in value or name.len+value.len+1 > 131071 or
-        name in [nativeMarker,compatibilityMarker,bitwardenMarker,menuMarker,"LABWC_SESSION_NESTED"]:
+        isDispatchMarker(name, includeNested = true):
       reject()
     bytes += name.len+value.len+2
     if bytes > 512*1024: reject()
@@ -405,7 +439,7 @@ proc runSessionDispatch*(arguments: seq[string]; helpSubmission = false;
                          tomatSubmission = false; publicSubmission = false;
                          publicFields: Table[string,string] = default(Table[string,string])) {.noreturn.} =
   if arguments.len < 6 or arguments[0] != (if tomatSubmission: "--tomat-dispatch" else: "--dispatch") or
-      arguments[4] notin ["--wait","--detach"] or arguments[5] != "--": reject()
+      (arguments[4] != "--wait" and arguments[4] != "--detach") or arguments[5] != "--": reject()
   let app = arguments[1]
   # Only registered ordinary native applications can reach submission;
   # profileFor below performs admission, not a vendor-name filter.
@@ -520,7 +554,7 @@ proc runChatgptCapture*(arguments:seq[string]) {.noreturn.} =
   if arguments.len<3 or arguments[0]!="--chatgpt-capture" or
       not arguments[1].startsWith("--mode=") or arguments[2]!="--":reject()
   let mode=arguments[1][7..^1]
-  if mode notin ["auto","launch","intel","nvidia"] or
+  if not isLaunchModeBase(mode) or
       launcherConfinementLabel()!="labwc-chatgpt (enforce)\n":reject()
   for marker in [nativeMarker,compatibilityMarker,bitwardenMarker]:
     if getEnv(marker).len!=0:reject()
@@ -533,12 +567,11 @@ proc runPublicLaunch*(arguments: seq[string]) {.noreturn.} =
   ## direct vendor executable, never the caller-supplied desktop path.
   if arguments.len < 4 or arguments[0] != "--desktop-launch" or
       arguments[3] != "--" or arguments[1].len notin 9..255 or
-      arguments[2] notin ["Default","Launch","IntelAccelerated","NvidiaAccelerated",
-                           "PurePrivacy","TemporaryProfile","ANOM"]: reject()
+      not isDesktopAction(arguments[2]): reject()
   # Only the named launcher may select a public identity. In particular,
   # the dedicated ChatGPT domain must not use this route to select other apps.
   let inherited=publicDesktopDispatchLabel()=="labwc-app//app-bwrap (enforce)\n"
-  if inherited and arguments[1] notin ["thunar.desktop","l3afpad.desktop"]:reject()
+  if inherited and arguments[1] != "thunar.desktop" and arguments[1] != "l3afpad.desktop":reject()
   for marker in [nativeMarker,compatibilityMarker,bitwardenMarker]:
     if getEnv(marker).len != 0: reject()
   if armDispatch() != 0: reject()
@@ -550,14 +583,14 @@ proc runPublicLaunch*(arguments: seq[string]) {.noreturn.} =
       let gpuMode = resolved[2]
       let profileOverride = resolved[3]
       let managedRev = resolved[4]
-      if not validWebAppId(appId) or gpuMode notin ["auto","launch","intel","nvidia"] or
-          profileOverride notin ["default","ephemeral"] or not validPolicyRevision(managedRev):
+      if not validWebAppId(appId) or not isLaunchModeBase(gpuMode) or
+          (profileOverride != "default" and profileOverride != "ephemeral") or not validPolicyRevision(managedRev):
         reject()
       var maintenanceOp = ""
       let extra = arguments[4..^1]
       if extra.len == 1 and extra[0].startsWith("--maintenance="):
         maintenanceOp = extra[0][14..^1]
-        if maintenanceOp notin ["clear-cache","clear-cookies","clear-site-data","reset-permissions"]:
+        if not isWebAppMaintenanceOp(maintenanceOp):
           reject()
       elif extra.len != 0:
         reject()
@@ -667,7 +700,7 @@ proc runPublicLaunch*(arguments: seq[string]) {.noreturn.} =
     else:
       reject()
   if resolved.len==3 and resolved[0]=="generic":
-    if resolved[1] notin ["auto","launch","intel","nvidia","temporary"] or resolved[2].len==0 or
+    if (not isLaunchModeBase(resolved[1]) and resolved[1] != "temporary") or resolved[2].len==0 or
         not validDesktopId(arguments[1]):reject()
     if trustedManagerRaw(ownerAnchor.cstring,managedEntry.cstring)==0:reject()
     disarmDispatch()
@@ -679,7 +712,7 @@ proc runPublicLaunch*(arguments: seq[string]) {.noreturn.} =
   let app = resolved[0]
   let mode = resolved[1]
   let payload = arguments[4..^1]
-  if app == "chatgpt" and mode in ["auto","launch","intel","nvidia"]:
+  if app == "chatgpt" and isLaunchModeBase(mode):
     # The dedicated capture domain still owns its exact original entry.
     if trustedManagerRaw(ownerAnchor.cstring,captureExecutable.cstring) == 0: reject()
     disarmDispatch()
@@ -732,7 +765,7 @@ proc helpBaseEnvironment(packet: string): tuple[mode, policyRevision: string, fi
   if sep <= 0: reject()
   result.mode = header[0..<sep]
   result.policyRevision = header[sep+1..^1]
-  if result.mode notin ["launch","intel","nvidia"] or
+  if (result.mode != "launch" and result.mode != "intel" and result.mode != "nvidia") or
       not validPolicyRevision(result.policyRevision): reject()
   result.fields = initTable[string,string]()
   for record in records[1..^2]:
@@ -783,7 +816,7 @@ proc runHelpReentry*(arguments: seq[string]) {.noreturn.} =
   if requestedDisplay.len == 0: reject()
   let display = admittedHelpDisplay(requestedDisplay, recoverActivationDisplay(address))
   discard runtimeSocket(account,display)
-  if admitted.mode in ["intel","nvidia"]:
+  if admitted.mode == "intel" or admitted.mode == "nvidia":
     let helpMode = if admitted.mode == "nvidia": modeNvidia else: modeIntel
     let helpGfx = preferences.effectiveGraphics(profile.defaultRenderer, helpMode)
     if helpGfx.acceleration:
@@ -865,7 +898,7 @@ proc genericLabel(application:string):string =
   if result.len==0:result="app"
 
 proc genericUnitPrefix(kind,application,executable:string):string =
-  if kind notin ["wayland","electron"]:reject()
+  if not isGenericKind(kind):reject()
   if kind=="wayland" and executable==genericAppearance:return "labwc-desktop-appearance-"
   "labwc-" & kind & "-" & genericLabel(application) & "-"
 
@@ -887,10 +920,10 @@ proc genericWaybarTerminal(arguments:seq[string]; fields:Table[string,string]):b
   let button=fields.getOrDefault("LABWC_WAYBAR_STATE_BUTTON")
   let identity=fields.getOrDefault("LABWC_WAYBAR_ACTION_ID")
   let home=fields.getOrDefault("HOME")
-  if button notin ["cpu","memory","storage"] or not genericHex(identity,32) or
+  if not isWaybarButton(button) or not genericHex(identity,32) or
       not validWorkingDirectory(home):return false
   for part in home.split('/')[1..^1]:
-    if part in ["",".",".."]:return false
+    if part.len == 0 or part == "." or part == "..":return false
   for ch in home:
     if ord(ch)<32 or ord(ch)==127:return false
   let suffix="-" & identity[0..<8]
@@ -916,7 +949,7 @@ proc genericFootClose(arguments:seq[string]; fields:Table[string,string]):bool =
 proc buildGenericUnitArguments*(kind,mode,unit,application,workingDirectory,runtime:string;
     arguments:seq[string]; fields:Table[string,string]; waited:bool;
     transient:TransientPreferences=TransientPreferences()):seq[string] =
-  if kind notin ["wayland","electron"] or mode notin ["launch","intel","nvidia"] or
+  if not isGenericKind(kind) or (mode != "launch" and mode != "intel" and mode != "nvidia") or
       not validWorkingDirectory(workingDirectory) or not validWorkingDirectory(runtime) or
       arguments.len==0 or arguments.len>4096 or not validWorkingDirectory(arguments[0]):reject()
   var argumentBytes=0
@@ -933,9 +966,7 @@ proc buildGenericUnitArguments*(kind,mode,unit,application,workingDirectory,runt
       unit.len!=prefix.len+40 or not genericHex(unit[prefix.len..<prefix.len+32],32):reject()
   # Original vendor identity names diagnostics; the registered entrypoints
   # perform independent admission.
-  if executable!=application and executable notin [
-      managedEntry,"__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/chatgpt",
-      "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-qbittorrent"]:reject()
+  if executable!=application and not isRegisteredEntry(executable):reject()
   if fields.len>256 or fields.getOrDefault("LABWC_SESSION_APP")!="1":reject()
   var names:seq[string]
   var bytes=0
@@ -948,21 +979,22 @@ proc buildGenericUnitArguments*(kind,mode,unit,application,workingDirectory,runt
     if bytes>512*1024:reject()
     names.add(name)
   names.sort()
-  let isThunar=wayland and executable in ["__INSTALLER_PATH_DIR_USR__/bin/thunar","__INSTALLER_PATH_DIR_USR__/bin/Thunar"]
+  let isThunar=wayland and isThunarExecutable(executable)
   let isCapture=wayland and executable in genericCapture
   let isFocuswriter=wayland and application=="__INSTALLER_PATH_DIR_USR__/bin/focuswriter"
   let isFoot=wayland and executable==genericFoot
   let isDebugView=isFoot and arguments.len==5 and
     arguments[1..3] == @["-e","__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-debug-session","view"] and genericHex(arguments[4],24)
-  let isEdge=not wayland and extractFilename(executable) in ["microsoft-edge","microsoft-edge-stable"]
+  let edgeBase=extractFilename(executable)
+  let isEdge=not wayland and (edgeBase == "microsoft-edge" or edgeBase == "microsoft-edge-stable")
   let hostAdmin=isCapture or (wayland and (executable in genericAdmin or executable in genericTerminals)) or
     (wayland and arguments.len>=2 and arguments[0..1] == @["__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-remote-desktop","_connect"]) or
-    (not wayland and executable in ["__INSTALLER_PATH_DIR_OPT__/Mullvad VPN/mullvad-vpn",
-                                  "__INSTALLER_PATH_DIR_OPT__/Mullvad VPN/mullvad-gui"])
+    (not wayland and (executable == "__INSTALLER_PATH_DIR_OPT__/Mullvad VPN/mullvad-vpn" or
+                      executable == "__INSTALLER_PATH_DIR_OPT__/Mullvad VPN/mullvad-gui"))
   let button=fields.getOrDefault("LABWC_WAYBAR_STATE_BUTTON")
   let identity=fields.getOrDefault("LABWC_WAYBAR_ACTION_ID")
   let hasStateFields=fields.hasKey("LABWC_WAYBAR_STATE_BUTTON") or fields.hasKey("LABWC_WAYBAR_ACTION_ID")
-  if hasStateFields and (button notin ["cpu","memory","storage"] or not genericHex(identity,32)):reject()
+  if hasStateFields and (not isWaybarButton(button) or not genericHex(identity,32)):reject()
   # Consume this one-shot handoff only for the exact terminal invocation.
   # An unrelated launch must not own or clear another monitor's state.
   let hasState=wayland and hasStateFields and genericWaybarTerminal(arguments,fields)
@@ -1028,7 +1060,7 @@ proc buildGenericUnitArguments*(kind,mode,unit,application,workingDirectory,runt
   else:result.add(["--property=PrivateTmp=yes","--property=PrivateIPC=yes","--property=ProtectSystem=full"])
   if hasState:result.add(["--property=ExecStartPre=" & genericState & " start " & button & " " & identity,
     "--property=ExecStopPost=" & genericState & " cleanup " & button & " " & identity])
-  if wayland and executable in [genericTweaks,genericQt]:result.add("--property=PrivateIPC=no")
+  if wayland and (executable == genericTweaks or executable == genericQt):result.add("--property=PrivateIPC=no")
   if wayland and executable in genericTerminals:result.add(["--property=ProtectProc=default","--property=ProcSubset=all"])
   result.add(["--property=UnsetEnvironment=" & unset.join(" "),"--working-directory=" & workingDirectory])
   for name in names:
@@ -1041,7 +1073,7 @@ proc prepareGenericServiceEnvironment*(kind,application,runtime:string;
   ## The dispatcher owns the final per-service projection. The parent cannot
   ## choose the Thunar monitor, FocusWriter runtime directory, or configured
   ## environment inventory. No new process or filesystem probe is needed.
-  if kind notin ["wayland","electron"] or arguments.len==0 or
+  if not isGenericKind(kind) or arguments.len==0 or
       not validWorkingDirectory(runtime):reject()
   let executable=arguments[0]
   let wayland=kind=="wayland"
@@ -1055,8 +1087,7 @@ proc prepareGenericServiceEnvironment*(kind,application,runtime:string;
       number=number*10+int64(ord(ch)-ord('0'))
       if number>2147483647'i64:reject()
     fields["LABWC_PID"]=pid
-  if wayland and executable in ["__INSTALLER_PATH_DIR_USR__/bin/thunar",
-                                "__INSTALLER_PATH_DIR_USR__/bin/Thunar"]:
+  if wayland and isThunarExecutable(executable):
     fields["GDK_DEBUG"]="nogl"
     fields["GIO_USE_VFS"]="gvfs"
     fields["GIO_USE_VOLUME_MONITOR"]="GProxyVolumeMonitorLabwc"
@@ -1069,9 +1100,8 @@ proc prepareGenericServiceEnvironment*(kind,application,runtime:string;
   fields.del("LABWC_CONFIGURED_ENVIRONMENT_NAMES")
 
 proc genericGraphicsIndex(kind,mode,application:string; payload:seq[string]):int =
-  if kind notin ["wayland","electron"] or not validMode(mode) or payload.len==0:reject()
-  if payload[0] in [managedEntry,"__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/chatgpt",
-      "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-qbittorrent"]:
+  if not isGenericKind(kind) or not validMode(mode) or payload.len==0:reject()
+  if isRegisteredEntry(payload[0]):
     # The registered owner performs its own GPU admission after service entry.
     return -1
   if payload[0]!=application:reject()
@@ -1097,7 +1127,7 @@ proc projectGenericGraphics*(kind,mode:string; payload:var seq[string]; index:in
       effGfx.videoEncode = false
       effGfx.webgpu = false
   let useHw = effGfx.acceleration and selection.available and
-              effGfx.renderer notin ["software","cairo"] and (effGfx.opengl or effGfx.vulkan)
+              effGfx.renderer != "software" and effGfx.renderer != "cairo" and (effGfx.opengl or effGfx.vulkan)
   let vendor=prepareGenericArguments(kind,mode,payload[index..^1],
     (if useHw: selection else: GpuSelection()),gpuRoots.dev,
     acceleration = useHw, videoDecode = effGfx.videoDecode,
@@ -1110,7 +1140,7 @@ proc projectGenericGraphics*(kind,mode:string; payload:var seq[string]; index:in
   if useHw:
     for name,value in gpuEnvironment(selection,gpuRoots.dev,gpuRoots.egl,
         vulkan = effGfx.vulkan, vulkanIcd = vulkanIcd):
-      if not effGfx.videoDecode and name in ["LIBVA_DRIVER_NAME","NVD_BACKEND"]: continue
+      if not effGfx.videoDecode and (name == "LIBVA_DRIVER_NAME" or name == "NVD_BACKEND"): continue
       fields[name]=value.getStr()
     if effGfx.vulkan:
       fields["ANGLE_DEFAULT_PLATFORM"]="vulkan"
@@ -1120,7 +1150,7 @@ proc projectGenericGraphics*(kind,mode:string; payload:var seq[string]; index:in
       fields["QSG_RHI_BACKEND"]="vulkan"
       fields["SDL_RENDER_DRIVER"]="vulkan"
       fields["WGPU_BACKEND"]="vulkan"
-  elif (not effGfx.acceleration) or (effGfx.renderer in ["software","cairo"]) or
+  elif (not effGfx.acceleration) or (effGfx.renderer == "software" or effGfx.renderer == "cairo") or
       (not effGfx.opengl and not effGfx.vulkan):
     fields["LIBGL_ALWAYS_SOFTWARE"]="1"
     fields["MOZ_WEBRENDER_SOFTWARE"]="1"
@@ -1139,7 +1169,7 @@ proc submitGeneric*(kind,mode,sourceExecutable,desktopId,requested:string; waite
                     command:seq[string]; fields:var Table[string,string]) {.noreturn.} =
   ## Internal typed handoff only. The public dispatcher no longer accepts a
   ## caller-constructed generic payload or service environment.
-  if command.len==0 or kind notin ["wayland","electron"] or not validMode(mode):reject()
+  if command.len==0 or not isGenericKind(kind) or not validMode(mode):reject()
   requireGenericDispatchConfinement()
   if armDispatch()!=0:reject()
   let account=discoverDesktopAccount()
@@ -1161,8 +1191,10 @@ proc submitGeneric*(kind,mode,sourceExecutable,desktopId,requested:string; waite
   let diagPolicy = dispatchDiagPolicy(preferences, diagLabel)
   let graphicsIndex=genericGraphicsIndex(kind,mode,application,payload)
   if graphicsIndex>=0:
-    if kind=="electron" and extractFilename(expandFilename(payload[graphicsIndex])) in
-        ["sh","bash","dash","zsh","fish"]:reject()
+    if kind=="electron":
+      case extractFilename(expandFilename(payload[graphicsIndex]))
+      of "sh", "bash", "dash", "zsh", "fish": reject()
+      else: discard
     let modeVal = case mode
       of "intel": modeIntel
       of "nvidia": modeNvidia
@@ -1175,7 +1207,7 @@ proc submitGeneric*(kind,mode,sourceExecutable,desktopId,requested:string; waite
       except ValueError:
         if not gfx.fallbackSoftware: raise
     if gfx.acceleration and not selection.available:
-      if not gfx.fallbackSoftware and (mode in ["intel","nvidia"] or gfx.explicitRenderer): reject()
+      if not gfx.fallbackSoftware and (mode == "intel" or mode == "nvidia" or gfx.explicitRenderer): reject()
       gfx.acceleration = false
       gfx.opengl = false
       gfx.vulkan = false
@@ -1193,8 +1225,8 @@ proc submitGeneric*(kind,mode,sourceExecutable,desktopId,requested:string; waite
     var forwarded: seq[string]
     for name in fields.keys:
       if name == "LABWC_CONFIGURED_ENVIRONMENT_NAMES" or name == "LABWC_PID" or
-          name in genericForbidden or name in ["LABWC_WAYBAR_STATE_BUTTON",
-            "LABWC_WAYBAR_ACTION_ID", "LABWC_TERMINAL_TITLE"] or
+          name in genericForbidden or name == "LABWC_WAYBAR_STATE_BUTTON" or
+          name == "LABWC_WAYBAR_ACTION_ID" or name == "LABWC_TERMINAL_TITLE" or
           name.startsWith("LD_") or name.startsWith("BASH_FUNC_") or
           name.startsWith("LABWC_PAYLOAD_") or
           (name.startsWith("DBUS_") and name != "DBUS_SESSION_BUS_ADDRESS"):

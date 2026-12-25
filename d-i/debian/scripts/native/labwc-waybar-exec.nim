@@ -17,7 +17,7 @@ proc reject(message: string) {.noreturn.} =
 
 when defined(webappEnabled):
   proc isWebAppToggle(args: seq[string]): bool =
-    if args.len notin [2, 4] or
+    if (args.len != 2 and args.len != 4) or
         args[0] != "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-webapp-manager" or
         args[1] != "--toggle":
       return false

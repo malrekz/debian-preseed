@@ -13,12 +13,15 @@ type
 {.emit: """
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdint.h>
 #include <sys/signalfd.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 /* The fixed entrypoint owns cancellation for its remaining process lifetime.
@@ -108,13 +111,37 @@ static int native_child_wait_sigchld(pid_t pid, int timeout_ms) {
     int res = native_child_reap(pid);
     if (res == -1) {
         if (sfd >= 0) {
-            struct pollfd pfd = {sfd, POLLIN, 0};
-            int prc = poll(&pfd, 1, timeout_ms);
-            if (prc > 0 && (pfd.revents & POLLIN)) {
-                struct signalfd_siginfo info;
-                while (read(sfd, &info, sizeof info) == (ssize_t)sizeof info) {}
+            struct timespec ts;
+            int64_t now = clock_gettime(CLOCK_MONOTONIC, &ts) == 0
+                ? (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 : -1;
+            int64_t deadline = (now >= 0 && timeout_ms > 0) ? now + (int64_t)timeout_ms : now;
+            while (res == -1 && now >= 0) {
+                int64_t left = deadline - now;
+                if (left <= 0) break;
+                int wait_ms = left > INT_MAX ? INT_MAX : (int)left;
+                struct pollfd pfd = {sfd, POLLIN, 0};
+                int prc = poll(&pfd, 1, wait_ms);
+                if (prc < 0 && errno == EINTR) {
+                    now = clock_gettime(CLOCK_MONOTONIC, &ts) == 0
+                        ? (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 : -1;
+                    continue;
+                }
+                if (prc <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) break;
+                if (pfd.revents & POLLIN) {
+                    struct signalfd_siginfo info;
+                    for (;;) {
+                        ssize_t n = read(sfd, &info, sizeof info);
+                        if (n == (ssize_t)sizeof info) continue;
+                        if (n < 0 && errno == EINTR) continue;
+                        break;
+                    }
+                }
+                res = native_child_reap(pid);
+                if (res != -1) break;
+                now = clock_gettime(CLOCK_MONOTONIC, &ts) == 0
+                    ? (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 : -1;
             }
-            res = native_child_reap(pid);
+            if (res == -1) res = native_child_reap(pid);
         } else {
             int status;
             pid_t rc;

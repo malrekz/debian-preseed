@@ -321,7 +321,7 @@ proc validRelativeMemberPath(path: string): bool =
   if path.len notin 1..255 or path[0] == '/' or path[^1] == '/' or validateUtf8(path) != -1:
     return false
   for part in path.split('/'):
-    if part in ["", ".", ".."]: return false
+    if part.len == 0 or part == "." or part == "..": return false
     for ch in part:
       if ord(ch) < 32 or ord(ch) == 127: return false
   true
@@ -433,10 +433,6 @@ proc accelerationAllowed*(preferences: ApplicationPreferences): bool {.inline.} 
 proc gpuFallbackReject*(preferences: ApplicationPreferences): bool {.inline.} =
   preferences.graphics.gpuFallback == gpuFallbackReject
 
-proc fallbackRejectedFor*(preferences: ApplicationPreferences; defaultRenderer: string;
-                          mode: LaunchMode): bool {.inline.} =
-  not preferences.effectiveGraphics(defaultRenderer, mode).fallbackSoftware
-
 proc rendererName*(r: GraphicsRenderer): string {.inline.} =
   case r
   of rendererUnset, rendererAuto: "auto"
@@ -484,6 +480,10 @@ proc effectiveGraphics*(preferences: ApplicationPreferences; defaultRenderer: st
                        preferences.graphics.videoEncode == gateTrue
   result.webgl = (not privacy) and preferences.graphics.webgl != gateFalse
   result.webgpu = result.acceleration and (not privacy) and preferences.graphics.webgpu == gateTrue
+
+proc fallbackRejectedFor*(preferences: ApplicationPreferences; defaultRenderer: string;
+                          mode: LaunchMode): bool {.inline.} =
+  not preferences.effectiveGraphics(defaultRenderer, mode).fallbackSoftware
 
 proc validManagedArgument*(argument: string): bool =
   ## Reject injected security, sandbox, loader or proxy bypass flags.
@@ -724,7 +724,8 @@ proc dbusPermission*(rule: string): DbusPermission =
       rule.startsWith("--broadcast=org.freedesktop.portal."): dbusPortals
   elif rule == "--talk=org.freedesktop.Notifications": dbusNotifications
   elif rule == "--talk=org.freedesktop.secrets": dbusSecrets
-  elif rule in ["--talk=org.kde.StatusNotifierWatcher", "--own=org.freedesktop.StatusNotifierItem-2-1"]: dbusStatusNotifier
+  elif rule == "--talk=org.kde.StatusNotifierWatcher" or
+      rule == "--own=org.freedesktop.StatusNotifierItem-2-1": dbusStatusNotifier
   elif rule.startsWith("--own=org.mpris.MediaPlayer2."): dbusMediaPlayer
   elif rule.startsWith("--see=org.freedesktop.UPower") or
       rule.startsWith("--talk=org.freedesktop.UPower") or
@@ -926,7 +927,7 @@ proc publicationPreferences*(anchor, root, id: string): ApplicationPreferences =
 
 proc admitServicePreferences*(preferences: ApplicationPreferences; serviceId: string) =
   ## Service-only workloads (codex, podman) have no desktop actions or GUI.
-  if serviceId notin ["codex", "podman"]: reject()
+  if serviceId != "codex" and serviceId != "podman": reject()
   if preferences.modeExplicit: reject()
   if preferences.display.backend notin {displayBackendUnset, displayBackendNone}:
     reject()
@@ -940,7 +941,7 @@ proc admitServicePreferences*(preferences: ApplicationPreferences; serviceId: st
     reject()
 
 proc servicePreferences*(anchor, root, serviceId: string): ApplicationPreferences =
-  if serviceId notin ["codex", "podman"]: reject()
+  if serviceId != "codex" and serviceId != "podman": reject()
   result = readPreferences(anchor, root, serviceId, prefScopeService, false)
   admitServicePreferences(result, serviceId)
 
@@ -1013,7 +1014,7 @@ proc graphicsCompatible(preferences: ApplicationPreferences; family: AppFamily;
                         defaultRenderer: string; mode: string): bool {.raises: [].} =
   let accelOff = preferences.graphics.acceleration == gateFalse or
                  preferences.resources[resGpuDevices] == gateFalse
-  if accelOff and mode in ["intel", "nvidia"]:
+  if accelOff and (mode == "intel" or mode == "nvidia"):
     return false
   let req = preferences.graphics.renderer
   if req != rendererUnset:
@@ -1140,12 +1141,12 @@ proc resourcePreferencesAllowed(preferences: ApplicationPreferences; profile: Ap
       if preferences.scope == prefScopeNamed:
         if preferences.peripheralDenyExplicitInOverlay: return false
       else:
-        for r in [resCamera, resUsb, resUsbHotplug, resHidraw, resGameDevices, resRemovableMedia]:
+        for r in {resCamera, resUsb, resUsbHotplug, resHidraw, resGameDevices, resRemovableMedia}:
           if preferences.resources[r] == gateFalse: return false
     if profile.id == "help" and preferences.network.enabled == gateTrue:
       return false
   if profile.id == "qbittorrent" and profile.normalBackend == backendDedicatedTorrent and
-      mode in ["auto", "launch", "intel", "nvidia"]:
+      (mode == "auto" or mode == "launch" or mode == "intel" or mode == "nvidia"):
     return true
   true
 
@@ -1215,7 +1216,7 @@ proc admittedGenericMode*(preferences: ApplicationPreferences; requested: string
       if selected != modeTemporary:
         if preferences.hasDbusOverrides() or (not allowEnrolledProfile and preferences.network.enabled == gateFalse):
           reject()
-        for r in [resCamera, resUsb, resUsbHotplug, resHidraw, resGameDevices, resRemovableMedia]:
+        for r in {resCamera, resUsb, resUsbHotplug, resHidraw, resGameDevices, resRemovableMedia}:
           if preferences.resources[r] == gateFalse: reject()
       return name
   reject()

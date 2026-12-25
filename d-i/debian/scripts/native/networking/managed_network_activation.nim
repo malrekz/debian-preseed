@@ -309,7 +309,7 @@ proc bootIdentity():string =
   result=newString(36)
   check(bootRaw(addr result[0])==0,"activation","boot identity unavailable")
   for i,c in result:
-    check((if i in [8,13,18,23]:c=='-' else:c in {'0'..'9','a'..'f'}),
+    check((if i == 8 or i == 13 or i == 18 or i == 23:c=='-' else:c in {'0'..'9','a'..'f'}),
       "activation","invalid boot identity")
 
 proc openActivationStore*():ActivationStore =
@@ -446,7 +446,7 @@ proc startupEvidenceMatches(row:ActivationRow):bool =
   var lanes:array[2,array[IpAddressFamily,bool]]
   var udp=0
   for target in evidence.targets:
-    if target.port==0 or target.protocol notin [6'u8,17'u8]:return false
+    if target.port==0 or (target.protocol != 6'u8 and target.protocol != 17'u8):return false
     var family:IpAddressFamily
     if startupAddressMatches(target.address,IpAddressFamily.IPv4) and evidence.router4.len>0:
       family=IpAddressFamily.IPv4

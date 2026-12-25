@@ -565,7 +565,8 @@ proc dpSettingsLines*(data: string): seq[string] =
       previousCr = false
       continue
     previousCr = value == 13
-    if value in [10,11,12,13,28,29,30,133,0x2028,0x2029]:
+    case value
+    of 10, 11, 12, 13, 28, 29, 30, 133, 0x2028, 0x2029:
       result.add(line); line.setLen(0)
     else:
       line.add(ch.toUTF8())
@@ -619,8 +620,8 @@ proc dpRun*(argv: seq[string], input = "", inputMode = 2,
             outputMode = 1, limit = 4096, quiet = false, timeout = 0,
             environment:seq[string] = @[], delayAt=0, delayMs=0, maxInput=2*1024*1024): DesktopResult =
   if argv.len == 0 or limit < 0 or limit > 8 * 1024 * 1024 or
-      maxInput notin 0..16*1024*1024 or input.len > maxInput or inputMode notin [0, 1, 2] or
-      outputMode notin [0, 1, 2] or timeout < 0 or timeout > int(high(cint)) or
+      maxInput notin 0..16*1024*1024 or input.len > maxInput or inputMode notin 0..2 or
+      outputMode notin 0..2 or timeout < 0 or timeout > int(high(cint)) or
       delayMs < 0 or delayMs > 60000 or delayAt < 0 or
       (delayMs > 0 and (inputMode != 1 or delayAt == 0 or delayAt >= input.len or timeout <= delayMs)):
     return (125, "")

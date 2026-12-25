@@ -104,6 +104,7 @@ static int battery_publish(int sigfd, const char *data, size_t length) {
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             struct pollfd fds[2] = {{sigfd, POLLIN, 0}, {STDOUT_FILENO, POLLOUT, 0}};
             int rc = poll(fds, 2, (int)(2000 - (now - start)));
+            if (rc < 0 && errno == EINTR) continue;
             if (rc > 0 && !fds[0].revents && (fds[1].revents & POLLOUT)) continue;
             result = 1;
             break;

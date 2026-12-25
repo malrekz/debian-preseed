@@ -606,7 +606,9 @@ static int mp_startup_delay(int ms,int64_t deadline) {
     int rc=-1;
     if(!timerfd_settime(fd,TFD_TIMER_ABSTIME,&when,NULL)&&!mp_wait(fd,POLLIN,-1,deadline)){
         uint64_t ticks=0;
-        if(read(fd,&ticks,sizeof ticks)==sizeof ticks&&ticks==1)rc=0;
+        ssize_t n;
+        do {n=read(fd,&ticks,sizeof ticks);}while(n<0&&errno==EINTR);
+        if(n==(ssize_t)sizeof ticks&&ticks==1)rc=0;
     }
     close(fd);return rc;
 }
@@ -800,7 +802,7 @@ proc awaitRelayState(context:ProxyProbeContext; control,index:cint; wanted:cint;
   # One bounded startup handshake; the worker has no inherited BPF or
   # nft descriptor and cannot self-authorize. Its absolute deadline is
   # also enforced in the kernel grant.
-  if index notin 0..1 or wanted notin [2.cint,4.cint]:return false
+  if index notin 0..1 or (wanted != 2.cint and wanted != 4.cint):return false
   while remainingMillis(context.deadline)>0:
     var row:ProbeRelayReceipt
     let state=probeRelayReadRaw(context.receipt,cuint(index),addr row)
@@ -1658,7 +1660,8 @@ proc observeProxyQualification*(instance:PrivateProxyOwner; pool:BpfPool):ProbeW
     let cookie=probeReceiptReadRaw(instance.probeReceipt)
     for i in 0..<2:
       var row:ProbeRelayReceipt
-      if probeRelayReadRaw(instance.probeReceipt,cuint(i),addr row) notin [0.cint,4.cint]:
+      let probeRc = probeRelayReadRaw(instance.probeReceipt,cuint(i),addr row)
+      if probeRc != 0.cint and probeRc != 4.cint:
         discard closeClientBpfGate(pool,instance.probeIdentity.cgroup.inode)
         instance.phase=piQuarantined
         return pwFailed

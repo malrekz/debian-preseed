@@ -44,6 +44,7 @@ type
 {.emit: """
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/openat2.h>
 #include <poll.h>
 #include <signal.h>
@@ -63,6 +64,13 @@ static int64_t wc_now_ms(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return -1;
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+static int wc_remaining_ms(int64_t deadline) {
+    int64_t now = wc_now_ms();
+    if (now < 0 || now >= deadline) return 0;
+    int64_t left = deadline - now;
+    return left > INT_MAX ? INT_MAX : (int)left;
 }
 
 static int wc_ensure_dir(const char *parent, const char *name, uint32_t uid) {
@@ -189,10 +197,10 @@ static int wc_exchange(const char *path, uint32_t expected_uid, const char *requ
     if (connect(fd, (struct sockaddr *)&addr, sizeof addr) != 0) {
         if (errno != EINPROGRESS && errno != EAGAIN) goto out;
         for (;;) {
-            int64_t left = deadline - wc_now_ms();
+            int left = wc_remaining_ms(deadline);
             if (left <= 0) goto out;
             struct pollfd p = { fd, POLLOUT, 0 };
-            int pr = poll(&p, 1, (int)left);
+            int pr = poll(&p, 1, left);
             if (pr < 0 && errno == EINTR) continue;
             if (pr <= 0 || (p.revents & (POLLERR | POLLHUP | POLLNVAL))) goto out;
             break;
@@ -220,10 +228,10 @@ static int wc_exchange(const char *path, uint32_t expected_uid, const char *requ
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             for (;;) {
-                int64_t left = deadline - wc_now_ms();
+                int left = wc_remaining_ms(deadline);
                 if (left <= 0) goto out;
                 struct pollfd p = { fd, POLLOUT, 0 };
-                int pr = poll(&p, 1, (int)left);
+                int pr = poll(&p, 1, left);
                 if (pr < 0 && errno == EINTR) continue;
                 if (pr <= 0 || (p.revents & (POLLERR | POLLHUP | POLLNVAL))) goto out;
                 break;
@@ -233,12 +241,12 @@ static int wc_exchange(const char *path, uint32_t expected_uid, const char *requ
         goto out;
     }
     for (;;) {
-        int64_t left = deadline - wc_now_ms();
+        int left = wc_remaining_ms(deadline);
         if (left <= 0) goto out;
         struct pollfd p = { fd, POLLIN, 0 };
-        int pr = poll(&p, 1, (int)left);
+        int pr = poll(&p, 1, left);
         if (pr < 0 && errno == EINTR) continue;
-        if (pr <= 0) goto out;
+        if (pr <= 0 || (p.revents & POLLNVAL)) goto out;
         struct iovec iov = { resp, resp_cap - 1 };
         struct msghdr msg;
         memset(&msg, 0, sizeof msg);
@@ -287,12 +295,12 @@ static int wc_recv_frame_wait(int fd, char *buf, size_t cap, int timeout_ms) {
     for (;;) {
         int n = wc_recv_frame(fd, buf, cap);
         if (n != -2) return n;
-        int64_t left = deadline - wc_now_ms();
+        int left = wc_remaining_ms(deadline);
         if (left <= 0) return -1;
         struct pollfd p = { fd, POLLIN, 0 };
-        int pr = poll(&p, 1, (int)left);
+        int pr = poll(&p, 1, left);
         if (pr < 0 && errno == EINTR) continue;
-        if (pr <= 0) return -1;
+        if (pr <= 0 || (p.revents & POLLNVAL)) return -1;
     }
 }
 
@@ -332,15 +340,21 @@ static int wc_probe_batch(char *const *paths, int count, uint32_t expected_uid,
         req_len > 16384 || !resp_buf || stride < 2 || !resp_lens) return -1;
     int fds[WC_PROBE_BATCH_MAX];
     int state[WC_PROBE_BATCH_MAX]; /* 0=done/dead, 1=connecting, 2=sending, 3=recving */
+    uint64_t sdevs[WC_PROBE_BATCH_MAX];
+    uint64_t sinos[WC_PROBE_BATCH_MAX];
     for (int i = 0; i < count; ++i) {
         fds[i] = -1;
         state[i] = 0;
+        sdevs[i] = 0;
+        sinos[i] = 0;
         resp_lens[i] = -1;
         struct stat st;
         if (!paths[i] || strlen(paths[i]) >= sizeof(((struct sockaddr_un *)0)->sun_path)) continue;
         if (lstat(paths[i], &st) != 0 || !S_ISSOCK(st.st_mode) || st.st_uid != expected_uid ||
             st.st_nlink != 1 || (st.st_mode & 0077) != 0) continue;
         uint64_t sdev = (uint64_t)st.st_dev, sino = (uint64_t)st.st_ino;
+        sdevs[i] = sdev;
+        sinos[i] = sino;
         int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
         if (fd < 3) { if (fd >= 0) close(fd); continue; }
         struct sockaddr_un addr;
@@ -390,22 +404,20 @@ static int wc_probe_batch(char *const *paths, int count, uint32_t expected_uid,
             nfds++;
         }
         if (nfds == 0) break;
-        int64_t left = deadline - wc_now_ms();
+        int left = wc_remaining_ms(deadline);
         if (left <= 0) break;
-        int pr = poll(pfds, nfds, (int)left);
+        int pr = poll(pfds, nfds, left);
         if (pr < 0 && errno == EINTR) continue;
         if (pr <= 0) break;
         for (nfds_t k = 0; k < nfds; ++k) {
             if (pfds[k].revents == 0) continue;
             int i = map[k];
             if (pfds[k].revents & (POLLERR | POLLHUP | POLLNVAL)) {
-                if (state[i] == 1 && reap_dead) {
+                if (state[i] == 1 && reap_dead && sinos[i] != 0) {
                     int err = 0; socklen_t elen = sizeof err;
-                    struct stat st;
                     if (getsockopt(fds[i], SOL_SOCKET, SO_ERROR, &err, &elen) == 0 &&
-                        err == ECONNREFUSED && lstat(paths[i], &st) == 0 &&
-                        S_ISSOCK(st.st_mode) && st.st_uid == expected_uid && st.st_nlink == 1)
-                        (void)wc_unlink_exact(paths[i], expected_uid, (uint64_t)st.st_dev, (uint64_t)st.st_ino);
+                        err == ECONNREFUSED)
+                        (void)wc_unlink_exact(paths[i], expected_uid, sdevs[i], sinos[i]);
                 }
                 close(fds[i]); fds[i] = -1; state[i] = 0;
                 continue;
@@ -471,7 +483,7 @@ static int wc_run_bounded(char *const *argv, char *out, size_t cap,
         return -1;
     }
     if (pid == 0) {
-        int devnull = open("/dev/null", O_RDWR);
+        int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
         if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);
             if (!out) dup2(devnull, STDOUT_FILENO);
@@ -497,16 +509,23 @@ static int wc_run_bounded(char *const *argv, char *out, size_t cap,
         while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
         return -1;
     }
-    int64_t deadline = wc_now_ms();
-    if (deadline < 0) deadline = 0;
-    deadline += (timeout_ms > 0 ? timeout_ms : 15000);
+    int64_t start_ms = wc_now_ms();
+    if (start_ms < 0) {
+        if (pfd[0] >= 0) close(pfd[0]);
+        (void)syscall(SYS_pidfd_send_signal, pidfd, SIGKILL, NULL, 0U);
+        close(pidfd);
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        return -1;
+    }
+    int64_t deadline = start_ms + (timeout_ms > 0 ? timeout_ms : 15000);
 
     size_t used = 0;
     int pipe_open = (pfd[0] >= 0);
     int child_done = 0;
     int timed_out = 0;
     while (!child_done || pipe_open) {
-        int64_t left = deadline - wc_now_ms();
+        int left = wc_remaining_ms(deadline);
         if (left <= 0) {
             timed_out = 1;
             (void)syscall(SYS_pidfd_send_signal, pidfd, SIGKILL, NULL, 0U);
@@ -526,7 +545,7 @@ static int wc_run_bounded(char *const *argv, char *out, size_t cap,
             nfds++;
         }
         if (nfds == 0) break;
-        int pr = poll(fds, nfds, (int)left);
+        int pr = poll(fds, nfds, left);
         if (pr < 0 && errno == EINTR) continue;
         if (pr <= 0) {
             timed_out = 1;
@@ -579,14 +598,26 @@ static int wc_wait_sockets_retired(const char *dir, char *const *paths,
         for (int i = 0; i < count; ++i)
             if (lstat(paths[i], &st) == 0) remaining++;
         if (remaining == 0) { rc = 0; break; }
-        int64_t left = deadline - wc_now_ms();
+        int left = wc_remaining_ms(deadline);
         if (left <= 0) break;
         struct pollfd p = { ifd, POLLIN, 0 };
-        int pr = poll(&p, 1, (int)left);
+        int pr = poll(&p, 1, left);
         if (pr < 0 && errno == EINTR) continue;
         if (pr <= 0) break;
+        if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            int rem_now = 0;
+            for (int i = 0; i < count; ++i)
+                if (lstat(paths[i], &st) == 0) rem_now++;
+            if (rem_now == 0) rc = 0;
+            break;
+        }
         char evbuf[4096];
-        while (read(ifd, evbuf, sizeof evbuf) > 0) {}
+        for (;;) {
+            ssize_t n = read(ifd, evbuf, sizeof evbuf);
+            if (n > 0) continue;
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
     }
     close(ifd);
     return rc;
@@ -639,32 +670,52 @@ proc waitSocketsRetired*(dir: string; paths: seq[string]; timeoutMs = 10_000): b
   defer: deallocCStringArray(cpaths)
   result = waitSocketsRetiredRaw(dir.cstring, cpaths, cint(paths.len), cint(timeoutMs)) == 0
 
+proc matchesPrefixCI(s: string; pos: int; prefix: string): bool {.inline.} =
+  if pos + prefix.len > s.len: return false
+  for k in 0..<prefix.len:
+    var ch = s[pos + k]
+    if ch in {'A'..'Z'}: ch = chr(ord(ch) + 32)
+    if ch != prefix[k]: return false
+  true
+
+proc addSlice(dst: var string; src: string; first, lastExcl: int) {.inline.} =
+  let count = lastExcl - first
+  if count <= 0: return
+  let prev = dst.len
+  dst.setLen(prev + count)
+  copyMem(addr dst[prev], unsafeAddr src[first], count)
+
 proc redactLogLine*(line: string): string =
   ## Shared log redactor: strips URL query strings, fragments, auth headers, cookies, and tokens.
-  var outLine = ""
+  result = newStringOfCap(line.len)
   var i = 0
   let n = line.len
   while i < n:
-    let lowerRest = line[i ..< min(n, i + 16)].toLowerAscii()
-    if lowerRest.startsWith("authorization:") or lowerRest.startsWith("cookie:") or
-        lowerRest.startsWith("set-cookie:"):
-      outLine.add(line[i ..< line.find(':', i) + 1] & " [REDACTED]")
-      break
-    if lowerRest.startsWith("https://") or lowerRest.startsWith("http://"):
-      var j = i + (if lowerRest.startsWith("https://"): 8 else: 7)
+    var headerHit = false
+    for hdr in ["authorization:", "cookie:", "set-cookie:"]:
+      if matchesPrefixCI(line, i, hdr):
+        result.addSlice(line, i, i + hdr.len)
+        result.add(" [REDACTED]")
+        headerHit = true
+        break
+    if headerHit: break
+    let isHttps = matchesPrefixCI(line, i, "https://")
+    if isHttps or matchesPrefixCI(line, i, "http://"):
+      var j = i + (if isHttps: 8 else: 7)
       while j < n and line[j] notin {' ', '\t', '"', '\'', ')', ']', '>', '?', '#'}:
         inc j
-      outLine.add(line[i ..< j])
+      result.addSlice(line, i, j)
       if j < n and line[j] in {'?', '#'}:
-        outLine.add("[REDACTED]")
+        result.add("[REDACTED]")
         while j < n and line[j] notin {' ', '\t', '"', '\'', ')', ']', '>'}:
           inc j
       i = j
       continue
     var matched = false
     for prefix in ["token=", "access_token=", "refresh_token=", "password=", "secret=", "bearer "]:
-      if lowerRest.startsWith(prefix):
-        outLine.add(line[i ..< i + prefix.len] & "[REDACTED]")
+      if matchesPrefixCI(line, i, prefix):
+        result.addSlice(line, i, i + prefix.len)
+        result.add("[REDACTED]")
         var j = i + prefix.len
         while j < n and line[j] notin {' ', '\t', '&', ';', '"', '\'', ',', '}', ']'}:
           inc j
@@ -672,9 +723,8 @@ proc redactLogLine*(line: string): string =
         matched = true
         break
     if matched: continue
-    outLine.add(line[i])
+    result.add(line[i])
     inc i
-  outLine
 
 proc instancesDir*(runtimeDir: string): string =
   runtimeDir & "/labwc/web-apps/instances"

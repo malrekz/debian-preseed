@@ -188,7 +188,7 @@ proc contains*(prefix: Cidr; address: IpAddress): bool =
 
 proc prefixSet(node: JsonNode; where: string): seq[Cidr] =
   var seen = initHashSet[string]()
-  for family in [IpAddressFamily.IPv4, IpAddressFamily.IPv6]:
+  for family in IpAddressFamily:
     let key = if family == IpAddressFamily.IPv4: "ipv4" else: "ipv6"
     for value in stringArray(node[key], where & "." & key, 256):
       let prefix = parseCidr(value, where & "." & key, family)
@@ -311,11 +311,11 @@ proc relatedTransportErrorType*(family:IpAddressFamily; kind,code:int):bool =
 
 proc generalIcmpLastCode(family:IpAddressFamily; kind:int):int =
   if family==IpAddressFamily.IPv4:
-    if kind in [0,8]:return 0
+    if kind == 0 or kind == 8:return 0
     for row in relatedCodes4:
       if kind==row.kind:return row.last
   else:
-    if kind in [128,129]:return 0
+    if kind == 128 or kind == 129:return 0
     for row in relatedCodes6:
       if kind==row.kind:return row.last
   -1
@@ -872,7 +872,7 @@ proc compileOutboundProjection*(catalog:FirewallCatalog; policy:CompiledFirewall
     charge(inventory.reservedOrdinary.len)
     for denied in inventory.reservedOrdinary:
       if rawContains(denied,prefix.address):reserved=true
-    for protocol in [fpTcp,fpUdp]:
+    for protocol in {fpTcp, fpUdp}:
       let channel=if protocol==fpTcp:channelTcp else:channelUdp
       if channel notin channels and protocol notin dnsOnly:continue
       # Ports are constant between the cut points induced by actual rules
@@ -1072,7 +1072,7 @@ proc compileInboundListenerProjection*(catalog:FirewallCatalog; policy:CompiledF
   # port. Evaluate only cut points; bound both compilation work and
   # the total number of retained intervals across all address leaves.
   var cuts:array[WireProtocol,seq[int]]
-  for protocol in [fpTcp,fpUdp]:
+  for protocol in {fpTcp, fpUdp}:
     var boundaries=initHashSet[int]()
     boundaries.incl(1)
     boundaries.incl(65536)
@@ -1431,7 +1431,7 @@ proc ownedUlaPeer*(address:IpAddress):IpAddress =
   ## multicast, link-local or third-party address is a control grant.
   check(address.family==IpAddressFamily.IPv6 and address.address_v6[0]==0xfd'u8 and
     (address.address_v6[6] and 0xc0'u8)!=0xc0'u8 and
-    address.address_v6[15] in [1'u8,2'u8],"firewall.ndp","invalid owned ULA endpoint")
+    address.address_v6[15] in 1'u8..2'u8,"firewall.ndp","invalid owned ULA endpoint")
   for i in 8..14:
     check(address.address_v6[i]==0,"firewall.ndp","invalid owned ULA interface identifier")
   result=address
@@ -1644,7 +1644,7 @@ proc renderProxyAcl*(acl:ProxyAcl; summaries:bool; maximum:int):string =
   # Domain-form SOCKS requests resolve only to the non-egress sentinel.
   # Deny it explicitly as defense in depth before any positive ACL.
   appendRule("deny * * 127.0.0.2/32")
-  for family in [IpAddressFamily.IPv4,IpAddressFamily.IPv6]:
+  for family in IpAddressFamily:
     if family in acl.associationFamilies:
       let endpoint=if family==IpAddressFamily.IPv4:"0.0.0.0/32" else:"::/128"
       appendRule("allow * 127.0.0.1 " & endpoint & " 0 UDPASSOC")
@@ -1659,7 +1659,7 @@ proc renderProxyAcl*(acl:ProxyAcl; summaries:bool; maximum:int):string =
     # Preserve the existing numeric CIDR syntax, including the /1 split
     # for an entire family instead of relying on vendor /0 behavior.
     if cell.remote.bits==0:
-      for upper in [false,true]:
+      for upper in false..true:
         let half=childPrefix(cell.remote,upper)
         appendRule("allow * 127.0.0.1 " & $half.address & "/1" & suffix)
     else:
@@ -1668,7 +1668,7 @@ proc renderProxyAcl*(acl:ProxyAcl; summaries:bool; maximum:int):string =
 
 proc firewallSelfTest*(): bool =
   # Verify the full type/code space, not just the two PMTU types.
-  for family in [IpAddressFamily.IPv4,IpAddressFamily.IPv6]:
+  for family in IpAddressFamily:
     for kind in 0..255:
       for code in 0..255:
         let expected=if family==IpAddressFamily.IPv4:
@@ -1829,7 +1829,7 @@ proc firewallSelfTest*(): bool =
   let both=compileInboundListenerProjection(catalog,udpPolicy,ingressInventory,{channelTcp,channelUdp},uplinks,4096)
   if both.bindings.len!=4 or plannedInboundCell(both,local6,remote6,fpUdp,40002,9,49152)<0:return false
   # Generic port rules cannot borrow the listener of another protocol.
-  for missing in [fpTcp,fpUdp]:
+  for missing in {fpTcp, fpUdp}:
     var mixed:CompiledFirewall
     for rule in udpPolicy.allows:
       var effective=rule
@@ -1853,14 +1853,14 @@ proc firewallSelfTest*(): bool =
   if not bpfInboundIndexAllows(bindIndex,local6,remote6,fpUdp,40002,49152,9) or
       bpfInboundIndexAllows(bindIndex,local6,remote6,fpUdp,40002,49152,7) or
       bpfInboundIndexAllows(bindIndex,local6,remote6,fpUdp,40002,49152,-1):return false
-  for proto in [fpTcp,fpUdp]:
+  for proto in {fpTcp, fpUdp}:
     if not bpfIndexAllows(bindIndex,local4,proto,40001,true) or
         not bpfIndexAllows(bindIndex,local6,proto,40002,true) or
         bpfIndexAllows(bindIndex,local4,proto,40001) or
         bpfIndexAllows(bindIndex,local6,proto,40002) or
         bpfIndexAllows(bindIndex,local4,proto,40002,true) or
         bpfIndexAllows(bindIndex,remote4,proto,40001,true):return false
-  for proto in [fpTcp,fpUdp]:
+  for proto in {fpTcp, fpUdp}:
     if not bpfInboundIndexAllows(bindIndex,local4,remote4,proto,40001,49152) or
         not bpfInboundIndexAllows(bindIndex,local6,remote6,proto,40002,49152) or
         bpfInboundIndexAllows(bindIndex,local4,remote4,proto,40002,49152) or
@@ -1925,7 +1925,7 @@ proc firewallSelfTest*(): bool =
                   "192.168.10.25","192.168.10.26","127.0.0.1","::1","2001:db8::1",
                   "::ffff:192.168.10.25"]:
     let ip=normalizeAddress(parseIpAddress(address))
-    for proto in [fpTcp,fpUdp]:
+    for proto in {fpTcp, fpUdp}:
       for port in [1,53,443,853,65535]:
         let expected=referenceAllows(catalog,b,classifyProjection(inv,ip,proto,port))
         if (outboundCell(tuples,ip,proto,port)>=0)!=expected:return false
@@ -1935,7 +1935,7 @@ proc firewallSelfTest*(): bool =
   if not nativeUlaDestination(Cidr(address:parseIpAddress("fc00::"),bits:7)) or
       nativeUlaDestination(Cidr(address:parseIpAddress("fc00::"),bits:6)) or
       nativeUlaDestination(Cidr(address:parseIpAddress("2001:db8::1"),bits:128)):return false
-  for proto in [fpTcp,fpUdp]:
+  for proto in {fpTcp, fpUdp}:
     for port in [1,53,443,853,65535]:
       if outboundCell(nativeProjection,parseIpAddress("2001:db8::1"),proto,port)>=0:return false
       for address in ["fd98:7654::1","192.168.10.25","::1"]:
@@ -1961,7 +1961,7 @@ proc firewallSelfTest*(): bool =
                   "192.168.10.25","192.168.10.26","127.0.0.1","::1","2001:db8::1",
                   "::ffff:192.168.10.25"]:
     let ip=parseIpAddress(address)
-    for proto in [fpTcp,fpUdp]:
+    for proto in {fpTcp, fpUdp}:
       for port in [1,52,53,54,442,443,444,852,853,854,65535]:
         if bpfIndexAllows(index,ip,proto,port)!=(outboundCell(tuples,ip,proto,port)>=0):return false
   var indexRejected=false
@@ -2009,7 +2009,7 @@ proc firewallSelfTest*(): bool =
   for address in ["203.0.113.1","203.0.113.2","203.0.113.3","192.168.10.25",
                   "2001:db8:1234::1","2001:db8:1235::1","::ffff:192.168.10.25"]:
     let ip=normalizeAddress(parseIpAddress(address))
-    for proto in [fpTcp,fpUdp]:
+    for proto in {fpTcp, fpUdp}:
       for port in [1,52,53,54,442,443,444,852,853,854,65535]:
         let i=outboundCell(poolProjection,ip,proto,port)
         let expected=i>=0 and poolProjection.cells[i].endpoint==epNone and
