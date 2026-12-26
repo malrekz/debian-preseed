@@ -124,7 +124,7 @@
     "forky/hooks/target/etc/apt/server/preferences.d/pikaos.pref": "0a6c5d577b8645d5eee9cba7d732e12f27cab0da7afc0e6f8973cb6f44a2a861",
     "forky/hooks/target/etc/apt/server/preferences.d/x11.pref": "13cf24f9c16e6afa17a83c558b1b31ddd249d727519fdcfef57a5d5afbe132e1",
     "forky/hooks/target/etc/apt/server/sources.list.d/custom/pikaos-optional.sources": "a4350ba0dcbafff1144bc1ae1ea8e51b23cb76c3d94f710021256f13bf4ee778",
-    "forky/preseed.cfg": "9a6ba853530f25533a3db4e708ebfe1a0dfc970a439802a3b594839268cc6f38",
+    "forky/preseed.cfg": "05e7a6883c3403185c5237e1c4412cc5f8d99b67f82c10c7593ef89e30922d4e",
     "trixie/classes/class-auto/arch/amd64.cfg": "ef281a7ab7e72279590ddc47ce2b7841520501e173b503297a810593471e0563",
     "trixie/classes/class-auto/cpu/amd.cfg": "a118fd164dafc9fc1b2c86d4f9f9ff369d2407e7a1f1ba1ea0768d24f0c624c6",
     "trixie/classes/class-auto/cpu/intel.cfg": "6e73a8f1097050e2f8dba37572eab0d583ba9f88791c626e7cbb26b44119a775",
@@ -243,9 +243,9 @@
     "trixie/hooks/target/etc/apt/server/preferences.d/pikaos.pref": "6471e94dce5e6b4d3217b581bcae7c0d77262852a1164d8e3ea5e3c3080a1c77",
     "trixie/hooks/target/etc/apt/server/preferences.d/x11.pref": "ee2e81656423a26d77f9fbfc4820237bef0897d8eea9be8ce2addf2099001bb9",
     "trixie/hooks/target/etc/apt/server/sources.list.d/custom/pikaos-optional.sources": "0b7372a8e6639a67adafb6155180b51362eb3609910ea7d42d9de5ad54a9b095",
-    "trixie/preseed.cfg": "248017a10fe05053b86886c64c2a919d3a0c5ffbce77f455ad47c1c71c051dfd"
+    "trixie/preseed.cfg": "172be025cf237c74466b4a4270dacdfc0054f0a5f9e275cb4ede74748e4c6c0d"
   },
-  "installation_mode": "prefer-offline",
+  "installation_mode": "online",
   "members": 2945,
   "payload_source_inputs": {
     "apt/llvm-closure.tsv": "cfef1e0c1c5d4c2f01aa51d574a74523609d777d1a6c99ad735a014eb53c3452",
@@ -4850,7 +4850,7 @@
     "hosts/profiles/server/f2fs-srv-x360g2.env": "71aed3983fc8f2de6ae2c554eedb4334da9b24da8681a15568e141c4af9db3f4",
     "hosts/profiles/server/f2fs-srv-x360g3.env": "587136ce010dc6cc23857b4515bc041d529cf12969aab75436c42af995945d0c",
     "hosts/profiles/server/shared-srv.env": "bd251f5f01305aa4e5fdcb13d1293dce7ae35fab24000a14a8a8a57fb5be70b3",
-    "hosts/profiles/shared.env": "5e68a38f47b0ff9ab0ba4618fae3b8f5b2a6672399438b0a2ba8116682f54dbc",
+    "hosts/profiles/shared.env": "0d7fcfeb0562ce606c69d708f9c086bb69a101243774f4f157708b05f4dd7322",
     "hosts/profiles/templates/btrfs-desktop-duo.env": "a6bf986e15085968aad8694ed7ecb86b25811641f475c9cdde8a950198e506e2",
     "hosts/profiles/templates/btrfs-desktop-trio.env": "cea88f0d0792993a969eecae73696cb133db5fbe891d4a9fe124041163397ad7",
     "hosts/profiles/templates/btrfs-desktop.env": "add5e451f88010c78bd7466b78664f785d3ae4f66019ca50a8e7ae3182b5634a",
