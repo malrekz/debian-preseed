@@ -240,6 +240,17 @@ class MenuContractTests(unittest.TestCase):
             self.assertEqual(entry['menu-actions']['wayscriber_read_only'],
                              '/usr/local/libexec/labwc-waybar-run -- /usr/bin/wayscriber --light-toggle')
             self.assertEqual(entry['menu-file'], '~/.config/waybar/gtk/wayscriber-menu.xml')
+        # Every GTK dropdown submenu across all Waybar menus must carry the purple 'submenu' CSS class.
+        gtk_dir = TARGET / 'etc/skel-desktop/.config/waybar/gtk'
+        for xml_path in sorted(gtk_dir.glob('*.xml.tmpl')):
+            tree = ET.parse(xml_path)
+            for child in tree.iter('child'):
+                if child.get('type') != 'submenu':
+                    continue
+                menu = child.find('object[@class="GtkMenu"]')
+                self.assertIsNotNone(menu, f'missing GtkMenu submenu in {xml_path.name}')
+                classes = {el.get('name') for el in menu.findall('./style/class')}
+                self.assertIn('submenu', classes, f'submenu missing purple CSS class in {xml_path.name}')
 
     def test_optional_whisper_is_disabled_not_dangling_and_reversible(self):
         source = payload_read_text(FORKY / 'scripts/desktop/components.sh')

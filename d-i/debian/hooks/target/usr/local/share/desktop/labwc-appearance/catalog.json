@@ -7,6 +7,7 @@
       "background": "#111827",
       "foreground": "#e5edf8",
       "accent": "#7cb8ff",
+      "waybar_hover_animation": "status",
       "roles": {
         "surface": "#181f2e",
         "surface_alt": "#212837",
@@ -49,6 +50,7 @@
       "background": "#242c3b",
       "foreground": "#e7edf4",
       "accent": "#88c0d0",
+      "waybar_hover_animation": "status",
       "roles": {
         "surface": "#2b3341",
         "surface_alt": "#333a49",
@@ -91,6 +93,7 @@
       "background": "#241e2e",
       "foreground": "#f2e4f4",
       "accent": "#e6a1c7",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#2b2535",
         "surface_alt": "#332d3d",
@@ -133,6 +136,7 @@
       "background": "#15251f",
       "foreground": "#e1eee5",
       "accent": "#88c9a2",
+      "waybar_hover_animation": "status",
       "roles": {
         "surface": "#1c2c26",
         "surface_alt": "#24342e",
@@ -175,6 +179,7 @@
       "background": "#122632",
       "foreground": "#e0f0f5",
       "accent": "#6dcfda",
+      "waybar_hover_animation": "status",
       "roles": {
         "surface": "#192d39",
         "surface_alt": "#213541",
@@ -217,6 +222,7 @@
       "background": "#292217",
       "foreground": "#f3ead7",
       "accent": "#e6bd6b",
+      "waybar_hover_animation": "none",
       "roles": {
         "surface": "#30291e",
         "surface_alt": "#383125",
@@ -259,6 +265,7 @@
       "background": "#221f35",
       "foreground": "#ebe7fa",
       "accent": "#b6a5ed",
+      "waybar_hover_animation": "none",
       "roles": {
         "surface": "#29263c",
         "surface_alt": "#312e44",
@@ -301,6 +308,7 @@
       "background": "#30211d",
       "foreground": "#f7e5dc",
       "accent": "#e9a083",
+      "waybar_hover_animation": "none",
       "roles": {
         "surface": "#372824",
         "surface_alt": "#3f302b",
@@ -343,6 +351,7 @@
       "background": "#17293b",
       "foreground": "#e6f0fb",
       "accent": "#93c4f5",
+      "waybar_hover_animation": "status",
       "roles": {
         "surface": "#1e3042",
         "surface_alt": "#273849",
@@ -385,6 +394,7 @@
       "background": "#242b23",
       "foreground": "#e7ecdf",
       "accent": "#aec99a",
+      "waybar_hover_animation": "none",
       "roles": {
         "surface": "#2b322a",
         "surface_alt": "#333931",
@@ -427,6 +437,7 @@
       "background": "#2c1d30",
       "foreground": "#f3e3f4",
       "accent": "#dba1e2",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#332437",
         "surface_alt": "#3b2c3f",
@@ -469,6 +480,7 @@
       "background": "#292522",
       "foreground": "#f0e8e0",
       "accent": "#dca785",
+      "waybar_hover_animation": "none",
       "roles": {
         "surface": "#302c29",
         "surface_alt": "#383430",
@@ -511,6 +523,7 @@
       "background": "#122c2b",
       "foreground": "#dff2ed",
       "accent": "#6ed2bd",
+      "waybar_hover_animation": "status",
       "roles": {
         "surface": "#193332",
         "surface_alt": "#213b3a",
@@ -553,6 +566,7 @@
       "background": "#301f27",
       "foreground": "#f8e3eb",
       "accent": "#ef9db9",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#37262e",
         "surface_alt": "#3f2e36",
@@ -595,6 +609,7 @@
       "background": "#1b2340",
       "foreground": "#e7ecfb",
       "accent": "#9aaff8",
+      "waybar_hover_animation": "status",
       "roles": {
         "surface": "#222a47",
         "surface_alt": "#2a324e",
@@ -637,6 +652,7 @@
       "background": "#28291d",
       "foreground": "#eeefda",
       "accent": "#c9ce83",
+      "waybar_hover_animation": "none",
       "roles": {
         "surface": "#2f3024",
         "surface_alt": "#37382b",
@@ -679,6 +695,7 @@
       "background": "#2b2239",
       "foreground": "#f1e7fc",
       "accent": "#cba9f0",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#322940",
         "surface_alt": "#3a3148",
@@ -721,6 +738,7 @@
       "background": "#202526",
       "foreground": "#e4eeee",
       "accent": "#89d1b9",
+      "waybar_hover_animation": "none",
       "roles": {
         "surface": "#272c2d",
         "surface_alt": "#2f3435",
@@ -763,6 +781,7 @@
       "background": "#292827",
       "foreground": "#f0ece5",
       "accent": "#90bfdd",
+      "waybar_hover_animation": "none",
       "roles": {
         "surface": "#302f2e",
         "surface_alt": "#383735",
@@ -805,6 +824,7 @@
       "background": "#2c2020",
       "foreground": "#f5e7e3",
       "accent": "#efad91",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#332727",
         "surface_alt": "#3b2f2f",
@@ -847,6 +867,7 @@
       "background": "#101820",
       "foreground": "#e8f0f4",
       "accent": "#5bd6c5",
+      "waybar_hover_animation": "none",
       "roles": {
         "surface": "#182027",
         "surface_alt": "#202830",
@@ -889,6 +910,7 @@
       "background": "#0d1b2a",
       "foreground": "#e7f1ff",
       "accent": "#4ea1ff",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#152231",
         "surface_alt": "#1d2b3a",
@@ -931,6 +953,7 @@
       "background": "#1d1830",
       "foreground": "#f0eaff",
       "accent": "#c7a0ff",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#241f37",
         "surface_alt": "#2d2840",
@@ -973,6 +996,7 @@
       "background": "#241416",
       "foreground": "#f7e7ea",
       "accent": "#ff6f91",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#2b1b1d",
         "surface_alt": "#342426",
@@ -1015,6 +1039,7 @@
       "background": "#11251d",
       "foreground": "#e4f4eb",
       "accent": "#5ee0a0",
+      "waybar_hover_animation": "status",
       "roles": {
         "surface": "#182c24",
         "surface_alt": "#21352c",
@@ -1057,6 +1082,7 @@
       "background": "#352116",
       "foreground": "#f9ebdb",
       "accent": "#ffb45d",
+      "waybar_hover_animation": "none",
       "roles": {
         "surface": "#3c281d",
         "surface_alt": "#443025",
@@ -1099,6 +1125,7 @@
       "background": "#131b2b",
       "foreground": "#e5edff",
       "accent": "#8f9dff",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#1a2232",
         "surface_alt": "#232b3b",
@@ -1141,6 +1168,7 @@
       "background": "#2c1720",
       "foreground": "#f6e7ec",
       "accent": "#f58bb0",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#331e27",
         "surface_alt": "#3b272f",
@@ -1183,6 +1211,7 @@
       "background": "#0f292f",
       "foreground": "#e2f2f3",
       "accent": "#4fd1d9",
+      "waybar_hover_animation": "status",
       "roles": {
         "surface": "#163036",
         "surface_alt": "#1f383e",
@@ -1225,6 +1254,7 @@
       "background": "#1c2719",
       "foreground": "#eaf2e2",
       "accent": "#b7d66b",
+      "waybar_hover_animation": "none",
       "roles": {
         "surface": "#232e20",
         "surface_alt": "#2b3628",
@@ -1267,6 +1297,7 @@
       "background": "#20242b",
       "foreground": "#eef1f4",
       "accent": "#89b7e8",
+      "waybar_hover_animation": "status",
       "roles": {
         "surface": "#272b32",
         "surface_alt": "#2f333a",
@@ -1309,6 +1340,7 @@
       "background": "#2a1b2a",
       "foreground": "#f5e9f6",
       "accent": "#e0b85d",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#312231",
         "surface_alt": "#392a39",
@@ -1351,6 +1383,7 @@
       "background": "#171528",
       "foreground": "#eeebff",
       "accent": "#c4a7ff",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#1f1c30",
         "surface_alt": "#272538",
@@ -1393,6 +1426,7 @@
       "background": "#101e28",
       "foreground": "#e5f5fa",
       "accent": "#67e8f9",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#17262f",
         "surface_alt": "#202e38",
@@ -1435,6 +1469,7 @@
       "background": "#20231a",
       "foreground": "#f1f4e5",
       "accent": "#d9f070",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#272a21",
         "surface_alt": "#303329",
@@ -1477,6 +1512,7 @@
       "background": "#261c1f",
       "foreground": "#f9e9e8",
       "accent": "#ff9d91",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#2d2326",
         "surface_alt": "#362b2e",
@@ -1519,6 +1555,7 @@
       "background": "#10221e",
       "foreground": "#e4f6ed",
       "accent": "#6ee7b7",
+      "waybar_hover_animation": "status",
       "roles": {
         "surface": "#172925",
         "surface_alt": "#20322e",
@@ -1561,6 +1598,7 @@
       "background": "#181b31",
       "foreground": "#eceeff",
       "accent": "#a5b4fc",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#1f2238",
         "surface_alt": "#282b40",
@@ -1603,6 +1641,7 @@
       "background": "#281a2a",
       "foreground": "#f9eafa",
       "accent": "#f0abfc",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#2f2131",
         "surface_alt": "#382a3a",
@@ -1645,6 +1684,7 @@
       "background": "#282219",
       "foreground": "#f9f0db",
       "accent": "#fcd34d",
+      "waybar_hover_animation": "all",
       "roles": {
         "surface": "#2f2920",
         "surface_alt": "#383128",
@@ -1687,6 +1727,7 @@
       "background": "#152331",
       "foreground": "#e7f1fc",
       "accent": "#7dd3fc",
+      "waybar_hover_animation": "status",
       "roles": {
         "surface": "#1c2a38",
         "surface_alt": "#253240",
@@ -1729,6 +1770,7 @@
       "background": "#1a2424",
       "foreground": "#edf4f1",
       "accent": "#b9e4d0",
+      "waybar_hover_animation": "none",
       "roles": {
         "surface": "#212b2b",
         "surface_alt": "#2a3433",

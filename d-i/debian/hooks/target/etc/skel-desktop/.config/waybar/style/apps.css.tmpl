@@ -262,3 +262,67 @@ window#waybar.external #custom-app-sleek {
   background-repeat: no-repeat;
   background-size: __INSTALLER_LABWC_WAYBAR_EXTERNAL_APP_ICON_SIZE__px __INSTALLER_LABWC_WAYBAR_EXTERNAL_APP_ICON_SIZE__px, __INSTALLER_LABWC_WAYBAR_EXTERNAL_BACKGROUND_FILL_PERCENT__% __INSTALLER_LABWC_WAYBAR_EXTERNAL_BACKGROUND_FILL_PERCENT__%;
 }
+
+#apps:hover #custom-apps,
+#apps.expanded #custom-apps {
+  animation-name: __THEME_WAYBAR_BUTTON_APPS_ACTIVE_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+#apps box:hover > #custom-apps, #apps widget:hover > #custom-apps, #apps eventbox:hover > #custom-apps, #apps #custom-apps:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_APPS_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+#apps.expanded box:hover > #custom-apps, #apps.expanded widget:hover > #custom-apps, #apps.expanded eventbox:hover > #custom-apps, #apps.expanded #custom-apps:hover, #apps.expanded #custom-apps {
+  animation-name: __THEME_WAYBAR_BUTTON_APPS_ACTIVE_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+box:hover > #custom-app-terminal, widget:hover > #custom-app-terminal, eventbox:hover > #custom-app-terminal, #custom-app-terminal:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_TERMINAL_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+box:hover > #custom-app-files, widget:hover > #custom-app-files, eventbox:hover > #custom-app-files, #custom-app-files:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_FILES_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+box:hover > #custom-app-tuta, widget:hover > #custom-app-tuta, eventbox:hover > #custom-app-tuta, #custom-app-tuta:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_TUTANOTA_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+box:hover > #custom-app-notes, widget:hover > #custom-app-notes, eventbox:hover > #custom-app-notes, #custom-app-notes:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_NOTES_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+box:hover > #custom-app-sleek, widget:hover > #custom-app-sleek, eventbox:hover > #custom-app-sleek, #custom-app-sleek:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_SLEEK_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+#taskbar button:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_TASKBAR_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}

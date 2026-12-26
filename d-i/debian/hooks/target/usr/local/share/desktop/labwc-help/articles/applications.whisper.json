@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "blocks": [
+    {
+      "type": "paragraph",
+      "text": "Local AI tools provide offline **Whisper** speech-to-text dictation and local **Llama** language-model chat/server workflows. Both are managed through the **AI & Copilots** hub (`labwc-ai-copilots`), Waybar audio controls, and coordinated user systemd services so GPU and CPU workloads do not collide."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Whisper dictation shortcuts & Waybar controls"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`Super+R`, `Ctrl+Alt+R`, or `Super+<`: toggle Whisper voice recording on and off (when the Whisper class is installed). Stopping recording automatically triggers local transcription.",
+        "Waybar Audio button → **Whisper** submenu: start recording, stop recording, transcribe the last recording, or cancel an active transcription job.",
+        "`Ctrl+Super` or `Ctrl+Alt+X` (or `XF86AudioMicMute`): toggle default microphone mute via PipeWire (`wpctl`)."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Opening the AI & Copilots manager"
+    },
+    {
+      "type": "code",
+      "text": "labwc-ai-copilots"
+    },
+    {
+      "type": "paragraph",
+      "text": "The interactive `labwc-ai-copilots` menu provides unified management for **Whisper**, **Llama**, and **Codex**:"
+    },
+    {
+      "type": "list",
+      "items": [
+        "**Whisper → Recording & Transcription**: start/stop/toggle recording, transcribe an existing audio file (`.wav`, `.mp3`, `.flac`, `.m4a`, `.ogg`, `.opus`), re-transcribe the last recording, or open the recordings/transcripts folders.",
+        "**Whisper → Languages, Output & Post-Processing**: select auto-detect or a fixed ISO language code (`en`, `sv`, `de`, `fr`, `es`, etc.), choose output target (`file`, `clipboard`, or `both`), and pick raw vs whitespace-normalized output.",
+        "**Whisper → Models**: download new GGML Whisper models, switch the active model, inspect model size/location, check readability, and prune partial downloads.",
+        "**Llama → Models, Chat & Performance**: download GGUF models, set active/default/favorite models, choose performance presets (`balanced`, `low-memory`, `high-context`), tune context length, thread count, batch size, and GPU layers, manage persistent prompt memory, or start/stop the local Llama server."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Whisper & Llama user services and logs"
+    },
+    {
+      "type": "paragraph",
+      "text": "Whisper uses three coordinated user services with AppArmor confinement (`whisper-local-transcription` and `whisper-record-toggle`): `whisper-record.service` captures audio, `whisper-transcribe.service` runs transcription after the WAV file closes cleanly, and `whisper-server.service` provides an optional warm persistent transcription server coordinated with Llama via `llama-whisper-coordinate`."
+    },
+    {
+      "type": "code",
+      "text": "systemctl --user status whisper-record.service whisper-transcribe.service whisper-server.service --no-pager\njournalctl --user -b -t whisper-record-toggle -n 80 --no-pager\nwpctl status"
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Troubleshooting"
+    },
+    {
+      "type": "list",
+      "items": [
+        "If recordings capture silence, verify the default PipeWire input source and mute state in `wpctl status` or **AI & Copilots → Whisper → Audio Devices**.",
+        "If transcription fails immediately, run **Whisper → Diagnostics → Run Whisper Health Check** and verify that a Whisper model is downloaded and readable.",
+        "If `whisper-server.service` stays inactive, check whether Llama currently holds exclusive accelerator coordination or whether persistent server mode is disabled."
+      ]
+    },
+    {
+      "type": "warning",
+      "text": "Downloaded models can consume several gigabytes of storage and GPU memory. Verify free disk space before downloading large GGUF or GGML models and cancel stuck transcriptions cleanly through the Waybar Audio menu or `systemctl --user stop whisper-transcribe.service`."
+    }
+  ]
+}

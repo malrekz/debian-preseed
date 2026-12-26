@@ -73,7 +73,7 @@ static int th_same(const struct stat *a,const struct stat *b) {
 }
 static int th_meta(const struct stat *s,uid_t uid,int mode,size_t cap) {
     return S_ISREG(s->st_mode) && s->st_uid==uid && s->st_nlink==1 &&
-           !(s->st_mode&022) && (mode<0 || (s->st_mode&07777)==(mode_t)mode) &&
+           !(s->st_mode&07022) && (mode<0 || (s->st_mode&07777)==(mode_t)mode) &&
            s->st_size>0 && (uint64_t)s->st_size<=cap;
 }
 static int th_read_at(int parent,const char *leaf,uid_t uid,int mode,char *buf,size_t cap,
@@ -98,8 +98,8 @@ done:
     close(fd);
     return result;
 }
-static int th_read(int parent,const char *leaf,char *buf,size_t cap) {
-    return th_read_at(parent,leaf,getuid(),0600,buf,cap,NULL);
+static int th_read(int parent,const char *leaf,int private_file,char *buf,size_t cap) {
+    return th_read_at(parent,leaf,getuid(),private_file ? 0600 : -1,buf,cap,NULL);
 }
 static int th_policy(const char *path,char *frame,size_t cap) {
     char copy[4096];
@@ -210,7 +210,7 @@ static int th_cgroup(const char *path,const char *expected) {
 proc openDir(path:cstring; uid:Uid; privateDir:cint):cint {.importc:"th_open_dir",nodecl.}
 proc dirAt(parent:cint; leaf:cstring; uid:Uid; privateDir:cint):cint {.importc:"th_dir_at",nodecl.}
 proc validBus(fd:cint):cint {.importc:"th_bus",nodecl.}
-proc readAt(parent:cint; leaf:cstring; buf:pointer; cap:csize_t):cint {.importc:"th_read",nodecl.}
+proc readAt(parent:cint; leaf:cstring; privateFile:cint; buf:pointer; cap:csize_t):cint {.importc:"th_read",nodecl.}
 proc readPolicy(path:cstring; buf:pointer; cap:csize_t):cint {.importc:"th_policy",nodecl.}
 proc openLock(dir:cint):cint {.importc:"th_lock",nodecl.}
 proc tryLock(fd:cint):cint {.importc:"th_try_lock",nodecl.}
@@ -312,11 +312,11 @@ proc context(requireConfig:bool; started:int64):Context =
     result.closeContext()
     raise
 
-proc readOwned(dir:cint; leaf:string; maximum:int; optional=false):string =
+proc readOwned(dir:cint; leaf:string; maximum:int; privateFile=true; optional=false):string =
   result=newString(maximum)
-  let n=readAt(dir,leaf.cstring,addr result[0],csize_t(maximum))
+  let n=readAt(dir,leaf.cstring,cint(privateFile),addr result[0],csize_t(maximum))
   if n == -2 and optional: return ""
-  require(n>0,"unsafe or unavailable Tomat file")
+  require(n>0,"unsafe or unavailable Tomat file: " & leaf)
   result.setLen(int(n))
 
 proc child(ctx:Context; argv:seq[string]; ms:int; maximum=maxOutput; input=""):ChildResult =
@@ -326,7 +326,11 @@ proc child(ctx:Context; argv:seq[string]; ms:int; maximum=maxOutput; input=""):C
                   maximum=maximum,input=input,cleanupMs=400)
   require(result.outcome==childExited,"managed Tomat command did not complete")
 proc checked(ctx:Context; argv:seq[string]; ms:int; allowed:openArray[int]) =
-  require(ctx.child(argv,ms).status in allowed,"managed Tomat command failed")
+  let res=ctx.child(argv,ms)
+  if res.status notin allowed:
+    let detail=res.errors.strip()
+    invalid(if detail.len>0: "managed Tomat command failed: " & detail[0..<min(detail.len,256)]
+            else: "managed Tomat command failed")
 
 proc unpackSlot(frame:string; first,size:int):string =
   let slot=frame[first..<first+size]
@@ -410,7 +414,7 @@ proc pauseMedia(ctx:Context; generation:string) =
   if players.len>0: ctx.checked(@[playerctl,"--player",players.join(","),"pause"],1500,[0])
 
 proc resumeMedia(ctx:Context; generation:string) =
-  let data=readOwned(ctx.state,mediaLeaf,maxOutput,true)
+  let data=readOwned(ctx.state,mediaLeaf,maxOutput,privateFile=true,optional=true)
   if data.len==0: return
   let players=decodeSnapshot(data,generation)
   if players.len>0:
@@ -519,7 +523,7 @@ proc run(args:seq[string]):int =
         pending=pending or present==1
       if pending: ctx.startOverlay(@["--recover"])
     return 0
-  let configuration=configValues(readOwned(ctx.config,"config.toml",maxConfig),kind)
+  let configuration=configValues(readOwned(ctx.config,"config.toml",maxConfig,privateFile=false),kind)
   if not configuration.enabled: return 0
   let policy=ctx.evaluate(kind)
   if not policy.enabled: return 0

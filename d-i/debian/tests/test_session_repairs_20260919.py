@@ -197,6 +197,25 @@ class VendorDesktopIncidentTests(unittest.TestCase):
         self.assertEqual(self.helper.repair_known_vendor_entry('sdl-freerdp-file.desktop', valid), valid)
         self.assertEqual(self.helper.repair_known_vendor_entry('other.desktop', source), source)
 
+    def test_noexec_vendor_entries_hidden_and_spotify_postinst_source_pinned(self):
+        for name in ('org.kde.kded6.desktop', 'qemu.desktop'):
+            source = '[Desktop Entry]\nType=Application\nName=Vendor\n'
+            repaired = self.helper.repair_known_vendor_entry(name, source)
+            self.assertIn('Hidden=true\n', repaired)
+            self.assertIn('Exec=/usr/bin/true\n', repaired)
+            self.assertEqual(self.helper.repair_known_vendor_entry(name, repaired), repaired)
+            with_exec = source + 'Exec=/usr/bin/demo\n'
+            self.assertEqual(self.helper.repair_known_vendor_entry(name, with_exec), with_exec)
+        self.assertIn('spotify.desktop', self.helper.KNOWN_POSTINST_PACKAGE_SOURCES)
+        self.assertEqual(
+            str(self.helper.KNOWN_POSTINST_PACKAGE_SOURCES['spotify.desktop']),
+            '/usr/share/spotify/spotify.desktop',
+        )
+        self.assertEqual(
+            self.helper.desktop_names(['/usr/share/spotify/spotify.desktop']),
+            {'spotify.desktop'},
+        )
+
 
 class PolicyIncidentTests(unittest.TestCase):
     def block(self, filename, profile):
@@ -219,6 +238,9 @@ class PolicyIncidentTests(unittest.TestCase):
                       self.block('system-wrappers', 'firstboot'))
         self.assertIn('ptrace (readby) peer=firstboot,',
                       self.block('desktop-wrappers', 'labwc-wrap-desktop-files'))
+        session_controls = self.block('labwc-session', 'session-controls')
+        self.assertIn('path=/org/freedesktop/portal/desktop', session_controls)
+        self.assertIn('interface=org.freedesktop.DBus.Properties member=Get', session_controls)
 
     def test_unlock_remains_explicit_without_hiding_real_decryption_errors(self):
         unit = render_theme_defaults(payload_read_text(TARGET / 'etc/skel-desktop/.config/systemd/user/labwc-ssh-key-load.service'))
@@ -229,6 +251,7 @@ class PolicyIncidentTests(unittest.TestCase):
         stage = render_theme_defaults(payload_read_text(FORKY / 'scripts/desktop/components.sh'))
         enabled = stage.split('  for unit in \\\n    labwc-output-watch.service', 1)[1].split('\n  done', 1)[0]
         self.assertNotIn('labwc-ssh-key-load.service', enabled)
+        self.assertNotIn('labwc-calendar-credentials.service', enabled)
         self.assertIn('ssh-agent.socket', enabled)
 
 

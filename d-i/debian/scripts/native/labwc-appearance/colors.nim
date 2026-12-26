@@ -5,20 +5,23 @@ import std/[strutils]
 type
   Grammar* = enum
     gGtk3, gGtk4, gPango, gQt, gMako, gMakoProgress, gFuzzel, gFoot,
-    gKitty, gSwaylockRgb, gSwaylockRgba, gAlpha, gDecimal, gLabwcMenu
+    gKitty, gSwaylockRgb, gSwaylockRgba, gAlpha, gDecimal, gLabwcMenu,
+    gGtk3StatusAnim, gGtk3ButtonAnim, gGtk3ClockAnim, gGtk3ActiveAnim
   FieldKind* = enum
     fkHash6, fkHash8, fkHex6, fkHex8, fkSwaylockRgb, fkSwaylockRgba,
-    fkRgba, fkAlpha, fkDecimal, fkTextColor, fkMakoProgress
+    fkRgba, fkAlpha, fkDecimal, fkTextColor, fkMakoProgress, fkAnimation
 
 const
   MaxValueBytes* = 2048
   GrammarNames*: array[Grammar, string] = [
     "gtk3-css-color", "gtk4-css-color", "pango-color", "qt-color",
     "mako-color", "mako-progress", "fuzzel-rgba", "foot-rgb", "kitty-color",
-    "swaylock-rgb", "swaylock-rgba", "alpha", "decimal", "labwc-menu-rgb"]
+    "swaylock-rgb", "swaylock-rgba", "alpha", "decimal", "labwc-menu-rgb",
+    "gtk3-status-animation", "gtk3-button-animation", "gtk3-clock-animation",
+    "gtk3-active-animation"]
   FieldKindNames*: array[FieldKind, string] = [
     "hash6", "hash8", "hex6", "hex8", "swaylock-rgb", "swaylock-rgba",
-    "rgba", "alpha", "decimal", "text-color", "mako-progress"]
+    "rgba", "alpha", "decimal", "text-color", "mako-progress", "animation-toggle"]
   HexChars = {'0'..'9', 'a'..'f', 'A'..'F'}
   Letters = {'a'..'z', 'A'..'Z'}
   Digits = {'0'..'9'}
@@ -36,6 +39,24 @@ proc allows*(kind: FieldKind; grammar: Grammar): bool =
   of fkDecimal: grammar == gDecimal
   of fkTextColor: grammar == gGtk3
   of fkMakoProgress: grammar == gMakoProgress
+  of fkAnimation:
+    grammar in {gGtk3StatusAnim, gGtk3ButtonAnim, gGtk3ClockAnim,
+                gGtk3ActiveAnim}
+
+proc animationEnabledValue*(grammars: set[Grammar]): string =
+  if gGtk3ClockAnim in grammars: "waybar-clock-outline-cycle"
+  elif gGtk3StatusAnim in grammars:
+    "waybar-status-outline-cycle"
+  elif gGtk3ButtonAnim in grammars or gGtk3ActiveAnim in grammars:
+    "waybar-button-outline-cycle"
+  else: ""
+
+proc animationCustomValue*(grammars: set[Grammar]): string =
+  if gGtk3ActiveAnim in grammars: "waybar-active-outline-cycle"
+  else: ""
+
+proc animationHasCustomMode*(grammars: set[Grammar]): bool =
+  gGtk3ActiveAnim in grammars
 
 proc allDigits(value: string): bool =
   if value.len == 0: return false
@@ -152,3 +173,8 @@ proc lexicallyValid*(grammar: Grammar; value: string): bool =
   of gKitty: kittyColor(value)
   of gAlpha, gDecimal: unitNumber(value)
   of gLabwcMenu: hexColor(value, true, [6])
+  of gGtk3StatusAnim: value in ["none", "waybar-status-outline-cycle"]
+  of gGtk3ButtonAnim: value in ["none", "waybar-button-outline-cycle"]
+  of gGtk3ClockAnim: value in ["none", "waybar-clock-outline-cycle"]
+  of gGtk3ActiveAnim:
+    value in ["none", "waybar-button-outline-cycle", "waybar-active-outline-cycle"]

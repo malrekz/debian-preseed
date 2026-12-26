@@ -75,6 +75,10 @@ MANAGED = {
 
 RETIRED_DESKTOP_IDS = frozenset({'Zoom.desktop', 'zoom.desktop', 'discord.desktop'})
 PINNED_WAYLAND_IDS = frozenset({'thunar.desktop', 'l3afpad.desktop'})
+KNOWN_POSTINST_PACKAGE_SOURCES = {
+    'spotify.desktop': Path('__INSTALLER_PATH_DIR_USR_SHARE__/spotify/spotify.desktop'),
+}
+NOEXEC_HIDE_DESKTOP_IDS = frozenset({'org.kde.kded6.desktop', 'qemu.desktop'})
 TERMINAL_WRAPPER = '__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-terminal'
 MULLVAD_LAUNCHER = '__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/mullvad-vpn'
 
@@ -542,9 +546,34 @@ def repair_known_vendor_entry(name: str, text: str) -> str:
     Desktop Exec quoting is not shell quoting. Do not run a shell parser over
     arbitrary entries or relax desktop-file-validate for unknown syntax.
     """
-    if name not in {'lynis.desktop', 'sdl-freerdp-file.desktop'}:
+    if name not in ({'lynis.desktop', 'sdl-freerdp-file.desktop'} | NOEXEC_HIDE_DESKTOP_IDS):
         return text
     lines = text.splitlines(keepends=True)
+    if name in NOEXEC_HIDE_DESKTOP_IDS:
+        section = ''
+        main_fields = {}
+        main_end = None
+        for idx, line in enumerate(lines):
+            stripped = line.strip()
+            if stripped.startswith('[') and stripped.endswith(']'):
+                if section == '[Desktop Entry]':
+                    main_end = idx
+                    break
+                section = stripped
+            elif section == '[Desktop Entry]' and '=' in line and not stripped.startswith('#'):
+                key, value = line.split('=', 1)
+                main_fields[key.strip()] = value.strip()
+        if section != '[Desktop Entry]' and main_end is None:
+            return text
+        if main_fields.get('Exec') or main_fields.get('DBusActivatable') == 'true' or main_fields.get('Hidden') == 'true':
+            return text
+        insert_at = len(lines) if main_end is None else main_end
+        additions = []
+        if lines and insert_at > 0 and not lines[insert_at - 1].endswith(('\n', '\r')):
+            lines[insert_at - 1] += '\n'
+        additions.append('Hidden=true\n')
+        additions.append('Exec=__INSTALLER_PATH_DIR_USR__/bin/true\n')
+        return ''.join(lines[:insert_at] + additions + lines[insert_at:])
     has_edit = any(line.strip() == '[Desktop Action Edit]' for line in lines)
     section = ''
     result = []
@@ -858,7 +887,7 @@ def rewrite_desktop(text: str, *, name: str = '',
     return strip_localized_metadata(content)
 
 
-def package_for(path: Path) -> str | None:
+def _query_dpkg_owner(path: Path) -> str | None:
     path = Path(os.path.normpath(str(path)))
     if not path.is_absolute() or not any(path == root or root in path.parents
                                         for root in PACKAGE_QUERY_ROOTS):
@@ -883,6 +912,34 @@ def package_for(path: Path) -> str | None:
     if not re.fullmatch(r'[a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?', package):
         raise ValueError(f'invalid package owner: {path}')
     return package
+
+
+def package_for(path: Path) -> str | None:
+    package = _query_dpkg_owner(path)
+    if package is not None:
+        return package
+    # Some vendor packages (e.g. spotify-client) install their desktop entry
+    # in /usr/share/<pkg>/ and register /usr/share/applications/<id> via postinst
+    # (as a symlink or copy). Verify strict root ownership and dpkg provenance.
+    if path.is_symlink():
+        try:
+            resolved = path.resolve(strict=True)
+        except OSError:
+            return None
+        package = _query_dpkg_owner(resolved)
+        if package is not None:
+            return package
+    pinned_source = KNOWN_POSTINST_PACKAGE_SOURCES.get(path.name)
+    if pinned_source is not None and path.parent in APPLICATION_DIRS:
+        try:
+            st = path.lstat()
+            src_st = pinned_source.lstat()
+        except OSError:
+            return None
+        if (stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not (st.st_mode & 0o022)
+                and stat.S_ISREG(src_st.st_mode) and src_st.st_uid == 0 and not (src_st.st_mode & 0o022)):
+            return _query_dpkg_owner(pinned_source)
+    return None
 
 
 def validate_desktop(path: Path, text: str) -> None:
@@ -1010,6 +1067,10 @@ def project_candidates(names: set[str] | None):
                     candidates.setdefault(name, (path, directory))
     # Fixed registered aliases only. Prefer exact source metadata; synthesize
     # missing alias IDs from the first available trusted source in that family.
+    for name, source_path in KNOWN_POSTINST_PACKAGE_SOURCES.items():
+        if name not in candidates and (names is None or name in names):
+            if source_path.exists() and not source_path.is_symlink():
+                candidates[name] = (source_path, source_path.parent)
     for config in APP_CONFIG:
         aliases = config['desktop_names']
         source = next((candidates[name] for name in aliases if name in candidates), None)
@@ -1296,6 +1357,22 @@ def fingerprint(*, output: bool = False, names: set[str] | None = None, include_
                 add(name + ':identity', f'{entry.st_dev}:{entry.st_ino}:'
                     f'{source_metadata.st_dev}:{source_metadata.st_ino}'.encode())
             add(name, content)
+    if not output:
+        for desktop_id, source_path in sorted(KNOWN_POSTINST_PACKAGE_SOURCES.items()):
+            if names is not None and desktop_id not in names:
+                continue
+            key = f'postinst:{desktop_id}:{source_path}'
+            if not source_path.exists() and not source_path.is_symlink():
+                add(key, b'absent')
+                continue
+            try:
+                content, entry, source_metadata = read_desktop_bytes(source_path)
+            except (OSError, ValueError):
+                add(key, b'unsafe-vendor-entry')
+                continue
+            add(key + ':identity', f'{entry.st_dev}:{entry.st_ino}:'
+                f'{source_metadata.st_dev}:{source_metadata.st_ino}'.encode())
+            add(key, content)
     return digest.hexdigest()
 
 
@@ -1376,9 +1453,12 @@ def reconcile(*, force: bool = False, post_invoke: bool = False, names: set[str]
 def desktop_names(paths: list[str]) -> set[str]:
     result = set()
     prefix = '__INSTALLER_PATH_DIR_USR_SHARE__/applications/'
+    pinned_sources = {str(src): name for name, src in KNOWN_POSTINST_PACKAGE_SOURCES.items()}
     for path in paths:
         path = '/' + path.removeprefix('./').lstrip('/')
-        if path.startswith(prefix) and path.endswith('.desktop'):
+        if path in pinned_sources:
+            result.add(pinned_sources[path])
+        elif path.startswith(prefix) and path.endswith('.desktop'):
             name = path[len(prefix):]
             if (not name or any(part in {'', '.', '..'} for part in name.split('/'))
                     or any(ord(char) < 32 or ord(char) == 127 for char in name)):

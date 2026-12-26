@@ -2232,6 +2232,10 @@
             "homeOptionalRwDirectory"
           ],
           [
+            "Pictures",
+            "homeOptionalRwDirectory"
+          ],
+          [
             "Documents",
             "homeOptionalRwDirectory"
           ],

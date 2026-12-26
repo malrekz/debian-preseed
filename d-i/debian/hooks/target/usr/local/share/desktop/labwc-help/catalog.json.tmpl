@@ -54,15 +54,15 @@
     "start.help",
     "start.first-login",
     "start.shortcuts",
-    "desktop.labwc",
-    "maintenance.management"
+    "applications.managed",
+    "network.managed"
   ],
   "articles": [
     {
       "id": "start.help",
       "category": "getting-started",
-      "title": "Using the offline Help manual",
-      "summary": "Browse guides, search, copy safely, and manage private reading preferences.",
+      "title": "Using the Offline Help Manual",
+      "summary": "Browse categories, search guides, copy commands safely, and manage reading preferences.",
       "related": [
         "start.first-login",
         "start.shortcuts",
@@ -79,53 +79,57 @@
       "order": 0,
       "icon": "__THEME_LABWC_HELP_CATEGORY_GETTING_STARTED_ICON_NAME__",
       "file": "articles/start.help.json",
-      "updated": "2026-12-06"
+      "updated": "2026-12-26"
     },
     {
       "id": "start.first-login",
       "category": "getting-started",
-      "title": "Your first login",
-      "summary": "Sign in, check the desktop, and locate everyday tools.",
+      "title": "First Login & Desktop Tour",
+      "summary": "Sign in, explore the workspace layout, and locate essential desktop and admin tools.",
       "related": [
         "desktop.labwc",
         "start.shortcuts",
         "maintenance.management"
       ],
       "keywords": [
-        "your",
         "first",
         "login",
+        "tour",
+        "welcome",
         "getting-started"
       ],
       "order": 1,
       "icon": "__THEME_LABWC_HELP_CATEGORY_GETTING_STARTED_ICON_NAME__",
       "file": "articles/start.first-login.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "start.shortcuts",
       "category": "getting-started",
-      "title": "Keyboard shortcuts",
-      "summary": "Use the desktop and Help without a mouse.",
+      "title": "Keyboard Shortcuts Reference",
+      "summary": "Complete shortcut reference for Labwc, menus, screenshots, Whisper, Wayscriber, and Help.",
       "related": [
         "desktop.labwc",
-        "applications.foot"
+        "desktop.capture",
+        "applications.whisper"
       ],
       "keywords": [
         "keyboard",
         "shortcuts",
+        "keybinds",
+        "hotkeys",
         "getting-started"
       ],
       "order": 2,
       "icon": "__THEME_LABWC_HELP_CATEGORY_GETTING_STARTED_ICON_NAME__",
       "file": "articles/start.shortcuts.json",
-      "updated": "2026-12-06"
+      "updated": "2026-12-26"
     },
     {
       "id": "desktop.labwc",
       "category": "desktop",
-      "title": "Labwc and desktop basics",
-      "summary": "Arrange windows, switch workspaces, and understand session ownership.",
+      "title": "Labwc Compositor & Workspaces",
+      "summary": "Manage windows, workspaces, Taskview, window rules, and rc.xml session configuration.",
       "related": [
         "desktop.waybar",
         "desktop.appearance",
@@ -133,63 +137,67 @@
       ],
       "keywords": [
         "labwc",
-        "and",
-        "desktop",
-        "basics"
+        "compositor",
+        "workspaces",
+        "taskview",
+        "wayland",
+        "rc.xml"
       ],
       "order": 3,
       "icon": "__THEME_LABWC_HELP_CATEGORY_DESKTOP_ICON_NAME__",
       "file": "articles/desktop.labwc.json",
-      "updated": "2026-12-06"
+      "updated": "2026-12-26"
     },
     {
       "id": "desktop.waybar",
       "category": "desktop",
-      "title": "Waybar status and menus",
-      "summary": "Find settings, quick controls, workspaces, and application indicators.",
+      "title": "Waybar Panel, Status & Menus",
+      "summary": "Use panel modules, popup menus, quick controls, hover animations, and bar recovery.",
       "related": [
+        "desktop.appearance",
         "desktop.fuzzel",
-        "desktop.mako",
         "desktop.dock"
       ],
       "keywords": [
         "waybar",
+        "panel",
         "status",
-        "and",
         "menus",
+        "animations",
         "desktop"
       ],
       "order": 4,
       "icon": "__THEME_LABWC_HELP_CATEGORY_DESKTOP_ICON_NAME__",
       "file": "articles/desktop.waybar.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "desktop.fuzzel",
       "category": "desktop",
-      "title": "Fuzzel application launcher",
-      "summary": "Search applications and navigate managed menus.",
+      "title": "Fuzzel Launcher & Managed Menus",
+      "summary": "Launch applications, run system menus, and navigate categorized Fuzzel pickers.",
       "related": [
         "start.shortcuts",
         "maintenance.management",
-        "applications.development"
+        "applications.managed"
       ],
       "keywords": [
         "fuzzel",
-        "application",
         "launcher",
+        "menu",
+        "dmenu",
         "desktop"
       ],
       "order": 5,
       "icon": "__THEME_LABWC_HELP_CATEGORY_DESKTOP_ICON_NAME__",
       "file": "articles/desktop.fuzzel.json",
-      "updated": "2026-12-06"
+      "updated": "2026-12-26"
     },
     {
       "id": "desktop.mako",
       "category": "desktop",
-      "title": "Mako notifications",
-      "summary": "Read notifications and manage quiet mode.",
+      "title": "Mako Notifications & Quiet Mode",
+      "summary": "Inspect notification history, restore dismissed alerts, and toggle Do Not Disturb.",
       "related": [
         "desktop.waybar",
         "desktop.calendar",
@@ -198,104 +206,115 @@
       "keywords": [
         "mako",
         "notifications",
+        "dnd",
+        "quiet",
         "desktop"
       ],
       "order": 6,
       "icon": "__THEME_LABWC_HELP_CATEGORY_DESKTOP_ICON_NAME__",
       "file": "articles/desktop.mako.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "desktop.dock",
       "category": "desktop",
       "title": "Crystal Dock",
-      "summary": "Launch favorites and recover the dock safely.",
+      "summary": "Manage pinned favorites, panel behavior, appearance, and safe dock restarts.",
       "related": [
         "desktop.appearance",
-        "desktop.waybar"
+        "desktop.waybar",
+        "desktop.labwc"
       ],
       "keywords": [
         "crystal",
         "dock",
+        "favorites",
+        "launcher",
         "desktop"
       ],
       "order": 7,
       "icon": "__THEME_LABWC_HELP_CATEGORY_DESKTOP_ICON_NAME__",
       "file": "articles/desktop.dock.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "desktop.appearance",
       "category": "desktop",
-      "title": "Desktop Appearance",
-      "summary": "Adjust supported desktop settings and restore managed defaults.",
+      "title": "Desktop Appearance & Themes",
+      "summary": "Customize themes, presets, Waybar animations, icons, fonts, and restore defaults.",
       "related": [
-        "desktop.labwc",
         "desktop.waybar",
+        "desktop.labwc",
         "hardware.monitors"
       ],
       "keywords": [
         "desktop",
-        "appearance"
+        "appearance",
+        "themes",
+        "presets",
+        "animations",
+        "colors"
       ],
       "order": 8,
       "icon": "__THEME_LABWC_HELP_CATEGORY_DESKTOP_ICON_NAME__",
       "file": "articles/desktop.appearance.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "desktop.calendar",
       "category": "desktop",
-      "title": "Calendar, agenda, and reminders",
-      "summary": "Use the managed calendar and understand local reminders.",
+      "title": "Calendar, Agenda & Reminders",
+      "summary": "Use the Waybar calendar popup, Calix, Agenda, CalDAV sync, and local reminders.",
       "related": [
         "desktop.mako",
+        "desktop.tomat",
         "network.vpn"
       ],
       "keywords": [
         "calendar",
         "agenda",
-        "and",
+        "calix",
         "reminders",
+        "caldav",
         "desktop"
       ],
       "order": 9,
       "icon": "__THEME_LABWC_HELP_CATEGORY_DESKTOP_ICON_NAME__",
       "file": "articles/desktop.calendar.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "desktop.tomat",
       "category": "desktop",
-      "title": "Tomat focus sessions",
-      "summary": "Start focus sessions, manage breaks, and understand the managed overlay.",
+      "title": "Tomat Focus Timer & Break Overlay",
+      "summary": "Run Pomodoro focus sessions, configure break overlays, media pause, and Lua policies.",
       "related": [
         "desktop.waybar",
-        "desktop.mako",
-        "troubleshooting.desktop"
+        "desktop.appearance",
+        "desktop.calendar"
       ],
       "keywords": [
         "tomat",
+        "pomodoro",
         "focus",
-        "sessions",
         "breaks",
         "overlay",
-        "desktop"
+        "timer"
       ],
       "order": 10,
       "icon": "__THEME_LABWC_HELP_CATEGORY_DESKTOP_ICON_NAME__",
       "file": "articles/desktop.tomat.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "desktop.wayscriber",
       "category": "desktop",
-      "title": "Wayscriber annotation overlay",
-      "summary": "Use the managed Wayland annotation overlay and its session controls.",
+      "title": "Wayscriber Screen Annotation",
+      "summary": "Draw on-screen annotations, switch passthrough or freeze modes, and edit config.toml.",
       "related": [
+        "desktop.capture",
         "desktop.waybar",
-        "desktop.tomat",
-        "troubleshooting.desktop"
+        "desktop.tomat"
       ],
       "keywords": [
         "wayscriber",
@@ -308,13 +327,38 @@
       "order": 11,
       "icon": "__THEME_LABWC_HELP_CATEGORY_DESKTOP_ICON_NAME__",
       "file": "articles/desktop.wayscriber.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
+    },
+    {
+      "id": "desktop.capture",
+      "category": "desktop",
+      "title": "Screenshots, Satty & Screen Recording",
+      "summary": "Capture screenshots, annotate with Satty, record video with PipeWire audio, and run OCR.",
+      "related": [
+        "start.shortcuts",
+        "desktop.wayscriber",
+        "desktop.waybar"
+      ],
+      "keywords": [
+        "satty",
+        "screenshot",
+        "capture",
+        "recording",
+        "wf-recorder",
+        "ocr",
+        "grim",
+        "slurp"
+      ],
+      "order": 12,
+      "icon": "__THEME_LABWC_HELP_CATEGORY_DESKTOP_ICON_NAME__",
+      "file": "articles/desktop.capture.json",
+      "updated": "2026-12-26"
     },
     {
       "id": "desktop.scx",
       "category": "desktop",
-      "title": "sched_ext CPU scheduler",
-      "summary": "Understand the managed scx-scheds boot loader, workload handoff, and safe recovery.",
+      "title": "sched_ext (scx) CPU Scheduler",
+      "summary": "Inspect the managed scx_loader service, scheduler profiles, and safe kernel fallback.",
       "related": [
         "desktop.labwc",
         "maintenance.services",
@@ -327,16 +371,16 @@
         "cpu",
         "kernel"
       ],
-      "order": 12,
+      "order": 13,
       "icon": "__THEME_LABWC_HELP_CATEGORY_DESKTOP_ICON_NAME__",
       "file": "articles/desktop.scx.json",
-      "updated": "2026-11-02"
+      "updated": "2026-12-26"
     },
     {
       "id": "troubleshooting.desktop",
       "category": "desktop",
-      "title": "Desktop session troubleshooting",
-      "summary": "Diagnose a missing bar, dock, or session component.",
+      "title": "Desktop Session Troubleshooting",
+      "summary": "Diagnose missing panels, docks, overlays, or Labwc user session service issues.",
       "related": [
         "desktop.labwc",
         "desktop.waybar",
@@ -345,18 +389,20 @@
       "keywords": [
         "desktop",
         "session",
-        "troubleshooting"
+        "troubleshooting",
+        "waybar",
+        "labwc"
       ],
-      "order": 38,
+      "order": 14,
       "icon": "__THEME_LABWC_HELP_CATEGORY_DESKTOP_ICON_NAME__",
       "file": "articles/troubleshooting.desktop.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "hardware.monitors",
       "category": "hardware",
-      "title": "Monitors and display layout",
-      "summary": "Adjust resolution, arrangement, and scale.",
+      "title": "Monitors & Display Layout",
+      "summary": "Configure monitor resolution, refresh rate, scaling, multi-head layout, and hotplug.",
       "related": [
         "hardware.gpu",
         "desktop.appearance",
@@ -364,286 +410,346 @@
       ],
       "keywords": [
         "monitors",
-        "and",
         "display",
         "layout",
+        "scale",
+        "wlr-randr",
         "hardware"
       ],
-      "order": 10,
+      "order": 15,
       "icon": "__THEME_LABWC_HELP_CATEGORY_HARDWARE_ICON_NAME__",
       "file": "articles/hardware.monitors.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "hardware.gpu",
       "category": "hardware",
-      "title": "Graphics and GPU selection",
-      "summary": "Understand native Wayland rendering and managed GPU choices.",
+      "title": "Graphics & GPU Selection",
+      "summary": "Understand Wayland rendering backends, Intel/NVIDIA selection, and software fallback.",
       "related": [
         "hardware.monitors",
         "hardware.nvidia",
-        "troubleshooting.applications"
+        "applications.managed"
       ],
       "keywords": [
         "graphics",
-        "and",
         "gpu",
-        "selection",
+        "vulkan",
+        "opengl",
+        "intel",
         "hardware"
       ],
-      "order": 11,
+      "order": 16,
       "icon": "__THEME_LABWC_HELP_CATEGORY_HARDWARE_ICON_NAME__",
       "file": "articles/hardware.gpu.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "hardware.nvidia",
       "category": "hardware",
-      "title": "Optional NVIDIA support",
-      "summary": "Check the selected driver policy without changing it.",
+      "title": "NVIDIA Driver & Prime Support",
+      "summary": "Inspect installed NVIDIA driver policies, offload modes, and hardware diagnostics.",
       "related": [
         "hardware.gpu",
+        "applications.managed",
         "maintenance.logs"
       ],
       "keywords": [
-        "optional",
         "nvidia",
-        "support",
+        "prime",
+        "cuda",
+        "driver",
+        "gpu",
         "hardware"
       ],
-      "order": 12,
+      "order": 17,
       "icon": "__THEME_LABWC_HELP_CATEGORY_HARDWARE_ICON_NAME__",
       "file": "articles/hardware.nvidia.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "hardware.peripherals",
       "category": "hardware",
-      "title": "Peripherals, Bluetooth, and audio",
-      "summary": "Connect devices and inspect the sound stack.",
+      "title": "Peripherals, Bluetooth & Audio",
+      "summary": "Pair Bluetooth devices, manage PipeWire audio sinks and microphones, and control USB.",
       "related": [
         "hardware.power",
         "troubleshooting.audio",
-        "applications.files"
+        "applications.whisper"
       ],
       "keywords": [
         "peripherals",
         "bluetooth",
-        "and",
         "audio",
+        "pipewire",
+        "wpctl",
         "hardware"
       ],
-      "order": 13,
+      "order": 18,
       "icon": "__THEME_LABWC_HELP_CATEGORY_HARDWARE_ICON_NAME__",
       "file": "articles/hardware.peripherals.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "hardware.power",
       "category": "hardware",
-      "title": "Power, idle, and locking",
-      "summary": "Use power profiles and shut down with owned services.",
+      "title": "Power Profiles, Idle & Screen Locking",
+      "summary": "Switch power profiles, manage idle inhibit, lock the screen, and shut down safely.",
       "related": [
         "hardware.peripherals",
-        "storage.backups"
+        "storage.backups",
+        "start.shortcuts"
       ],
       "keywords": [
         "power",
+        "battery",
         "idle",
-        "and",
-        "locking",
+        "lock",
+        "suspend",
         "hardware"
       ],
-      "order": 14,
+      "order": 19,
       "icon": "__THEME_LABWC_HELP_CATEGORY_HARDWARE_ICON_NAME__",
       "file": "articles/hardware.power.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "troubleshooting.audio",
       "category": "hardware",
-      "title": "Audio troubleshooting",
-      "summary": "Check mute, device routing and session services.",
+      "title": "Audio Troubleshooting",
+      "summary": "Diagnose muted outputs, PipeWire device routing, microphone capture, and audio units.",
       "related": [
         "hardware.peripherals",
-        "desktop.mako",
+        "applications.whisper",
         "maintenance.services"
       ],
       "keywords": [
         "audio",
+        "pipewire",
+        "sound",
+        "microphone",
         "troubleshooting"
       ],
-      "order": 40,
+      "order": 20,
       "icon": "__THEME_LABWC_HELP_CATEGORY_HARDWARE_ICON_NAME__",
       "file": "articles/troubleshooting.audio.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "network.connections",
       "category": "network",
-      "title": "NetworkManager connections",
-      "summary": "Inspect connectivity and manage supported connection profiles.",
+      "title": "NetworkManager Connections",
+      "summary": "Inspect interfaces, connect to Wi-Fi or Ethernet, and manage NetworkManager profiles.",
       "related": [
+        "network.managed",
         "network.vpn",
-        "network.sharing",
         "troubleshooting.network"
       ],
       "keywords": [
         "networkmanager",
+        "nmcli",
+        "wifi",
+        "ethernet",
         "connections",
         "network"
       ],
-      "order": 15,
+      "order": 21,
       "icon": "__THEME_LABWC_HELP_CATEGORY_NETWORK_ICON_NAME__",
       "file": "articles/network.connections.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
+    },
+    {
+      "id": "network.managed",
+      "category": "network",
+      "title": "Managed Network & Per-App Routing",
+      "summary": "Configure Schema 2 Lua profiles, DNS over TLS, HEV SOCKS5 proxies, veth leases, and reloads.",
+      "related": [
+        "security.firewall",
+        "applications.managed",
+        "applications.webapps"
+      ],
+      "keywords": [
+        "managed-network",
+        "app-veth",
+        "profiles",
+        "dns",
+        "stubby",
+        "dnsmasq",
+        "proxy",
+        "managed-networkctl"
+      ],
+      "order": 22,
+      "icon": "__THEME_LABWC_HELP_CATEGORY_NETWORK_ICON_NAME__",
+      "file": "articles/network.managed.json",
+      "updated": "2026-12-26"
     },
     {
       "id": "network.vpn",
       "category": "network",
-      "title": "VPN and WireGuard",
-      "summary": "Use configured tunnels without changing isolation boundaries.",
+      "title": "VPN & WireGuard Tunnels",
+      "summary": "Manage Mullvad, WireGuard, and OpenVPN connections without breaking isolation policy.",
       "related": [
         "network.connections",
-        "network.tailscale",
+        "network.managed",
         "security.firewall"
       ],
       "keywords": [
         "vpn",
-        "and",
         "wireguard",
+        "mullvad",
+        "openvpn",
+        "tunnel",
         "network"
       ],
-      "order": 16,
+      "order": 23,
       "icon": "__THEME_LABWC_HELP_CATEGORY_NETWORK_ICON_NAME__",
       "file": "articles/network.vpn.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "network.tailscale",
       "category": "network",
-      "title": "Optional Tailscale",
-      "summary": "Understand enrollment and profile-controlled private networking.",
+      "title": "Tailscale Private Networking",
+      "summary": "Enroll, inspect, and operate Tailscale alongside the managed firewall and app-veth stack.",
       "related": [
         "network.vpn",
-        "network.ssh"
+        "network.ssh",
+        "security.firewall"
       ],
       "keywords": [
-        "optional",
         "tailscale",
+        "mesh",
+        "vpn",
+        "private",
         "network"
       ],
-      "order": 17,
+      "order": 24,
       "icon": "__THEME_LABWC_HELP_CATEGORY_NETWORK_ICON_NAME__",
       "file": "articles/network.tailscale.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "network.sharing",
       "category": "network",
-      "title": "Network Sharing and NFS",
-      "summary": "Use the profile-controlled shared storage tools.",
+      "title": "Network Sharing, NFS & Filen",
+      "summary": "Mount and manage profile-controlled NFS shares, /data/sharing, nfsmnt, and Filen mounts.",
       "related": [
         "network.connections",
         "network.ssh",
         "storage.backups"
       ],
       "keywords": [
-        "network",
+        "nfs",
+        "nfsmnt",
+        "filen",
+        "filenmnt",
         "sharing",
-        "and",
-        "nfs"
+        "network-sharing",
+        "exports"
       ],
-      "order": 18,
+      "order": 25,
       "icon": "__THEME_LABWC_HELP_CATEGORY_NETWORK_ICON_NAME__",
       "file": "articles/network.sharing.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "network.ssh",
       "category": "network",
-      "title": "SSH access",
-      "summary": "Connect securely and respect installed server policy.",
+      "title": "SSH Client & Server Access",
+      "summary": "Connect securely with SSH keys, inspect host policy, and use xssh transfer helpers.",
       "related": [
         "security.authentication",
-        "network.connections"
+        "network.connections",
+        "applications.git"
       ],
       "keywords": [
         "ssh",
-        "access",
+        "keys",
+        "xssh",
+        "sshd",
+        "remote",
         "network"
       ],
-      "order": 19,
+      "order": 26,
       "icon": "__THEME_LABWC_HELP_CATEGORY_NETWORK_ICON_NAME__",
       "file": "articles/network.ssh.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "troubleshooting.network",
       "category": "network",
-      "title": "Network troubleshooting",
-      "summary": "Separate link, DNS, VPN and application-specific failures.",
+      "title": "Network Troubleshooting",
+      "summary": "Isolate link, DNS, VPN, firewall, and per-application managed-network failures.",
       "related": [
+        "network.managed",
         "network.connections",
-        "network.vpn",
-        "network.sharing"
+        "security.firewall"
       ],
       "keywords": [
         "network",
+        "dns",
+        "connectivity",
         "troubleshooting"
       ],
-      "order": 39,
+      "order": 27,
       "icon": "__THEME_LABWC_HELP_CATEGORY_NETWORK_ICON_NAME__",
       "file": "articles/troubleshooting.network.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "security.apparmor",
       "category": "security",
-      "title": "AppArmor confinement",
-      "summary": "Read policy status and report access denials safely.",
+      "title": "AppArmor Confinement & Profiles",
+      "summary": "Check enforcing profiles, read audit denials, write safe local overrides, and reload rules.",
       "related": [
         "security.firewall",
-        "maintenance.logs",
-        "troubleshooting.applications"
+        "applications.managed",
+        "maintenance.logs"
       ],
       "keywords": [
         "apparmor",
         "confinement",
+        "profiles",
+        "denials",
+        "aa-status",
+        "local",
         "security"
       ],
-      "order": 20,
+      "order": 28,
       "icon": "__THEME_LABWC_HELP_CATEGORY_SECURITY_ICON_NAME__",
       "file": "articles/security.apparmor.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "security.firewall",
       "category": "security",
-      "title": "nftables and application isolation",
-      "summary": "Understand managed firewall and network boundaries.",
+      "title": "nftables Firewall & Policy Rules",
+      "summary": "Inspect active rulesets, edit Managed Network firewall.lua policies, validate, and reload.",
       "related": [
-        "network.vpn",
+        "network.managed",
         "security.apparmor",
-        "maintenance.management"
+        "network.vpn"
       ],
       "keywords": [
         "nftables",
-        "and",
-        "application",
+        "firewall",
+        "rules",
+        "firewall.lua",
+        "ports",
+        "zones",
         "isolation",
         "security"
       ],
-      "order": 21,
+      "order": 29,
       "icon": "__THEME_LABWC_HELP_CATEGORY_SECURITY_ICON_NAME__",
       "file": "articles/security.firewall.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "security.authentication",
       "category": "security",
-      "title": "Authentication and privacy",
-      "summary": "Use administrator prompts, keyrings, and reports carefully.",
+      "title": "Authentication, Polkit & Keyrings",
+      "summary": "Understand administrator prompts, GPG/secret keyrings, LUKS MOK tools, and credential safety.",
       "related": [
         "security.apparmor",
         "network.ssh",
@@ -651,20 +757,22 @@
       ],
       "keywords": [
         "authentication",
-        "and",
+        "polkit",
+        "gpg",
+        "keyring",
         "privacy",
         "security"
       ],
-      "order": 22,
+      "order": 30,
       "icon": "__THEME_LABWC_HELP_CATEGORY_SECURITY_ICON_NAME__",
       "file": "articles/security.authentication.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "storage.btrfs",
       "category": "storage",
-      "title": "Btrfs storage",
-      "summary": "Inspect space and distinguish snapshots from backups.",
+      "title": "Btrfs Storage & Subvolumes",
+      "summary": "Inspect Btrfs usage, subvolumes, scrub health, and distinguish snapshots from backups.",
       "related": [
         "storage.backups",
         "storage.timeshift",
@@ -672,18 +780,20 @@
       ],
       "keywords": [
         "btrfs",
+        "subvolumes",
+        "snapshots",
         "storage"
       ],
-      "order": 23,
+      "order": 31,
       "icon": "__THEME_LABWC_HELP_CATEGORY_STORAGE_ICON_NAME__",
       "file": "articles/storage.btrfs.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "storage.f2fs",
       "category": "storage",
-      "title": "F2FS storage profiles",
-      "summary": "Maintain flash-based profiles without assuming Btrfs features.",
+      "title": "F2FS Flash Storage Profiles",
+      "summary": "Maintain flash-backed F2FS profiles cleanly without assuming Btrfs snapshot features.",
       "related": [
         "storage.backups",
         "storage.recovery",
@@ -691,19 +801,20 @@
       ],
       "keywords": [
         "f2fs",
-        "storage",
-        "profiles"
+        "flash",
+        "ssd",
+        "storage"
       ],
-      "order": 24,
+      "order": 32,
       "icon": "__THEME_LABWC_HELP_CATEGORY_STORAGE_ICON_NAME__",
       "file": "articles/storage.f2fs.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "storage.backups",
       "category": "storage",
-      "title": "Backups and removable storage",
-      "summary": "Keep recoverable copies of documents and settings.",
+      "title": "Backups & Removable Drives",
+      "summary": "Mount external drives safely and maintain recoverable off-host backups.",
       "related": [
         "storage.timeshift",
         "storage.recovery",
@@ -711,62 +822,138 @@
       ],
       "keywords": [
         "backups",
-        "and",
         "removable",
+        "usb",
+        "drives",
         "storage"
       ],
-      "order": 25,
+      "order": 33,
       "icon": "__THEME_LABWC_HELP_CATEGORY_STORAGE_ICON_NAME__",
       "file": "articles/storage.backups.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "storage.timeshift",
       "category": "storage",
-      "title": "Optional Timeshift snapshots",
-      "summary": "Review snapshot scope before system recovery.",
+      "title": "Timeshift System Snapshots",
+      "summary": "Review Timeshift snapshot scope, exclusions, and safe rollback procedures.",
       "related": [
         "storage.backups",
         "storage.btrfs",
         "storage.recovery"
       ],
       "keywords": [
-        "optional",
         "timeshift",
         "snapshots",
+        "rollback",
         "storage"
       ],
-      "order": 26,
+      "order": 34,
       "icon": "__THEME_LABWC_HELP_CATEGORY_STORAGE_ICON_NAME__",
       "file": "articles/storage.timeshift.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "storage.recovery",
       "category": "storage",
-      "title": "Storage and boot recovery",
-      "summary": "Gather evidence and protect data before repair.",
+      "title": "Storage, ZRAM & Boot Recovery",
+      "summary": "Gather evidence, inspect ZRAM and mounts, and protect data before boot repair.",
       "related": [
         "storage.backups",
         "maintenance.logs",
         "security.authentication"
       ],
       "keywords": [
-        "storage",
-        "and",
+        "recovery",
         "boot",
-        "recovery"
+        "zram",
+        "luks",
+        "storage"
       ],
-      "order": 27,
+      "order": 35,
       "icon": "__THEME_LABWC_HELP_CATEGORY_STORAGE_ICON_NAME__",
       "file": "articles/storage.recovery.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
+    },
+    {
+      "id": "applications.managed",
+      "category": "applications",
+      "title": "Managed Applications & Lua Policy",
+      "summary": "Configure labwc-app launch modes, GPU renderers, mounts, portals, resources, and Lua overrides.",
+      "related": [
+        "applications.wrappers",
+        "applications.webapps",
+        "network.managed"
+      ],
+      "keywords": [
+        "managed-apps",
+        "labwc-app",
+        "lua",
+        "defaults.lua",
+        "applications.d",
+        "sandbox",
+        "portals",
+        "renderer"
+      ],
+      "order": 36,
+      "icon": "__THEME_LABWC_HELP_CATEGORY_APPLICATIONS_ICON_NAME__",
+      "file": "articles/applications.managed.json",
+      "updated": "2026-12-26"
+    },
+    {
+      "id": "applications.webapps",
+      "category": "applications",
+      "title": "Web Apps & WPE WebKit Runtime",
+      "summary": "Create, edit, launch, isolate, and manage native WPE Web Apps via CLI and Web Apps Manager.",
+      "related": [
+        "applications.managed",
+        "network.managed",
+        "security.apparmor"
+      ],
+      "keywords": [
+        "webapps",
+        "web-apps",
+        "wpe",
+        "webkit",
+        "labwc-webapp",
+        "labwc-webapp-manager",
+        "policy.lua"
+      ],
+      "order": 37,
+      "icon": "__THEME_LABWC_HELP_CATEGORY_APPLICATIONS_ICON_NAME__",
+      "file": "articles/applications.webapps.json",
+      "updated": "2026-12-26"
+    },
+    {
+      "id": "applications.whisper",
+      "category": "applications",
+      "title": "Whisper Dictation & Local AI (Llama)",
+      "summary": "Record and transcribe speech locally with Whisper and manage Llama models via AI & Copilots.",
+      "related": [
+        "start.shortcuts",
+        "hardware.peripherals",
+        "applications.codex"
+      ],
+      "keywords": [
+        "whisper",
+        "dictation",
+        "transcription",
+        "llama",
+        "ai",
+        "copilots",
+        "models",
+        "microphone"
+      ],
+      "order": 38,
+      "icon": "__THEME_LABWC_HELP_CATEGORY_APPLICATIONS_ICON_NAME__",
+      "file": "articles/applications.whisper.json",
+      "updated": "2026-12-26"
     },
     {
       "id": "applications.foot",
       "category": "applications",
-      "title": "Foot terminal",
-      "summary": "Use the managed native terminal and copy commands safely.",
+      "title": "Foot Terminal",
+      "summary": "Use the managed Wayland terminal, clipboard workflows, and safe command execution.",
       "related": [
         "applications.files",
         "applications.development",
@@ -775,18 +962,19 @@
       "keywords": [
         "foot",
         "terminal",
+        "shell",
         "applications"
       ],
-      "order": 28,
+      "order": 39,
       "icon": "__THEME_LABWC_HELP_CATEGORY_APPLICATIONS_ICON_NAME__",
       "file": "articles/applications.foot.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "applications.files",
       "category": "applications",
-      "title": "Thunar and file management",
-      "summary": "Browse documents, archives, and managed shared folders.",
+      "title": "Thunar File Manager",
+      "summary": "Browse local documents, archives, removable media, and managed network shares.",
       "related": [
         "storage.backups",
         "network.sharing",
@@ -794,64 +982,67 @@
       ],
       "keywords": [
         "thunar",
-        "and",
-        "file",
-        "management",
+        "files",
+        "manager",
+        "archives",
         "applications"
       ],
-      "order": 29,
+      "order": 40,
       "icon": "__THEME_LABWC_HELP_CATEGORY_APPLICATIONS_ICON_NAME__",
       "file": "articles/applications.files.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "applications.git",
       "category": "applications",
-      "title": "Git version control",
-      "summary": "Inspect changes and preserve local work.",
+      "title": "Git Version Control & GitOps",
+      "summary": "Manage repositories, SSH signing, git-ssh wrappers, and clean branch workflows.",
       "related": [
         "applications.development",
         "network.ssh"
       ],
       "keywords": [
         "git",
+        "gitops",
+        "git-ssh",
         "version",
         "control",
         "applications"
       ],
-      "order": 30,
+      "order": 41,
       "icon": "__THEME_LABWC_HELP_CATEGORY_APPLICATIONS_ICON_NAME__",
       "file": "articles/applications.git.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "applications.podman",
       "category": "applications",
-      "title": "Podman containers",
-      "summary": "Run rootless containers, images, volumes, and Compose projects.",
+      "title": "Podman Rootless Containers",
+      "summary": "Run containers, Docker aliases, Compose stacks, volumes, and labwc-podman-menu.",
       "related": [
-        "applications.development",
         "applications.incus",
-        "security.firewall",
-        "storage.backups"
+        "applications.development",
+        "security.firewall"
       ],
       "keywords": [
         "podman",
+        "docker",
         "containers",
         "images",
         "volumes",
-        "compose"
+        "compose",
+        "labwc-podman-menu"
       ],
-      "order": 31,
+      "order": 42,
       "icon": "__THEME_LABWC_HELP_CATEGORY_APPLICATIONS_ICON_NAME__",
       "file": "articles/applications.podman.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "applications.incus",
       "category": "applications",
-      "title": "Incus containers and virtual machines",
-      "summary": "Launch, inspect, transfer files, and manage Incus instances.",
+      "title": "Incus Containers & Virtual Machines",
+      "summary": "Launch system containers and VMs, manage profiles, storage pools, snapshots, and files.",
       "related": [
         "applications.podman",
         "applications.development",
@@ -861,45 +1052,71 @@
         "incus",
         "containers",
         "virtual-machines",
+        "vm",
         "instances",
         "profiles",
-        "storage"
+        "storage",
+        "snapshots"
       ],
-      "order": 32,
+      "order": 43,
       "icon": "__THEME_LABWC_HELP_CATEGORY_APPLICATIONS_ICON_NAME__",
       "file": "articles/applications.incus.json",
-      "updated": "2026-11-04"
+      "updated": "2026-12-26"
     },
     {
       "id": "applications.development",
       "category": "applications",
-      "title": "Development tools",
-      "summary": "Use packaged tools and project-local environments.",
+      "title": "Development Tools & Toolchains",
+      "summary": "Use installed compilers, project-local environments, labwc-build, and editor workflows.",
       "related": [
         "applications.git",
         "applications.podman",
         "applications.incus",
-        "applications.wrappers",
+        "applications.managed",
         "applications.codex"
       ],
       "keywords": [
         "development",
-        "tools",
+        "toolchains",
+        "compilers",
+        "vscode",
         "applications"
       ],
-      "order": 33,
+      "order": 44,
       "icon": "__THEME_LABWC_HELP_CATEGORY_APPLICATIONS_ICON_NAME__",
       "file": "articles/applications.development.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
+    },
+    {
+      "id": "applications.codex",
+      "category": "applications",
+      "title": "Codex CLI & App Server",
+      "summary": "Operate Codex sessions, reasoning models, standalone installs, and app-server diagnostics.",
+      "related": [
+        "applications.whisper",
+        "applications.development",
+        "security.authentication"
+      ],
+      "keywords": [
+        "codex",
+        "ai",
+        "cli",
+        "app-server",
+        "applications"
+      ],
+      "order": 45,
+      "icon": "__THEME_LABWC_HELP_CATEGORY_APPLICATIONS_ICON_NAME__",
+      "file": "articles/applications.codex.json",
+      "updated": "2026-12-26"
     },
     {
       "id": "applications.wrappers",
       "category": "applications",
-      "title": "Desktop wrappers and launch paths",
-      "summary": "Use native launchers, terminal wrappers, and bounded diagnostics.",
+      "title": "Desktop Wrappers & Launch Paths",
+      "summary": "Understand native launchers, terminal wrappers, single-instance Help, and diagnostics.",
       "related": [
-        "applications.development",
-        "desktop.waybar",
+        "applications.managed",
+        "applications.webapps",
         "troubleshooting.applications"
       ],
       "keywords": [
@@ -909,58 +1126,38 @@
         "wayland",
         "diagnostics"
       ],
-      "order": 35,
+      "order": 46,
       "icon": "__THEME_LABWC_HELP_CATEGORY_APPLICATIONS_ICON_NAME__",
       "file": "articles/applications.wrappers.json",
-      "updated": "2026-12-06"
-    },
-    {
-      "id": "applications.codex",
-      "category": "applications",
-      "title": "Codex CLI and app server",
-      "summary": "Inspect Codex health, features, sessions, and app-server daemons.",
-      "related": [
-        "applications.development",
-        "security.authentication",
-        "applications.git"
-      ],
-      "keywords": [
-        "codex",
-        "and",
-        "ai",
-        "tools",
-        "applications"
-      ],
-      "order": 34,
-      "icon": "__THEME_LABWC_HELP_CATEGORY_APPLICATIONS_ICON_NAME__",
-      "file": "articles/applications.codex.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "troubleshooting.applications",
       "category": "applications",
-      "title": "Application launch troubleshooting",
-      "summary": "Follow the managed launch path and diagnose one failure.",
+      "title": "Application Launch Troubleshooting",
+      "summary": "Trace managed launch failures, graphics policies, AppArmor denials, and network leases.",
       "related": [
-        "maintenance.logs",
+        "applications.managed",
         "security.apparmor",
-        "hardware.gpu"
+        "maintenance.logs"
       ],
       "keywords": [
         "application",
         "launch",
-        "troubleshooting"
+        "troubleshooting",
+        "sandbox",
+        "diagnostics"
       ],
-      "order": 41,
+      "order": 47,
       "icon": "__THEME_LABWC_HELP_CATEGORY_APPLICATIONS_ICON_NAME__",
       "file": "articles/troubleshooting.applications.json",
-      "updated": "2026-12-06"
+      "updated": "2026-12-26"
     },
     {
       "id": "maintenance.management",
       "category": "maintenance",
-      "title": "Computer Management",
-      "summary": "Locate administration tools and understand their authority.",
+      "title": "Computer Management Hub",
+      "summary": "Navigate centralized system administration menus and understand action authority.",
       "related": [
         "maintenance.updates",
         "maintenance.services",
@@ -969,18 +1166,20 @@
       "keywords": [
         "computer",
         "management",
+        "hub",
+        "admin",
         "maintenance"
       ],
-      "order": 34,
+      "order": 48,
       "icon": "__THEME_LABWC_HELP_CATEGORY_MAINTENANCE_ICON_NAME__",
       "file": "articles/maintenance.management.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "maintenance.updates",
       "category": "maintenance",
-      "title": "APT packages and updates",
-      "summary": "Use signed package sources and review updates.",
+      "title": "APT Packages & System Updates",
+      "summary": "Inspect signed APT repositories, suite pinning, and apply system updates safely.",
       "related": [
         "maintenance.services",
         "maintenance.logs",
@@ -989,20 +1188,20 @@
       "keywords": [
         "apt",
         "packages",
-        "and",
         "updates",
+        "repositories",
         "maintenance"
       ],
-      "order": 35,
+      "order": 49,
       "icon": "__THEME_LABWC_HELP_CATEGORY_MAINTENANCE_ICON_NAME__",
       "file": "articles/maintenance.updates.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     },
     {
       "id": "maintenance.services",
       "category": "maintenance",
-      "title": "systemd services",
-      "summary": "Distinguish user services from system services.",
+      "title": "systemd User & System Services",
+      "summary": "Inspect, restart, and troubleshoot user session units and privileged system daemons.",
       "related": [
         "maintenance.logs",
         "desktop.labwc",
@@ -1010,19 +1209,21 @@
       ],
       "keywords": [
         "systemd",
+        "systemctl",
         "services",
+        "units",
         "maintenance"
       ],
-      "order": 36,
+      "order": 50,
       "icon": "__THEME_LABWC_HELP_CATEGORY_MAINTENANCE_ICON_NAME__",
       "file": "articles/maintenance.services.json",
-      "updated": "2026-12-06"
+      "updated": "2026-12-26"
     },
     {
       "id": "maintenance.logs",
       "category": "maintenance",
-      "title": "Logs and useful evidence",
-      "summary": "Find relevant errors and share a minimal report.",
+      "title": "System Logs & Diagnostics",
+      "summary": "Collect targeted journald, rsyslog, AppArmor, and debugsys evidence safely.",
       "related": [
         "security.apparmor",
         "troubleshooting.applications",
@@ -1030,15 +1231,16 @@
       ],
       "keywords": [
         "logs",
-        "and",
-        "useful",
+        "journalctl",
+        "debugsys",
+        "diagnostics",
         "evidence",
         "maintenance"
       ],
-      "order": 37,
+      "order": 51,
       "icon": "__THEME_LABWC_HELP_CATEGORY_MAINTENANCE_ICON_NAME__",
       "file": "articles/maintenance.logs.json",
-      "updated": "2026-11-01"
+      "updated": "2026-12-26"
     }
   ]
 }

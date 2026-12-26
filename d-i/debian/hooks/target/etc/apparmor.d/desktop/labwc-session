@@ -483,6 +483,10 @@ profile session-controls __INSTALLER_PATH_DIR_USR__/bin/{swaybg,swayidle,swayloc
   dbus (receive) bus=system path=/org/freedesktop/login1/session/*
     interface={org.freedesktop.login1.Session,org.freedesktop.DBus.Properties}
     peer=(name=org.freedesktop.login1),
+  # Wayscriber and toolkit session controls read portal interface versions only.
+  dbus (send) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.DBus.Properties member=Get
+    peer=(name=org.freedesktop.portal.Desktop),
   __INSTALLER_PATH_DIR_USR__/bin/bwrap rPx -> session-glycin-bwrap,
   signal (receive) set=(chld) peer=session-glycin-bwrap,
   unix (send, receive) type=stream addr=none peer=(label=session-glycin-bwrap, addr=none),

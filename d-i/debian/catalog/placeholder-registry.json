@@ -84553,6 +84553,130 @@
     },
     {
       "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__"
+    },
+    {
+      "consumer": {
         "module": "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
         "source_members": [
           "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
@@ -84659,6 +84783,68 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BORDER_STYLE__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_APPS_ACTIVE_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_APPS_ACTIVE_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_APPS_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_APPS_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -84933,6 +85119,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_APPS_NORMAL_OUTLINE_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/audio.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/audio.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_AUDIO_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_AUDIO_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -85555,6 +85772,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_BACKLIGHT_AVAILABLE_TEXT_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/brightness.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/brightness.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_BACKLIGHT_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_BACKLIGHT_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -86206,6 +86454,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_BATTERY_FULL_WARNING_ICON_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/battery.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/battery.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_BATTERY_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_BATTERY_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -86991,6 +87270,37 @@
         "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
       ],
       "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_BLUETOOTH_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_BLUETOOTH_HOVER_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
       "name": "THEME_WAYBAR_BUTTON_BLUETOOTH_HOVER_BACKGROUND_COLOR",
       "namespace": "THEME",
       "owner": {
@@ -87159,6 +87469,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_BLUETOOTH_UNAVAILABLE_ICON_GLYPH__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_CLOCK_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_CLOCK_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -87438,6 +87779,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_CPU_CRITICAL_TEXT_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/cpu.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/cpu.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_CPU_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_CPU_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -87888,6 +88260,37 @@
         "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
       ],
       "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_DISK_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_DISK_HOVER_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/storage.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/storage.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
       "name": "THEME_WAYBAR_BUTTON_DISK_HOVER_BACKGROUND_COLOR",
       "namespace": "THEME",
       "owner": {
@@ -88229,6 +88632,37 @@
         "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
       ],
       "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_FILES_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_FILES_HOVER_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
       "name": "THEME_WAYBAR_BUTTON_FILES_HOVER_BACKGROUND_COLOR",
       "namespace": "THEME",
       "owner": {
@@ -88427,6 +88861,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_FILES_NORMAL_TEXT_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_KEYBOARD_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_KEYBOARD_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -88669,6 +89134,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_KEYBOARD_US_ENGLISH_ICON_GLYPH__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/lock.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/lock.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_LOCK_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_LOCK_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -89054,6 +89550,37 @@
         "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
       ],
       "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_MEMORY_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_MEMORY_HOVER_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/memory.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/memory.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
       "name": "THEME_WAYBAR_BUTTON_MEMORY_HOVER_BACKGROUND_COLOR",
       "namespace": "THEME",
       "owner": {
@@ -89379,6 +89906,68 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_MEMORY_WARNING_TEXT_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/menu.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/menu.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_MENU_ACTIVE_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_MENU_ACTIVE_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/menu.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/menu.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_MENU_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_MENU_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -89727,6 +90316,37 @@
         "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
       ],
       "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_NETWORK_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_NETWORK_HOVER_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
       "name": "THEME_WAYBAR_BUTTON_NETWORK_HOVER_BACKGROUND_COLOR",
       "namespace": "THEME",
       "owner": {
@@ -89953,6 +90573,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_NETWORK_WIFI_ICON_GLYPH__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_NOTES_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_NOTES_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -90303,6 +90954,37 @@
         "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
       ],
       "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_NOTIFICATIONS_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_NOTIFICATIONS_HOVER_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/notifications.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/notifications.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
       "name": "THEME_WAYBAR_BUTTON_NOTIFICATIONS_HOVER_BACKGROUND_COLOR",
       "namespace": "THEME",
       "owner": {
@@ -90533,6 +91215,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_NOTIFICATIONS_NORMAL_OUTLINE_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/power.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/power.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_POWER_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_POWER_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -90856,6 +91569,37 @@
         "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
       ],
       "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_SCREENSHOT_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_SCREENSHOT_HOVER_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
       "name": "THEME_WAYBAR_BUTTON_SCREENSHOT_HOVER_BACKGROUND_COLOR",
       "namespace": "THEME",
       "owner": {
@@ -91162,6 +91906,37 @@
         "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
       ],
       "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_SETTINGS_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_SETTINGS_HOVER_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
       "name": "THEME_WAYBAR_BUTTON_SETTINGS_NORMAL_ICON_COLOR",
       "namespace": "THEME",
       "owner": {
@@ -91205,6 +91980,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_SETTINGS_NORMAL_ICON_GLYPH__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_SLEEK_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_SLEEK_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -91419,6 +92225,68 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_SLEEK_NORMAL_TEXT_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_SYSTEM_ACTIVE_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_SYSTEM_ACTIVE_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_SYSTEM_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_SYSTEM_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -91773,6 +92641,37 @@
         "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
       ],
       "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_TASKBAR_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_TASKBAR_HOVER_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
       "name": "THEME_WAYBAR_BUTTON_TASKBAR_HOVER_BACKGROUND_END_COLOR",
       "namespace": "THEME",
       "owner": {
@@ -92052,6 +92951,68 @@
         "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
       ],
       "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_TASKVIEW_ACTIVE_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_TASKVIEW_ACTIVE_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/taskview.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/taskview.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_TASKVIEW_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_TASKVIEW_HOVER_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/taskview.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/taskview.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
       "name": "THEME_WAYBAR_BUTTON_TASKVIEW_HOVER_BACKGROUND_COLOR",
       "namespace": "THEME",
       "owner": {
@@ -92250,6 +93211,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_TASKVIEW_NORMAL_OUTLINE_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_TERMINAL_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_TERMINAL_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -92698,6 +93690,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_TOMAT_ERROR_TEXT_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/tomat.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/tomat.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_TOMAT_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_TOMAT_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -93391,6 +94414,37 @@
         "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
       ],
       "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_TRAY_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_TRAY_HOVER_ANIMATION__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/tray.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/tray.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
       "name": "THEME_WAYBAR_BUTTON_TRAY_HOVER_BACKGROUND_COLOR",
       "namespace": "THEME",
       "owner": {
@@ -93561,6 +94615,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_TRAY_NORMAL_TEXT_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_TUTANOTA_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_TUTANOTA_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -93775,6 +94860,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_TUTANOTA_NORMAL_TEXT_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/wayscriber.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/wayscriber.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_WAYSCRIBER_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_WAYSCRIBER_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -94048,6 +95164,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_WAYSCRIBER_NORMAL_OUTLINE_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/workspaces.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/workspaces.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_WORKSPACES_ACTIVE_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_WORKSPACES_ACTIVE_ANIMATION__"
     },
     {
       "consumer": {
@@ -94358,6 +95505,37 @@
       ],
       "syntax": "theme-schema-value",
       "token": "__THEME_WAYBAR_BUTTON_WORKSPACES_HIDDEN_TEXT_COLOR__"
+    },
+    {
+      "consumer": {
+        "module": "hooks/target/etc/skel-desktop/.config/waybar/style/workspaces.css.tmpl",
+        "source_members": [
+          "hooks/target/etc/skel-desktop/.config/waybar/style/workspaces.css.tmpl",
+          "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+        ]
+      },
+      "default_policy": "fail-closed",
+      "encoding": "UTF-8",
+      "final_assertion": "forbidden installer marker absent from every project-owned final target file",
+      "literal_members": [
+        "hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl"
+      ],
+      "must_be_absent_from_final_target": true,
+      "name": "THEME_WAYBAR_BUTTON_WORKSPACES_HOVER_ANIMATION",
+      "namespace": "THEME",
+      "owner": {
+        "function": "installer_load_themes",
+        "module": "scripts/late/themes.sh",
+        "phase": "appearance"
+      },
+      "producer_map": "theme registry",
+      "publication_kind": "appearance",
+      "required": true,
+      "source_family": [
+        "target-asset"
+      ],
+      "syntax": "theme-schema-value",
+      "token": "__THEME_WAYBAR_BUTTON_WORKSPACES_HOVER_ANIMATION__"
     },
     {
       "consumer": {
@@ -99823,7 +101001,24 @@
         "module": "hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
         "source_members": [
           "hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-          "hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl"
+          "hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/audio.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/battery.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/brightness.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/cpu.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/lock.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/memory.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/menu.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/notifications.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/power.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/storage.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/taskview.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/tomat.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/tray.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/wayscriber.css.tmpl",
+          "hooks/target/etc/skel-desktop/.config/waybar/style/workspaces.css.tmpl"
         ]
       },
       "default_policy": "fail-closed",
@@ -108837,7 +110032,7 @@
     }
   ],
   "format": 2,
-  "source_fingerprint": "f85fbed5e72bd8c5a4dfbf72cd1cb9a193a5fbf1fe096f3afaff02a10005c951",
+  "source_fingerprint": "c4efc1c690916ed411e037f171527f090dc2df3415ba00a341370b6eae6e4658",
   "source_root": "d-i/debian",
   "token_grammar": "__[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*__ with exact closing delimiters",
   "version": "2026-11-17"

@@ -188,3 +188,60 @@ box:hover > #custom-screenshot.recording, widget:hover > #custom-screenshot.reco
   box-shadow: inset 0 0 0 2px __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_OUTLINE_COLOR__,
               inset 0 0 8px 1px __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_OUTLINE_COLOR__;
 }
+
+#quick-controls:hover #custom-system,
+#quick-controls.expanded #custom-system {
+  animation-name: __THEME_WAYBAR_BUTTON_SYSTEM_ACTIVE_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+#quick-controls box:hover > #custom-system, #quick-controls widget:hover > #custom-system, #quick-controls eventbox:hover > #custom-system, #quick-controls #custom-system:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+#quick-controls.expanded box:hover > #custom-system, #quick-controls.expanded widget:hover > #custom-system, #quick-controls.expanded eventbox:hover > #custom-system, #quick-controls.expanded #custom-system:hover, #quick-controls.expanded #custom-system {
+  animation-name: __THEME_WAYBAR_BUTTON_SYSTEM_ACTIVE_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+#quick-controls box:hover > #network, #quick-controls widget:hover > #network, #quick-controls eventbox:hover > #network, #quick-controls #network:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_NETWORK_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+#quick-controls box:hover > #bluetooth, #quick-controls widget:hover > #bluetooth, #quick-controls eventbox:hover > #bluetooth, #quick-controls #bluetooth:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_BLUETOOTH_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+#quick-controls box:hover > #custom-keyboard, #quick-controls widget:hover > #custom-keyboard, #quick-controls eventbox:hover > #custom-keyboard, #quick-controls #custom-keyboard:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_KEYBOARD_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+#quick-controls box:hover > #custom-screenshot, #quick-controls widget:hover > #custom-screenshot, #quick-controls eventbox:hover > #custom-screenshot, #quick-controls #custom-screenshot:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_SCREENSHOT_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+#quick-controls box:hover > #custom-settings, #quick-controls widget:hover > #custom-settings, #quick-controls eventbox:hover > #custom-settings, #quick-controls #custom-settings:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_SETTINGS_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}

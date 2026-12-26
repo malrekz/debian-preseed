@@ -126,6 +126,25 @@ class NativeCalendarCore(unittest.TestCase):
         self.assertIn('state.view=nil', nim)
         self.assertIn('if state.view==nil:return', nim)
 
+    def test_calendar_creation_schema_focus_and_layout(self):
+        native = SEED / 'scripts/native/calendar'
+        gtk_c = (native / 'gtk_view.c').read_text()
+        gtk_h = (native / 'gtk_view.h').read_text()
+        client = (native / 'gtk_client.nim').read_text()
+        self.assertIn('void lc_gtk_focus_title(void *view);', gtk_h)
+        self.assertIn('void lc_gtk_focus_title(void *view)', gtk_c)
+        self.assertIn('lc_gtk_focus_title(state.window)', client)
+        self.assertNotIn('gtk_label_set_max_width_chars(GTK_LABEL(v->source_description)', gtk_c)
+        for source in (SEED / 'hooks/target/usr/local/libexec/desktop/calix-fruux-bootstrap',
+                       SEED / 'scripts/desktop/calendar-native-provision.py'):
+            text = source.read_text(encoding='utf-8')
+            self.assertIn('PRAGMA journal_mode=WAL', text)
+            self.assertIn('PRAGMA user_version=1', text)
+            self.assertIn('CREATE TABLE IF NOT EXISTS calendars', text)
+            self.assertIn('CREATE TABLE IF NOT EXISTS events', text)
+            self.assertIn('CREATE TABLE IF NOT EXISTS app_settings', text)
+            self.assertIn("INSERT INTO calendars (name, color, account_id, visible) VALUES ('Personal', '#3584e4', NULL, 1)", text)
+
     def test_popup_render_guards_and_callback_boundary(self):
         popup = (SEED / 'scripts/native/calendar/popup_main.nim').read_text()
         render = popup.split('proc render() =', 1)[1].split('proc closePopup(', 1)[0]

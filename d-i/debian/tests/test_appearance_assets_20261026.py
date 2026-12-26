@@ -70,7 +70,7 @@ class AppearanceAssetFixtures(unittest.TestCase):
     def test_registry_identity_and_mapping_tokens(self):
         registry = json.loads((self.root / 'hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl').read_text(encoding='utf-8'))
         fields = registry['fields']
-        self.assertEqual(len(fields), 589)
+        self.assertEqual(len(fields), 627)
         self.assertEqual(len({field['key'] for field in fields}), len(fields))
         self.assertEqual(len(registry['components']), 10)
         self.assertEqual(Counter(field['component'] for field in fields),
@@ -103,7 +103,47 @@ class AppearanceAssetFixtures(unittest.TestCase):
         # Keep exact duplicate records until native output parity has been tested.
         # Distinct repeated declarations and token positions are not duplicates.
         self.assertEqual((authored, duplicates, len(sources), len(targets), len(grammars)),
-                         (701, 33, 42, 42, 14))
+                         (778, 33, 42, 42, 18))
+
+    def test_waybar_hover_animation_toggles_cover_every_button(self):
+        registry = json.loads((self.root / 'hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl').read_text(encoding='utf-8'))
+        toggles = {f['key']: f for f in registry['fields'] if f['type'] == 'animation-toggle'}
+        expected_buttons = {
+            'APPS', 'AUDIO', 'BACKLIGHT', 'BATTERY', 'BLUETOOTH', 'CLOCK', 'CPU',
+            'DISK', 'FILES', 'KEYBOARD', 'LOCK', 'MEMORY', 'MENU', 'NETWORK',
+            'NOTES', 'NOTIFICATIONS', 'POWER', 'SCREENSHOT', 'SETTINGS', 'SLEEK',
+            'SYSTEM', 'TASKBAR', 'TASKVIEW', 'TERMINAL', 'TOMAT', 'TRAY',
+            'TUTANOTA', 'WAYSCRIBER', 'WORKSPACES',
+        }
+        active_buttons = {
+            'APPS', 'MENU', 'SYSTEM', 'TASKVIEW', 'WORKSPACES',
+        }
+        expected_keys = ({f'WAYBAR_BUTTON_{b}_HOVER_ANIMATION' for b in expected_buttons} |
+                         {f'WAYBAR_BUTTON_{b}_ACTIVE_ANIMATION' for b in active_buttons})
+        self.assertEqual(set(toggles), expected_keys)
+        status_buttons = {'AUDIO', 'BACKLIGHT', 'BATTERY', 'CPU', 'DISK', 'MEMORY'}
+        for button in expected_buttons:
+            field = toggles[f'WAYBAR_BUTTON_{button}_HOVER_ANIMATION']
+            expected_comp = 'TASKVIEW' if button == 'TASKVIEW' else 'WAYBAR'
+            expected_grammar = ('gtk3-clock-animation' if button == 'CLOCK'
+                                else 'gtk3-status-animation' if button in status_buttons
+                                else 'gtk3-button-animation')
+            self.assertEqual(field['component'], expected_comp, button)
+            self.assertTrue(all(m['grammar'] == expected_grammar for m in field['mappings']), button)
+            self.assertTrue(all('animation-name:' in m['template'] for m in field['mappings']), button)
+        for button in active_buttons:
+            field = toggles[f'WAYBAR_BUTTON_{button}_ACTIVE_ANIMATION']
+            expected_comp = 'TASKVIEW' if button == 'TASKVIEW' else 'WAYBAR'
+            self.assertEqual(field['component'], expected_comp, button)
+            self.assertTrue(all(m['grammar'] == 'gtk3-active-animation' for m in field['mappings']), button)
+            self.assertTrue(all('animation-name:' in m['template'] for m in field['mappings']), button)
+        for edge in ('BOTTOM', 'LEFT', 'RIGHT', 'TOP'):
+            color_field = next(f for f in registry['fields']
+                               if f['key'] == f'WAYBAR_STATUS_OUTLINE_ANIMATION_{edge}_COLOR')
+            self.assertEqual(len(color_field['mappings']), 15, edge)
+            active_color = next(f for f in registry['fields']
+                                if f['key'] == f'WAYBAR_ACTIVE_OUTLINE_ANIMATION_{edge}_COLOR')
+            self.assertEqual(len(active_color['mappings']), 5, edge)
 
     def test_calendar_and_gtk_menu_repeated_declarations_are_distinct(self):
         registry = json.loads((self.root / 'hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl').read_text(encoding='utf-8'))

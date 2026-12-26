@@ -851,6 +851,10 @@ profile labwc-capture __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-capture flags=(
   signal (send) set=(hup int term kill chld usr1 usr2) peer=labwc-capture,
   signal (receive) set=(hup int term kill chld usr1 usr2) peer=labwc-capture,
   __INSTALLER_LOG_APPS_SOCKET__ w,
+  # ffprobe probes OpenCL and NUMA topology during dynamic library init.
+  __INSTALLER_PATH_DIR_USR_LOCAL__/cuda-*/targets/*/lib/libOpenCL.so* mr,
+  @{sys}/devices/system/node/ r,
+  @{sys}/devices/system/node/node[0-9]*/cpumap r,
   __INSTALLER_PATH_DIR_USR__/bin/ffprobe rix,
   __INSTALLER_PATH_DIR_USR__/bin/{grim,notify-send,slurp,systemctl,systemd-run,wf-recorder,wlr-randr} pux,
   __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-fuzzel rPx -> labwc-fuzzel,
@@ -4707,7 +4711,16 @@ profile satty-runtime __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/satty/satty flags
   /lib/@{multiarch}/** mr,
   unix (send, receive) type=stream addr=none peer=(label=satty-runtime//satty-bwrap, addr=none),
   signal (send) set=(kill) peer=satty-runtime//satty-bwrap,
-  owner @{PROC}/@{pid}/cmdline r,
+  __INSTALLER_PATH_DIR_USR__/bin/wl-copy rix,
+  __INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,
+  # Allow GLib/GIO system-bus driver registration only; no service calls or name ownership.
+  dbus (send) bus=system path=/org/freedesktop/DBus
+    interface=org.freedesktop.DBus member=Hello
+    peer=(name=org.freedesktop.DBus),
+  dbus (receive) bus=system path=/org/freedesktop/DBus
+    interface=org.freedesktop.DBus member={NameAcquired,NameLost}
+    peer=(name=org.freedesktop.DBus),
+  owner @{PROC}/@{pid}/{cmdline,mountinfo,mounts} r,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-capture/ rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-capture/** rwkl,
   owner @{HOME}/ r,

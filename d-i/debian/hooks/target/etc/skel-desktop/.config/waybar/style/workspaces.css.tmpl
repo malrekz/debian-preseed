@@ -69,3 +69,18 @@ window#waybar.external #workspaces button.active {
 #workspaces button.hidden {
   color: __THEME_WAYBAR_BUTTON_WORKSPACES_HIDDEN_TEXT_COLOR__;
 }
+
+#workspaces button:hover:not(.active):not(.urgent) {
+  animation-name: __THEME_WAYBAR_BUTTON_WORKSPACES_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+#workspaces button.active,
+#workspaces button.active:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_WORKSPACES_ACTIVE_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}

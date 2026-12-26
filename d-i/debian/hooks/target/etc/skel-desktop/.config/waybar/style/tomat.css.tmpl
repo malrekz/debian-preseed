@@ -50,3 +50,10 @@ box:hover > #custom-tomat, widget:hover > #custom-tomat, eventbox:hover > #custo
 #custom-tomat.error {
   color: __THEME_WAYBAR_BUTTON_TOMAT_ERROR_TEXT_COLOR__;
 }
+
+box:hover > #custom-tomat, widget:hover > #custom-tomat, eventbox:hover > #custom-tomat, #custom-tomat:hover, #custom-tomat:active {
+  animation-name: __THEME_WAYBAR_BUTTON_TOMAT_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}

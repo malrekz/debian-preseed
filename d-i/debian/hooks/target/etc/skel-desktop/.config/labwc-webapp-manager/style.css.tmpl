@@ -101,3 +101,195 @@ window.webapp-consent-window {
 .webapp-dim {
   opacity: __THEME_WEBAPP_MANAGER_DIM_OPACITY__;
 }
+
+/* High-contrast dark surface styling for all GTK4 controls so buttons,
+ * inputs, dropdowns, popovers, and dialogs never render white-on-white. */
+.webapp-manager-shell button,
+.webapp-consent-shell button,
+.webapp-manager-shell togglebutton {
+  background-image: none;
+  box-shadow: none;
+  text-shadow: none;
+  border-radius: 8px;
+  min-height: 28px;
+  padding: 5px 10px;
+  font-weight: 500;
+}
+
+.webapp-manager-shell button:not(.webapp-primary-action):not(.webapp-danger-action):not(.webapp-chip),
+.webapp-consent-shell button:not(.webapp-primary-action):not(.webapp-danger-action):not(.webapp-chip) {
+  background-color: alpha(currentColor, 0.14);
+  color: inherit;
+  border: 1px solid alpha(currentColor, 0.26);
+}
+
+.webapp-manager-shell button:not(.webapp-primary-action):not(.webapp-danger-action):not(.webapp-chip):hover,
+.webapp-consent-shell button:not(.webapp-primary-action):not(.webapp-danger-action):not(.webapp-chip):hover {
+  background-color: alpha(currentColor, 0.22);
+  border-color: alpha(currentColor, 0.40);
+}
+
+.webapp-manager-shell button:not(.webapp-primary-action):not(.webapp-danger-action):not(.webapp-chip):active,
+.webapp-consent-shell button:not(.webapp-primary-action):not(.webapp-danger-action):not(.webapp-chip):active {
+  background-color: alpha(currentColor, 0.30);
+}
+
+.webapp-manager-shell button.webapp-primary-action,
+.webapp-consent-shell button.webapp-primary-action {
+  font-weight: 600;
+}
+
+.webapp-manager-shell button.webapp-primary-action:hover,
+.webapp-consent-shell button.webapp-primary-action:hover {
+  filter: brightness(1.08);
+}
+
+.webapp-manager-shell button.webapp-danger-action,
+.webapp-consent-shell button.webapp-danger-action {
+  background-color: alpha(#e01b24, 0.26);
+  color: #ffb3ad;
+  border: 1px solid alpha(#ff7b63, 0.45);
+  font-weight: 600;
+}
+
+.webapp-manager-shell button.webapp-danger-action:hover,
+.webapp-consent-shell button.webapp-danger-action:hover {
+  background-color: alpha(#e01b24, 0.40);
+  border-color: alpha(#ff7b63, 0.70);
+}
+
+.webapp-manager-shell togglebutton.webapp-chip {
+  padding: 2px 10px;
+  min-height: 24px;
+  border-radius: 999px;
+}
+
+.webapp-manager-shell togglebutton.webapp-chip:not(:checked) {
+  background-color: alpha(currentColor, 0.10);
+  color: inherit;
+}
+
+.webapp-manager-shell togglebutton.webapp-chip:not(:checked):hover {
+  background-color: alpha(currentColor, 0.18);
+}
+
+.webapp-manager-shell button:disabled,
+.webapp-consent-shell button:disabled,
+.webapp-manager-shell togglebutton:disabled {
+  opacity: 0.45;
+}
+
+.webapp-manager-shell button:focus-visible,
+.webapp-consent-shell button:focus-visible,
+.webapp-manager-shell togglebutton:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+
+.webapp-manager-shell entry,
+.webapp-manager-shell searchentry,
+.webapp-manager-shell spinbutton,
+.webapp-manager-shell textview,
+.webapp-consent-shell entry,
+.webapp-consent-shell passwordentry {
+  background-image: none;
+  background-color: alpha(#000000, 0.28);
+  color: inherit;
+  caret-color: currentColor;
+  border: 1px solid alpha(currentColor, 0.24);
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.webapp-manager-shell entry:focus-within,
+.webapp-manager-shell searchentry:focus-within,
+.webapp-manager-shell spinbutton:focus-within,
+.webapp-consent-shell entry:focus-within,
+.webapp-consent-shell passwordentry:focus-within {
+  border-color: alpha(currentColor, 0.55);
+}
+
+.webapp-manager-shell textview > text {
+  background: transparent;
+  color: inherit;
+}
+
+.webapp-manager-shell dropdown > button {
+  background-image: none;
+  background-color: alpha(currentColor, 0.12);
+  color: inherit;
+  border: 1px solid alpha(currentColor, 0.24);
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.webapp-manager-shell dropdown > button:hover {
+  background-color: alpha(currentColor, 0.20);
+}
+
+.webapp-manager-shell popover > contents,
+.webapp-consent-shell popover > contents {
+  background-color: #1f232c;
+  color: #edf4ff;
+  border: 1px solid alpha(#edf4ff, 0.22);
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 8px 24px alpha(#000000, 0.45);
+}
+
+.webapp-manager-shell popover listview > row,
+.webapp-manager-shell popover modelbutton {
+  color: inherit;
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.webapp-manager-shell popover listview > row:hover,
+.webapp-manager-shell popover listview > row:selected,
+.webapp-manager-shell popover modelbutton:hover {
+  background-color: alpha(currentColor, 0.16);
+}
+
+.webapp-manager-shell listview > row {
+  border-radius: 10px;
+  padding: 6px 8px;
+  margin: 2px 0;
+  background-color: transparent;
+  color: inherit;
+}
+
+.webapp-manager-shell listview > row:hover {
+  background-color: alpha(currentColor, 0.08);
+}
+
+.webapp-manager-shell listview > row:selected {
+  background-color: alpha(currentColor, 0.16);
+}
+
+.webapp-manager-shell checkbutton,
+.webapp-consent-shell checkbutton,
+.webapp-manager-shell expander > title {
+  color: inherit;
+}
+
+.webapp-manager-shell checkbutton > check,
+.webapp-consent-shell checkbutton > check {
+  background-image: none;
+  background-color: alpha(#000000, 0.28);
+  border: 1px solid alpha(currentColor, 0.36);
+  border-radius: 4px;
+  box-shadow: none;
+}
+
+.webapp-manager-shell switch {
+  background-image: none;
+  background-color: alpha(currentColor, 0.16);
+  border: 1px solid alpha(currentColor, 0.28);
+  border-radius: 999px;
+}
+
+.webapp-manager-shell switch > slider {
+  background-image: none;
+  background-color: #edf4ff;
+  box-shadow: none;
+}

@@ -193,16 +193,35 @@ static GtkWidget *action_button(const char *text, const char *action) {
     GtkWidget *button = gtk_button_new_with_label(text);
     gtk_actionable_set_action_name(GTK_ACTIONABLE(button), action);
     gtk_widget_set_tooltip_text(button, text);
+    gtk_widget_add_css_class(button, "help-nav-btn");
     gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
     return button;
 }
 static GtkWidget *navigation_row(const char *title, const char *subtitle) {
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    margins(row, 8);
+    gtk_widget_add_css_class(row, "help-topbar");
     GtkWidget *heading = adw_window_title_new(title, subtitle);
     gtk_widget_set_hexpand(heading, TRUE);
     gtk_box_append(GTK_BOX(row), heading);
     return row;
+}
+/* Prefer theme-adaptive symbolic artwork so icons recolor cleanly on both
+ * light and dark surfaces regardless of whether a dark icon theme is active. */
+static const char *resolve_icon_name(GtkIconTheme *theme, const char *name,
+                                     char *buf, size_t size) {
+    if (!name || !*name) return NULL;
+    size_t len = strlen(name);
+    const char *suffix = "-symbolic";
+    size_t suffix_len = strlen(suffix);
+    if (len < suffix_len || strcmp(name + len - suffix_len, suffix) != 0) {
+        if (len + suffix_len + 1 <= size) {
+            memcpy(buf, name, len);
+            memcpy(buf + len, suffix, suffix_len + 1);
+            if (gtk_icon_theme_has_icon(theme, buf)) return buf;
+        }
+    }
+    if (gtk_icon_theme_has_icon(theme, name)) return name;
+    return NULL;
 }
 static GtkWidget *search_entry(const char *placeholder) {
     GtkWidget *entry = gtk_search_entry_new();
@@ -330,10 +349,10 @@ HelpShell *help_shell_new(HelpApplication *app) {
     adw_breakpoint_bin_add_breakpoint(responsive, breakpoint);
 
     AdwToolbarView *side = ADW_TOOLBAR_VIEW(adw_toolbar_view_new());
-    adw_toolbar_view_add_top_bar(side, navigation_row("Help", "Offline desktop guides"));
+    adw_toolbar_view_add_top_bar(side, navigation_row("Help", "Offline Desktop Manual"));
     GtkWidget *nav = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_add_css_class(nav, "help-sidebar"); margins(nav, 8);
-    s->search = GTK_SEARCH_ENTRY(search_entry("Search all guides"));
+    s->search = GTK_SEARCH_ENTRY(search_entry("Search all guides…"));
     g_signal_connect(s->search, "changed", G_CALLBACK(query_changed), s);
     g_signal_connect(s->search, "activate", G_CALLBACK(query_enter), s);
     g_signal_connect(s->search, "stop-search", G_CALLBACK(query_stop), s);
@@ -368,26 +387,27 @@ HelpShell *help_shell_new(HelpApplication *app) {
     gtk_box_append(GTK_BOX(bar), s->bookmark);
     GMenu *menu = g_menu_new();
     const char *items[][2] = {{"Home","app.home"},{"Back","app.back"},{"Forward","app.forward"},
-      {"Toggle bookmark","app.bookmark"},{"Bookmarks","app.bookmarks"},{"Recent guides","app.recents"},
-      {"Find in guide","app.find"},{"Copy selected text","app.copy"},{"Larger text","app.zoom-in"},
-      {"Smaller text","app.zoom-out"},{"Reading preferences","app.preferences"},
-      {"Keyboard shortcuts","app.shortcuts"},{"About Help","app.about"},{"Close Help","app.quit"}};
+      {"Toggle Bookmark","app.bookmark"},{"Bookmarks","app.bookmarks"},{"Recent Guides","app.recents"},
+      {"Find in Guide","app.find"},{"Copy Selected Text","app.copy"},{"Larger Text","app.zoom-in"},
+      {"Smaller Text","app.zoom-out"},{"Reading Preferences","app.preferences"},
+      {"Keyboard Shortcuts","app.shortcuts"},{"About Help","app.about"},{"Close Help","app.quit"}};
     for (unsigned i = 0; i < G_N_ELEMENTS(items); ++i) g_menu_append(menu, items[i][0], items[i][1]);
     s->menu = gtk_menu_button_new();
     gtk_menu_button_set_label(GTK_MENU_BUTTON(s->menu), "Menu");
     gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(s->menu), G_MENU_MODEL(menu));
+    gtk_widget_add_css_class(s->menu, "help-nav-btn");
     g_object_unref(menu);
     gtk_box_append(GTK_BOX(bar), s->menu);
     adw_toolbar_view_add_top_bar(content, bar);
 
     s->find_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    margins(s->find_bar, 8);
-    s->find = GTK_SEARCH_ENTRY(search_entry("Find in this guide"));
+    gtk_widget_add_css_class(s->find_bar, "help-find-bar");
+    s->find = GTK_SEARCH_ENTRY(search_entry("Find in this guide…"));
     g_signal_connect(s->find, "changed", G_CALLBACK(find_changed), s);
     g_signal_connect(s->find, "activate", G_CALLBACK(find_enter), s);
     g_signal_connect(s->find, "stop-search", G_CALLBACK(find_stop), s);
     gtk_box_append(GTK_BOX(s->find_bar), GTK_WIDGET(s->find));
-    s->find_count = label("", "dim-label");
+    s->find_count = label("", "help-find-count");
     GtkWidget *find_controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_set_hexpand(s->find_count, TRUE);
     gtk_box_append(GTK_BOX(find_controls), s->find_count);
@@ -485,36 +505,72 @@ void help_shell_page(HelpShell *s, const char *title, const char *subtitle) {
     help_shell_restore_scroll(s, 0);
 }
 void help_shell_heading(HelpShell *s, const char *title, const char *summary, int hero) {
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-    gtk_widget_add_css_class(box, hero ? "help-hero" : "help-section");
-    gtk_box_append(GTK_BOX(box), label(title, hero ? "title-1" : "title-2"));
-    if (*summary) gtk_box_append(GTK_BOX(box), label(summary, "dim-label"));
+    if (hero) {
+        GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+        gtk_widget_add_css_class(box, "help-hero");
+        GtkWidget *heading = label(title, "title-1");
+        gtk_widget_add_css_class(heading, "help-hero-title");
+        gtk_box_append(GTK_BOX(box), heading);
+        if (*summary) gtk_box_append(GTK_BOX(box), label(summary, "help-hero-subtitle"));
+        gtk_box_append(GTK_BOX(s->reader), box);
+        return;
+    }
+    if (*summary) {
+        GtkWidget *meta = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        gtk_widget_add_css_class(meta, "help-meta-bar");
+        GtkWidget *cat = label(title, "help-meta-category");
+        gtk_widget_set_hexpand(cat, TRUE);
+        gtk_box_append(GTK_BOX(meta), cat);
+        gtk_box_append(GTK_BOX(meta), label(summary, "help-meta-updated"));
+        gtk_box_append(GTK_BOX(s->reader), meta);
+        return;
+    }
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_add_css_class(box, "help-section");
+    GtkWidget *heading = label(title, "title-3");
+    gtk_widget_add_css_class(heading, "help-section-title");
+    gtk_box_append(GTK_BOX(box), heading);
     gtk_box_append(GTK_BOX(s->reader), box);
 }
 static void decorative_icon(HelpShell *s, GtkWidget *image) {
     const char *name = g_object_get_data(G_OBJECT(image), "help-icon-name");
-    gboolean available = name && *name && gtk_icon_theme_has_icon(s->icon_theme, name);
-    if (available) gtk_image_set_from_icon_name(GTK_IMAGE(image), name);
+    char candidate[160];
+    const char *resolved = resolve_icon_name(s->icon_theme, name, candidate, sizeof candidate);
+    gboolean available = resolved != NULL;
+    if (available) gtk_image_set_from_icon_name(GTK_IMAGE(image), resolved);
     else gtk_image_clear(GTK_IMAGE(image));
     gtk_widget_set_visible(image, available);
+    GtkWidget *badge = g_object_get_data(G_OBJECT(image), "help-icon-badge");
+    if (badge) gtk_widget_set_visible(badge, available);
 }
 static GtkWidget *card_content(HelpShell *s, const char *title, const char *summary,
                                const char *icon, gboolean sidebar) {
-    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, sidebar ? 8 : 12);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, sidebar ? 10 : 14);
     if (icon && *icon) {
+        GtkWidget *badge = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_widget_add_css_class(badge, "help-icon-badge");
+        gtk_widget_add_css_class(badge, sidebar ? "help-sidebar-icon-badge" : "help-card-icon-badge");
+        gtk_widget_set_halign(badge, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(badge, sidebar ? GTK_ALIGN_CENTER : GTK_ALIGN_START);
         GtkWidget *image = gtk_image_new();
         g_object_set_data_full(G_OBJECT(image), "help-icon-name", g_strdup(icon), g_free);
-        gtk_image_set_pixel_size(GTK_IMAGE(image), sidebar ? 20 : 28);
-        gtk_widget_set_valign(image, GTK_ALIGN_START);
+        g_object_set_data(G_OBJECT(image), "help-icon-badge", badge);
+        gtk_image_set_pixel_size(GTK_IMAGE(image), sidebar ? 16 : 22);
+        gtk_widget_set_halign(image, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(image, GTK_ALIGN_CENTER);
+        gtk_widget_set_hexpand(image, TRUE);
+        gtk_widget_set_vexpand(image, TRUE);
         gtk_accessible_update_state(GTK_ACCESSIBLE(image), GTK_ACCESSIBLE_STATE_HIDDEN, TRUE, -1);
-        gtk_box_append(GTK_BOX(row), image);
+        gtk_box_append(GTK_BOX(badge), image);
+        gtk_box_append(GTK_BOX(row), badge);
         g_ptr_array_add(sidebar ? s->sidebar_icons : s->reader_icons, image);
         decorative_icon(s, image);
     }
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, sidebar ? 2 : 4);
     gtk_widget_set_hexpand(box, TRUE);
-    gtk_box_append(GTK_BOX(box), label(title, "heading"));
-    if (*summary) gtk_box_append(GTK_BOX(box), label(summary, "dim-label"));
+    gtk_widget_set_valign(box, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(box), label(title, sidebar ? "help-row-title" : "help-card-title"));
+    if (*summary) gtk_box_append(GTK_BOX(box), label(summary, sidebar ? "help-row-summary" : "help-card-summary"));
     gtk_box_append(GTK_BOX(row), box);
     return row;
 }
@@ -550,12 +606,17 @@ static void scale_widget(GtkWidget *widget, int percent) {
 void help_shell_line(HelpShell *s, const char *text, const char *kind, const char *marker, int markup) {
     GtkWidget *widget;
     if (!strcmp(kind, "code")) {
-        GtkWidget *frame = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+        GtkWidget *frame = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
         gtk_widget_add_css_class(frame, "help-code");
         GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-        GtkWidget *caption = label("Code", "dim-label"); gtk_widget_set_hexpand(caption, TRUE);
+        gtk_widget_add_css_class(top, "help-code-header");
+        GtkWidget *caption = label("Command / Configuration", "help-code-caption");
+        gtk_widget_set_hexpand(caption, TRUE);
+        gtk_widget_set_valign(caption, GTK_ALIGN_CENTER);
         gtk_box_append(GTK_BOX(top), caption);
-        gtk_box_append(GTK_BOX(top), bound_button(s, "Copy", "copy-code", text));
+        GtkWidget *copy_btn = bound_button(s, "Copy", "copy-code", text);
+        gtk_widget_add_css_class(copy_btn, "help-copy-btn");
+        gtk_box_append(GTK_BOX(top), copy_btn);
         gtk_box_append(GTK_BOX(frame), top);
         widget = gtk_text_view_new();
         gtk_text_view_set_editable(GTK_TEXT_VIEW(widget), FALSE);
@@ -571,12 +632,18 @@ void help_shell_line(HelpShell *s, const char *text, const char *kind, const cha
         else gtk_label_set_text(GTK_LABEL(widget), text);
         gtk_label_set_selectable(GTK_LABEL(widget), TRUE);
         g_signal_connect(widget, "activate-link", G_CALLBACK(link_cb), s);
-        if (!strcmp(kind, "heading2")) gtk_widget_add_css_class(widget, "title-2");
-        if (!strcmp(kind, "heading3")) gtk_widget_add_css_class(widget, "title-3");
+        if (!strcmp(kind, "heading2")) {
+            gtk_widget_add_css_class(widget, "title-2");
+            gtk_widget_add_css_class(widget, "help-h2");
+        }
+        if (!strcmp(kind, "heading3")) {
+            gtk_widget_add_css_class(widget, "title-3");
+            gtk_widget_add_css_class(widget, "help-h3");
+        }
         if (!strcmp(kind, "warning")) gtk_widget_add_css_class(widget, "help-warning");
         if (*marker) {
             GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-            GtkWidget *bullet = label(marker, "dim-label");
+            GtkWidget *bullet = label(marker, "help-bullet");
             gtk_widget_set_valign(bullet, GTK_ALIGN_START);
             gtk_box_append(GTK_BOX(row), bullet);
             gtk_widget_set_hexpand(widget, TRUE);
@@ -596,6 +663,10 @@ void help_shell_sidebar_clear(HelpShell *s, const char *caption) {
 void help_shell_sidebar_row(HelpShell *s, const char *title, const char *summary, const char *icon,
                             const char *event, const char *value) {
     GtkWidget *row = gtk_list_box_row_new();
+    if (!g_strcmp0(event, "topic")) gtk_widget_add_css_class(row, "help-sidebar-topic");
+    else if (!g_strcmp0(event, "category")) gtk_widget_add_css_class(row, "help-sidebar-category");
+    else if (!g_strcmp0(event, "search-result")) gtk_widget_add_css_class(row, "help-sidebar-result");
+    else gtk_widget_add_css_class(row, "help-sidebar-nav");
     GtkWidget *box = card_content(s, title, summary, icon, TRUE);
     margins(box, 8);
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
@@ -766,12 +837,14 @@ void help_shell_scheme(HelpShell *s, const char *scheme) {
 }
 static void icon_button(HelpShell *s, GtkWidget *widget, const char *role, const char *fallback) {
     const char *name = g_hash_table_lookup(s->icons, role);
-    gboolean available = name && *name && gtk_icon_theme_has_icon(s->icon_theme, name);
+    char candidate[160];
+    const char *resolved = resolve_icon_name(s->icon_theme, name, candidate, sizeof candidate);
+    gboolean available = resolved != NULL;
     if (GTK_IS_MENU_BUTTON(widget)) {
-        if (available) gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(widget), name);
+        if (available) gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(widget), resolved);
         else gtk_menu_button_set_label(GTK_MENU_BUTTON(widget), fallback);
     } else {
-        if (available) gtk_button_set_icon_name(GTK_BUTTON(widget), name);
+        if (available) gtk_button_set_icon_name(GTK_BUTTON(widget), resolved);
         else gtk_button_set_label(GTK_BUTTON(widget), fallback);
     }
     gtk_widget_set_tooltip_text(widget, fallback);
@@ -783,8 +856,8 @@ static void update_icons(GtkIconTheme *theme, gpointer data) {
     icon_button(s, s->browse, "search", "Guides"); icon_button(s, s->back, "back", "Back");
     icon_button(s, s->forward, "forward", "Forward"); icon_button(s, s->home, "home", "Home");
     icon_button(s, s->bookmark, s->marked ? "bookmark" : "bookmark-empty",
-                s->marked ? "Remove bookmark" : "Bookmark");
-    icon_button(s, s->menu, "menu", "Help menu");
+                s->marked ? "Remove Bookmark" : "Bookmark");
+    icon_button(s, s->menu, "menu", "Help Menu");
     for (guint i = 0; i < s->reader_icons->len; ++i)
         decorative_icon(s, g_ptr_array_index(s->reader_icons, i));
     for (guint i = 0; i < s->sidebar_icons->len; ++i)
@@ -798,10 +871,12 @@ void help_shell_bookmark(HelpShell *s, int marked) {
     gboolean next = marked != 0;
     if (next == s->marked) return;
     s->marked = next;
+    if (next) gtk_widget_add_css_class(s->bookmark, "help-bookmarked");
+    else gtk_widget_remove_css_class(s->bookmark, "help-bookmarked");
     gtk_accessible_update_state(GTK_ACCESSIBLE(s->bookmark), GTK_ACCESSIBLE_STATE_PRESSED,
                                 next ? GTK_ACCESSIBLE_TRISTATE_TRUE : GTK_ACCESSIBLE_TRISTATE_FALSE, -1);
     icon_button(s, s->bookmark, next ? "bookmark" : "bookmark-empty",
-                next ? "Remove bookmark" : "Bookmark");
+                next ? "Remove Bookmark" : "Bookmark");
 }
 void help_shell_toast(HelpShell *s, const char *message) { adw_toast_overlay_add_toast(s->toast, adw_toast_new(message)); }
 void help_shell_copy(HelpShell *s, const char *text) {
@@ -933,9 +1008,9 @@ static void scheme_changed(GObject *row, GParamSpec *pspec, gpointer data) {
     if (index < G_N_ELEMENTS(values)) emit(data, "appearance", values[index]);
 }
 void help_shell_preferences(HelpShell *s, int size, int recents, const char *scheme) {
-    GtkWindow *window = modal_window(s, "Reading preferences", 560, 480);
+    GtkWindow *window = modal_window(s, "Reading Preferences", 560, 480);
     AdwPreferencesPage *page = ADW_PREFERENCES_PAGE(adw_preferences_page_new());
-    adw_preferences_page_set_title(page, "Reading preferences");
+    adw_preferences_page_set_title(page, "Reading Preferences");
     AdwPreferencesGroup *reading = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
     adw_preferences_group_set_title(reading, "Reading");
     AdwSpinRow *scale = ADW_SPIN_ROW(adw_spin_row_new_with_range(80, 180, 10));
@@ -957,7 +1032,7 @@ void help_shell_preferences(HelpShell *s, int size, int recents, const char *sch
     adw_preferences_group_set_title(privacy, "History and privacy");
     adw_preferences_group_set_description(privacy, "A recent limit of 0 hides the recent list; last topic and reading history are still saved.");
     AdwSpinRow *limit = ADW_SPIN_ROW(adw_spin_row_new_with_range(0, 50, 1));
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(limit), "Recent guides");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(limit), "Recent Guides");
     adw_spin_row_set_value(limit, recents);
     g_object_set_data(G_OBJECT(limit), "help-event", "recent-limit");
     g_signal_connect(limit, "notify::value", G_CALLBACK(spin_changed), s);

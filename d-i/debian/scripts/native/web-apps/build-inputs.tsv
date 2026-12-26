@@ -9,6 +9,7 @@ webapp-cli	scripts/native/web-apps/registry_fs.c	web-apps/registry_fs.c
 webapp-cli	scripts/native/web-apps/control_ipc.nim	web-apps/control_ipc.nim
 webapp-cli	scripts/native/web-apps/icon_store.nim	web-apps/icon_store.nim
 webapp-cli	scripts/native/web-apps/icon_store.c	web-apps/icon_store.c
+webapp-cli	scripts/native/web-apps/predefined.nim	web-apps/predefined.nim
 webapp-cli	scripts/native/application/preferences_eval.c	application/preferences_eval.c
 webapp-cli	scripts/native/session/account.nim	session/account.nim
 webapp-runtime	scripts/native/web-apps/runtime_main.nim	web-apps/runtime_main.nim
@@ -30,5 +31,6 @@ webapp-manager	scripts/native/web-apps/registry_fs.c	web-apps/registry_fs.c
 webapp-manager	scripts/native/web-apps/control_ipc.nim	web-apps/control_ipc.nim
 webapp-manager	scripts/native/web-apps/icon_store.nim	web-apps/icon_store.nim
 webapp-manager	scripts/native/web-apps/icon_store.c	web-apps/icon_store.c
+webapp-manager	scripts/native/web-apps/predefined.nim	web-apps/predefined.nim
 webapp-manager	scripts/native/application/preferences_eval.c	application/preferences_eval.c
 webapp-manager	scripts/native/session/account.nim	session/account.nim

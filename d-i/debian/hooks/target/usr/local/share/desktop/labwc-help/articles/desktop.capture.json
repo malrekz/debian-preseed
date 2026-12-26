@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "blocks": [
+    {
+      "type": "paragraph",
+      "text": "Screen capture combines `grim`, `slurp`, **Satty**, `wf-recorder`, and `labwc-ocr` behind a single managed controller (`labwc-capture`). Captures and recordings save automatically to `~/Pictures/Screenshots` and `~/Videos/Recordings` and copy or open cleanly without leaving stale background processes."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Quick shortcuts & Waybar menu"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`Print`: capture full screen immediately and save to `~/Pictures/Screenshots`.",
+        "`Shift+Print`: select a region with `slurp` and open it directly in **Satty** for annotation.",
+        "Waybar Capture button: click to open the Capture popup menu for region annotation, full-screen annotation, full-screen capture, screen recording (full or box with PipeWire audio), OCR text extraction, copying the last capture path, or opening the screenshots folder."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "CLI commands (`labwc-capture` & `labwc-ocr`)"
+    },
+    {
+      "type": "code",
+      "text": "labwc-capture screenshot-full\nlabwc-capture screenshot-box\nlabwc-capture annotate-full\nlabwc-capture record-full\nlabwc-capture record-box\nlabwc-capture stop\nlabwc-capture ocr-capture\nlabwc-capture ocr-last\nlabwc-capture copy-last-path\nlabwc-capture open-folder\nlabwc-capture status"
+    },
+    {
+      "type": "paragraph",
+      "text": "Screen recordings run under a bounded user systemd unit (`labwc-screen-recording.service`) with PipeWire audio enabled. Select `mkv` (H.264/AAC), `mp4` (H.264/AAC), or `webm` (VP9/Opus) when prompted. Always stop recordings cleanly with `labwc-capture stop` or the Waybar Capture menu so the container index is finalized properly."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Annotating screenshots with Satty"
+    },
+    {
+      "type": "paragraph",
+      "text": "Satty launches fullscreen without server titlebars (`org.satty.satty`) on the active output using the managed wrapper `/usr/local/bin/satty` and configuration `~/.config/satty/config.toml`. Its color palette and fonts are kept synchronized with [Desktop Appearance & Themes](help:desktop.appearance)."
+    },
+    {
+      "type": "list",
+      "items": [
+        "**Enter** or **Right-Click**: copy the annotated image to the Wayland clipboard (`wl-copy`) and save to `~/Pictures/Screenshots/Screenshot_YYYY-MM-DD_HH-MM-SS.png`.",
+        "**Escape**: exit Satty without saving.",
+        "Drawing tool keys: `p` pointer, `c` crop, `b` brush, `i` line, `a` arrow, `r` rectangle, `e` ellipse, `t` text, `m` numbered marker, `u` blur (redaction), `h` highlight."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Editing Satty configuration"
+    },
+    {
+      "type": "code",
+      "text": "labwc-terminal --micro ~/.config/satty/config.toml"
+    },
+    {
+      "type": "paragraph",
+      "text": "Keep `floating-hack = false` and `fullscreen = true` in `~/.config/satty/config.toml`: Labwc is a stacking compositor, and enabling the tiling-compositor floating hack can cause Wayland configure stalls. Keep `notification-thumbnail = \"app-icon\"` so notifications respect AppArmor confinement."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Troubleshooting"
+    },
+    {
+      "type": "code",
+      "text": "systemctl --user status labwc-screen-recording.service --no-pager\njournalctl --user -b -u labwc-screen-recording.service -n 50 --no-pager\njournalctl -k -b -g apparmor -n 40 --no-pager"
+    },
+    {
+      "type": "warning",
+      "text": "Do not launch `/usr/bin/satty` directly with arbitrary `GTK_THEME` overrides or delete `~/.config/satty/config.toml` while an editor is open. Use `labwc-capture` or `/usr/local/bin/satty` so environment sanitization and AppArmor policy remain intact."
+    }
+  ]
+}

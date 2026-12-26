@@ -33,6 +33,7 @@ void lc_gtk_source_sensitive(void *view,int enabled);
 void lc_gtk_filter_options(void *view,const char *const *labels);
 void lc_gtk_local_filter(void *view,unsigned index,int visible);
 void lc_gtk_fields(void *view,const char *title,const char *description);
+void lc_gtk_focus_title(void *view);
 const char *lc_gtk_title(void *view);
 char *lc_gtk_description(void *view);
 void lc_gtk_free(char *value);

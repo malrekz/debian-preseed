@@ -14,6 +14,86 @@ LIBEXEC = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__"
 ETC = "__INSTALLER_PATH_DIR_ETC__"
 TMP = "__INSTALLER_PATH_DIR_TMP__"
 
+_CALIX_LOCAL_INIT = """
+import os, sqlite3, sys
+from pathlib import Path
+
+os.umask(0o077)
+home = Path(sys.argv[1])
+calix_dir = home / ".local/share/calix"
+calix_dir.mkdir(parents=True, exist_ok=True)
+os.chmod(calix_dir, 0o700)
+db_path = calix_dir / "calix.sqlite3"
+if not db_path.exists():
+    fd = os.open(db_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    os.close(fd)
+conn = sqlite3.connect(db_path, timeout=5)
+try:
+    conn.execute("PRAGMA trusted_schema=OFF")
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=FULL")
+    conn.execute("BEGIN IMMEDIATE")
+    conn.execute('''CREATE TABLE IF NOT EXISTS accounts (
+        id INTEGER PRIMARY KEY, provider TEXT NOT NULL, provider_account_id TEXT NOT NULL,
+        display_name TEXT NOT NULL, token_key TEXT NOT NULL, server_url TEXT,
+        last_sync_at TEXT, last_sync_error TEXT)''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS calendars (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL,
+        account_id INTEGER REFERENCES accounts(id), google_calendar_id TEXT,
+        visible INTEGER NOT NULL DEFAULT 1, icloud_calendar_id TEXT)''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY, calendar_id INTEGER NOT NULL REFERENCES calendars(id),
+        title TEXT NOT NULL, start_at TEXT NOT NULL, end_at TEXT NOT NULL,
+        all_day INTEGER NOT NULL DEFAULT 0, location TEXT, notes TEXT,
+        google_event_id TEXT, icloud_event_id TEXT, recurrence TEXT,
+        reminder_minutes INTEGER, attendees TEXT, local_edit INTEGER NOT NULL DEFAULT 0)''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY, value TEXT NOT NULL)''')
+    conn.execute("CREATE INDEX IF NOT EXISTS events_start_at ON events(start_at)")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS accounts_identity "
+        "ON accounts(provider, provider_account_id, COALESCE(server_url, ''))")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS accounts_token_key ON accounts(token_key)")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS calendars_google_account_id "
+        "ON calendars(account_id, google_calendar_id) "
+        "WHERE account_id IS NOT NULL AND google_calendar_id IS NOT NULL")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS events_google_calendar_id "
+        "ON events(calendar_id, google_event_id) "
+        "WHERE google_event_id IS NOT NULL")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS calendars_icloud_account_id "
+        "ON calendars(account_id, icloud_calendar_id) "
+        "WHERE account_id IS NOT NULL AND icloud_calendar_id IS NOT NULL")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS events_icloud_calendar_id "
+        "ON events(calendar_id, icloud_event_id) "
+        "WHERE icloud_event_id IS NOT NULL")
+    if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+        conn.execute("PRAGMA user_version=1")
+    if not conn.execute(
+        "SELECT 1 FROM calendars "
+        "WHERE account_id IS NULL AND google_calendar_id IS NULL AND icloud_calendar_id IS NULL LIMIT 1"
+    ).fetchone():
+        conn.execute(
+            "INSERT INTO calendars (name, color, account_id, visible) VALUES ('Personal', '#3584e4', NULL, 1)"
+        )
+    conn.commit()
+finally:
+    conn.close()
+"""
+
+
+def initialize_calix_local_database(account, home):
+    subprocess.run(
+        [sys.executable, "-I", "-c", _CALIX_LOCAL_INIT, home],
+        user=account.pw_uid, group=account.pw_gid, extra_groups=[],
+        cwd="/", env={"HOME": home, "LANG": "C", "PATH": "/usr/bin:/bin"},
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, timeout=30, check=True,
+    )
+
 
 def root_directory(path):
     if not os.path.isabs(path) or os.path.normpath(path) != path:
@@ -87,6 +167,7 @@ def initialize(username, home):
             os.close(candidates)
         if not re.fullmatch(rb"[1-9][0-9]{0,3}\n", completed.stdout):
             raise ValueError("invalid native calendar provisioner response")
+        initialize_calix_local_database(account, home)
         record = {"version": 1, "uid": account.pw_uid,
                   "journal_schema": int(completed.stdout), "store_id": store,
                   "installation_binding": binding}

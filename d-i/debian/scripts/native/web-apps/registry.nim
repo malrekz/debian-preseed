@@ -20,6 +20,7 @@ const
   systemDesktop = "__INSTALLER_PATH_DIR_USR_SHARE__/applications"
   localSystemDesktop = "__INSTALLER_PATH_DIR_USR_LOCAL__/share/applications"
   journalLeaf = "pending"
+  seededLeaf = "predefined-seeded"
   configPath = [".config", "labwc", "web-apps"]
   statePath = [".local", "state", "labwc", "web-apps"]
   desktopPath = [".local", "share", "applications"]
@@ -495,6 +496,18 @@ proc hasPrivateProfile(r: Registry; id: string): bool =
 proc hasRetainedProfile*(r: Registry; id: string): bool =
   discard applicationId(id)
   r.readLeaf(r.state, retainedLeaf(id)).len > 0 or r.hasPrivateProfile(id)
+
+proc hasRegistration*(r: Registry; id: string): bool =
+  discard applicationId(id)
+  r.readLeaf(r.records, id & ".lua").len > 0
+
+proc seededMarkerPresent*(r: Registry): bool =
+  r.readLeaf(r.state, seededLeaf, 64).len > 0
+
+proc markPredefinedSeeded*(r: Registry) =
+  let current = r.readLeaf(r.state, seededLeaf, 64)
+  if current != "v1\n":
+    r.replaceLeaf(r.state, seededLeaf, current, "v1\n")
 
 proc requireNoRuntime*(r: Registry; id: string) =
   discard applicationId(id)

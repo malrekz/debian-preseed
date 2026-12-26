@@ -385,7 +385,8 @@ proc property(owner:ResolvedOwner; dest,path,iface,key:string; deadline:int64):s
   defer:discard sd_bus_message_unref(reply)
   var value:cstring
   check(sd_bus_message_read(reply,"s",addr value)>0 and value!=nil and
-    sd_bus_message_at_end(reply,1)>0,"dns.resolved","invalid property: " & key)
+    sd_bus_message_exit_container(reply)>=0 and sd_bus_message_at_end(reply,1)>0,
+    "dns.resolved","invalid property: " & key)
   result = $value
   check(result.len<=4096,"dns.resolved","property too large")
 
@@ -409,7 +410,8 @@ proc mainPid(owner:ResolvedOwner; deadline:int64):uint32 =
   let reply=readProperty(owner,systemdBus,unitPath,systemdService,"MainPID","u",deadline)
   defer:discard sd_bus_message_unref(reply)
   check(sd_bus_message_read(reply,"u",addr result)>0 and result>1 and
-    sd_bus_message_at_end(reply,1)>0,"dns.resolved","service MainPID unavailable")
+    sd_bus_message_exit_container(reply)>=0 and sd_bus_message_at_end(reply,1)>0,
+    "dns.resolved","service MainPID unavailable")
 
 proc resolvedOwnerPidfd*(owner:ResolvedOwner):cint =
   ## Borrow the retained PIDFD for the broker's poll set; never close it here.
@@ -537,7 +539,8 @@ proc dnsProperty(owner:ResolvedOwner; key:string; deadline:int64):seq[ResolvedSe
     for i in 0..<int(count):row.bytes.add(address[i])
     check(sd_bus_message_exit_container(reply)>=0,"dns.resolved","invalid tuple end")
     result.add(row)
-  check(sd_bus_message_exit_container(reply)>=0 and sd_bus_message_at_end(reply,1)>0,
+  check(sd_bus_message_exit_container(reply)>=0 and
+    sd_bus_message_exit_container(reply)>=0 and sd_bus_message_at_end(reply,1)>0,
     "dns.resolved","trailing DNSEx data")
 
 proc exactResolvedServer(row:ResolvedServer; endpoint:DnsEndpoint):bool =
@@ -586,7 +589,8 @@ proc domainProperty(owner:ResolvedOwner; deadline:int64):seq[ResolvedDomain] =
     if name!="." and name.endsWith("."):name.setLen(name.len-1)
     check(name=="." or validDnsName(name),"dns.resolved","invalid domain name")
     result.add(ResolvedDomain(index:index,name:name,routeOnly:routeOnly==1))
-  check(sd_bus_message_exit_container(reply)>=0 and sd_bus_message_at_end(reply,1)>0,
+  check(sd_bus_message_exit_container(reply)>=0 and
+    sd_bus_message_exit_container(reply)>=0 and sd_bus_message_at_end(reply,1)>0,
     "dns.resolved","trailing routing-domain data")
 
 proc exactLocalRoutes(rows:openArray[ResolvedDomain]; dns:DnsCatalog):bool =

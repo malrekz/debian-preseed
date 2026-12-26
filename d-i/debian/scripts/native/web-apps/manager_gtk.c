@@ -303,8 +303,10 @@ static void row_info_free(gpointer p) {
 
 /* ---- Main Manager UI State ---- */
 typedef struct {
+    GtkApplication *app;
     GMainLoop *loop;
     GtkWindow *window;
+    GtkWidget *panel;
     GPtrArray *dismiss_windows;
     GListModel *monitors;
     GdkMonitor *monitor;
@@ -390,10 +392,30 @@ static void set_status(Manager *m, const char *text) {
 }
 
 static void set_dismiss_paused(Manager *m, gboolean paused) {
-    if (!m->dismiss_windows) return;
-    for (guint i = 0; i < m->dismiss_windows->len; ++i) {
-        GtkWidget *w = g_ptr_array_index(m->dismiss_windows, i);
-        if (w) gtk_widget_set_visible(w, !paused && !m->closing);
+    if (m->dismiss_windows) {
+        for (guint i = 0; i < m->dismiss_windows->len; ++i) {
+            GtkWidget *w = g_ptr_array_index(m->dismiss_windows, i);
+            if (w) gtk_widget_set_visible(w, !paused && !m->closing);
+        }
+    }
+    if (m->window) {
+        GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(m->window));
+        if (surface) {
+            if (paused && m->panel) {
+                graphene_rect_t bounds;
+                if (gtk_widget_compute_bounds(m->panel, GTK_WIDGET(m->window), &bounds)) {
+                    cairo_rectangle_int_t rect = {
+                        (int)bounds.origin.x, (int)bounds.origin.y,
+                        (int)(bounds.size.width + 1.0f), (int)(bounds.size.height + 1.0f)
+                    };
+                    cairo_region_t *region = cairo_region_create_rectangle(&rect);
+                    gdk_surface_set_input_region(surface, region);
+                    cairo_region_destroy(region);
+                }
+            } else {
+                gdk_surface_set_input_region(surface, NULL);
+            }
+        }
     }
 }
 
@@ -412,6 +434,7 @@ static void destroy_dismiss_windows(Manager *m) {
 
 static void set_busy(Manager *m, gboolean busy) {
     m->busy = busy;
+    if (busy && m->window) gtk_window_set_focus(m->window, NULL);
     gtk_widget_set_sensitive(GTK_WIDGET(m->stack), !busy);
     if (busy) set_status(m, "Working…");
 }
@@ -513,8 +536,14 @@ static void webapp_mgr_sd_notify(const char *state) {
     close(fd);
 }
 
+static void full_input_on_map(GtkWidget *w, gpointer data) {
+    (void)data;
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(w));
+    if (surface) gdk_surface_set_input_region(surface, NULL);
+}
+
 static void on_window_mapped(GtkWidget *w, Manager *m) {
-    (void)w;
+    full_input_on_map(w, NULL);
     if (!m->ready_notified) {
         m->ready_notified = TRUE;
         webapp_mgr_sd_notify("READY=1");
@@ -531,7 +560,10 @@ static void close_now(Manager *m) {
     m->state_name = g_strdup("closing");
     destroy_dismiss_windows(m);
     if (m->clone_dlg) clone_dlg_close_raw(m->clone_dlg);
-    if (m->window) gtk_widget_set_visible(GTK_WIDGET(m->window), FALSE);
+    if (m->window) {
+        gtk_window_set_focus(m->window, NULL);
+        gtk_widget_set_visible(GTK_WIDGET(m->window), FALSE);
+    }
     if (m->dialog_cancel) g_cancellable_cancel(m->dialog_cancel);
     if (!m->busy && !m->modal_open) g_main_loop_quit(m->loop);
 }
@@ -593,15 +625,24 @@ static void on_monitor_invalidated(GdkMonitor *mon, Manager *m) {
     close_now(m);
 }
 
-/* ---- Outside-click dismissal (exclusive_zone=0 so Waybar stays clickable!) ---- */
+/* ---- Outside-click dismissal (matches labwc-calendar-popup full-output pattern) ---- */
 static gboolean on_outside_event(GtkEventControllerLegacy *ctrl, GdkEvent *ev, Manager *m) {
-    (void)ctrl;
     GdkEventType t = gdk_event_get_event_type(ev);
-    if (t == GDK_BUTTON_PRESS || t == GDK_TOUCH_BEGIN) {
-        if (!m->modal_open && !m->closing) request_close(m);
-        return TRUE;
+    if (t != GDK_BUTTON_PRESS && t != GDK_TOUCH_BEGIN) return FALSE;
+    if (m->closing) return TRUE;
+    if (m->modal_open) return FALSE;
+    GtkWidget *widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(ctrl));
+    if (m->window && widget == GTK_WIDGET(m->window)) {
+        double x, y;
+        graphene_rect_t bounds;
+        if (!m->panel || !gdk_event_get_position(ev, &x, &y) ||
+            !gtk_widget_compute_bounds(m->panel, widget, &bounds)) return FALSE;
+        if (x >= bounds.origin.x && y >= bounds.origin.y &&
+            x < bounds.origin.x + bounds.size.width &&
+            y < bounds.origin.y + bounds.size.height) return FALSE;
     }
-    return FALSE;
+    request_close(m);
+    return TRUE;
 }
 
 static void create_dismiss_windows(Manager *m) {
@@ -610,9 +651,10 @@ static void create_dismiss_windows(Manager *m) {
     for (guint i = 0; i < n && i < 16; ++i) {
         GdkMonitor *mon = GDK_MONITOR(g_list_model_get_item(m->monitors, i));
         if (!mon) continue;
-        GtkWidget *w = gtk_window_new();
+        GtkWidget *w = m->app ? gtk_application_window_new(m->app) : gtk_window_new();
         gtk_window_set_title(GTK_WINDOW(w), "Web Apps dismissal surface");
         gtk_window_set_decorated(GTK_WINDOW(w), FALSE);
+        gtk_window_set_resizable(GTK_WINDOW(w), TRUE);
         gtk_widget_add_css_class(w, "webapp-dismiss-window");
         gtk_layer_init_for_window(GTK_WINDOW(w));
         gtk_layer_set_namespace(GTK_WINDOW(w), "labwc-webapp-manager-dismiss");
@@ -622,14 +664,15 @@ static void create_dismiss_windows(Manager *m) {
         gtk_layer_set_anchor(GTK_WINDOW(w), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
         gtk_layer_set_anchor(GTK_WINDOW(w), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
         gtk_layer_set_anchor(GTK_WINDOW(w), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
-        /* exclusive_zone = 0 leaves Waybar's top strip uncovered so Waybar right-release toggles cleanly. */
-        gtk_layer_set_exclusive_zone(GTK_WINDOW(w), 0);
+        /* -1 covers the whole output including Waybar/dock strips without reserving space. */
+        gtk_layer_set_exclusive_zone(GTK_WINDOW(w), -1);
         gtk_layer_set_keyboard_mode(GTK_WINDOW(w), GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
         GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
         gtk_widget_set_hexpand(box, TRUE);
         gtk_widget_set_vexpand(box, TRUE);
         gtk_widget_set_can_target(box, TRUE);
         gtk_window_set_child(GTK_WINDOW(w), box);
+        g_signal_connect(w, "map", G_CALLBACK(full_input_on_map), NULL);
         GtkEventController *legacy = gtk_event_controller_legacy_new();
         gtk_event_controller_set_propagation_phase(legacy, GTK_PHASE_CAPTURE);
         g_signal_connect(legacy, "event", G_CALLBACK(on_outside_event), m);
@@ -793,6 +836,28 @@ static void load_css(void) {
         "{ background: transparent; box-shadow: none; }"
         ".webapp-manager-shell, .webapp-consent-shell { background-color: #20242b; color: #e4e8ef; "
         "border: 1px solid #434c5b; border-radius: 14px; padding: 12px; }"
+        ".webapp-manager-shell button, .webapp-consent-shell button, .webapp-manager-shell togglebutton "
+        "{ background-image: none; box-shadow: none; text-shadow: none; border-radius: 8px; min-height: 28px; padding: 5px 10px; }"
+        ".webapp-manager-shell button:not(.webapp-primary-action):not(.webapp-danger-action):not(.webapp-chip), "
+        ".webapp-consent-shell button:not(.webapp-primary-action):not(.webapp-danger-action):not(.webapp-chip) "
+        "{ background-color: alpha(currentColor,0.14); color: inherit; border: 1px solid alpha(currentColor,0.26); }"
+        ".webapp-manager-shell button:not(.webapp-primary-action):not(.webapp-danger-action):not(.webapp-chip):hover, "
+        ".webapp-consent-shell button:not(.webapp-primary-action):not(.webapp-danger-action):not(.webapp-chip):hover "
+        "{ background-color: alpha(currentColor,0.22); border-color: alpha(currentColor,0.40); }"
+        ".webapp-primary-action, .webapp-chip:checked { background-color: #3584e4; color: #ffffff; border-color: transparent; }"
+        ".webapp-danger-action { background-color: alpha(#e01b24,0.26); color: #ffb3ad; border: 1px solid alpha(#ff7b63,0.45); }"
+        ".webapp-chip:not(:checked) { background-color: alpha(currentColor,0.10); color: inherit; border: 1px solid alpha(currentColor,0.24); border-radius: 999px; }"
+        ".webapp-manager-shell entry, .webapp-manager-shell searchentry, .webapp-manager-shell spinbutton, "
+        ".webapp-manager-shell textview, .webapp-consent-shell entry, .webapp-consent-shell passwordentry "
+        "{ background-image: none; background-color: alpha(#000000,0.28); color: inherit; caret-color: currentColor; "
+        "border: 1px solid alpha(currentColor,0.24); border-radius: 8px; box-shadow: none; }"
+        ".webapp-manager-shell textview > text { background: transparent; color: inherit; }"
+        ".webapp-manager-shell dropdown > button { background-image: none; background-color: alpha(currentColor,0.12); color: inherit; border: 1px solid alpha(currentColor,0.24); border-radius: 8px; box-shadow: none; }"
+        ".webapp-manager-shell popover > contents, .webapp-consent-shell popover > contents "
+        "{ background-color: #1f232c; color: #edf4ff; border: 1px solid alpha(#edf4ff,0.22); border-radius: 10px; padding: 4px; }"
+        ".webapp-manager-shell listview > row { border-radius: 10px; padding: 6px 8px; background: transparent; color: inherit; }"
+        ".webapp-manager-shell listview > row:hover { background-color: alpha(currentColor,0.08); }"
+        ".webapp-manager-shell listview > row:selected { background-color: alpha(currentColor,0.16); }"
         ".webapp-status-running { background-color: alpha(#2ec27e,0.22); color: #57e389; border-radius: 999px; padding: 1px 7px; font-size: 0.85em; }"
         ".webapp-status-starting { background-color: alpha(#f5c211,0.22); color: #f8e45c; border-radius: 999px; padding: 1px 7px; font-size: 0.85em; }"
         ".webapp-status-stopped, .webapp-badge-dim { background-color: alpha(currentColor,0.09); border-radius: 999px; padding: 1px 7px; font-size: 0.85em; }"
@@ -1870,6 +1935,11 @@ static void on_clone_confirm(GtkButton *b, gpointer data) {
     }
 }
 
+static void on_seed_defaults_clicked(GtkButton *b, Manager *m) {
+    (void)b;
+    dispatch_json(m, "seed-defaults", "{}");
+}
+
 static void on_clone_clicked(GtkButton *b, Manager *m) {
     (void)b;
     if (!m->editing_id || !*m->editing_id || m->modal_open) return;
@@ -1879,14 +1949,15 @@ static void on_clone_clicked(GtkButton *b, Manager *m) {
     c->m = m;
     m->clone_dlg = c;
     c->source_id = g_strdup(m->editing_id);
-    c->dlg = GTK_WINDOW(gtk_window_new());
+    c->dlg = GTK_WINDOW(m->app ? gtk_application_window_new(m->app) : gtk_window_new());
     gtk_window_set_title(c->dlg, "Clone Web App");
+    gtk_window_set_icon_name(c->dlg, "web-browser");
+    gtk_widget_add_css_class(GTK_WIDGET(c->dlg), "webapp-consent-window");
     gtk_window_set_transient_for(c->dlg, m->window);
     gtk_window_set_modal(c->dlg, TRUE);
     gtk_window_set_default_size(c->dlg, 320, -1);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_widget_set_margin_top(box, 12); gtk_widget_set_margin_bottom(box, 12);
-    gtk_widget_set_margin_start(box, 12); gtk_widget_set_margin_end(box, 12);
+    gtk_widget_add_css_class(box, "webapp-consent-shell");
     gtk_window_set_child(c->dlg, box);
     GtkWidget *lbl = gtk_label_new("New web app slug ID:");
     gtk_label_set_xalign(GTK_LABEL(lbl), 0);
@@ -1899,6 +1970,7 @@ static void on_clone_clicked(GtkButton *b, Manager *m) {
     gtk_widget_set_halign(btns, GTK_ALIGN_END);
     GtkWidget *bc = gtk_button_new_with_label("Cancel");
     GtkWidget *bo = gtk_button_new_with_label("Clone");
+    gtk_widget_add_css_class(bo, "webapp-primary-action");
     g_signal_connect(bc, "clicked", G_CALLBACK(on_clone_cancel), c);
     g_signal_connect(bo, "clicked", G_CALLBACK(on_clone_confirm), c);
     g_signal_connect(c->dlg, "close-request", G_CALLBACK(on_clone_close_req), c);
@@ -2185,11 +2257,17 @@ int webapp_manager_run(const char *connector, const char *registry_path, const c
     gdk_monitor_get_geometry(monitor, &geom);
     if (geom.width < 180 || geom.height < 180) return 70;
 
+    g_set_prgname("com.labwc.WebAppManager");
+    g_set_application_name("Web Apps Manager");
     load_css();
+
+    GtkApplication *app = gtk_application_new("com.labwc.WebAppManager", G_APPLICATION_NON_UNIQUE);
+    g_application_register(G_APPLICATION(app), NULL, NULL);
 
     g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
     Manager m;
     memset(&m, 0, sizeof m);
+    m.app = app;
     m.loop = loop;
     m.monitors = monitors;
     m.monitor = monitor;
@@ -2203,17 +2281,20 @@ int webapp_manager_run(const char *connector, const char *registry_path, const c
     m.dismiss_windows = g_ptr_array_new();
     m.row_map = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, row_info_free);
 
-    GtkWindow *win = GTK_WINDOW(gtk_window_new());
+    GtkWindow *win = GTK_WINDOW(gtk_application_window_new(app));
     m.window = win;
     gtk_window_set_title(win, "Web Apps Manager");
+    gtk_window_set_icon_name(win, "web-browser");
     gtk_window_set_decorated(win, FALSE);
-    gtk_window_set_default_size(win, MIN(440, geom.width - 16), MIN(740, geom.height - 32));
+    gtk_window_set_resizable(win, TRUE);
     gtk_widget_add_css_class(GTK_WIDGET(win), "webapp-manager-window");
 
     gtk_layer_init_for_window(win);
     gtk_layer_set_namespace(win, "labwc-webapp-manager");
     gtk_layer_set_layer(win, GTK_LAYER_SHELL_LAYER_OVERLAY);
     gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+    gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
+    gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
     gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
     int top_margin = 8;
     const char *margin_env = g_getenv("LABWC_WEBAPP_MANAGER_TOP_MARGIN");
@@ -2222,15 +2303,29 @@ int webapp_manager_run(const char *connector, const char *registry_path, const c
         long parsed = strtol(margin_env, &end, 10);
         if (end && *end == '\0' && parsed >= 0 && parsed <= 128) top_margin = (int)parsed;
     }
-    gtk_layer_set_margin(win, GTK_LAYER_SHELL_EDGE_TOP, top_margin);
-    gtk_layer_set_margin(win, GTK_LAYER_SHELL_EDGE_RIGHT, 8);
     gtk_layer_set_exclusive_zone(win, 0);
     gtk_layer_set_monitor(win, monitor);
     gtk_layer_set_keyboard_mode(win, GTK_LAYER_SHELL_KEYBOARD_MODE_ON_DEMAND);
 
+    GtkWidget *overlay = gtk_overlay_new();
+    GtkWidget *backdrop = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_hexpand(backdrop, TRUE);
+    gtk_widget_set_vexpand(backdrop, TRUE);
+    gtk_widget_set_can_target(backdrop, TRUE);
+    gtk_overlay_set_child(GTK_OVERLAY(overlay), backdrop);
+
     GtkWidget *shell = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    m.panel = shell;
     gtk_widget_add_css_class(shell, "webapp-manager-shell");
-    gtk_window_set_child(win, shell);
+    gtk_widget_set_halign(shell, GTK_ALIGN_END);
+    gtk_widget_set_valign(shell, GTK_ALIGN_START);
+    gtk_widget_set_margin_top(shell, top_margin);
+    gtk_widget_set_margin_end(shell, 8);
+    gtk_widget_set_size_request(shell, MIN(460, geom.width - 16), MIN(740, geom.height - 32));
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), shell);
+    gtk_overlay_set_measure_overlay(GTK_OVERLAY(overlay), shell, FALSE);
+    gtk_overlay_set_clip_overlay(GTK_OVERLAY(overlay), shell, TRUE);
+    gtk_window_set_child(win, overlay);
 
     /* Header */
     GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -2308,6 +2403,8 @@ int webapp_manager_run(const char *connector, const char *registry_path, const c
     gtk_box_append(GTK_BOX(m.empty_box), gtk_label_new("No web apps registered yet."));
     GtkWidget *empty_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_set_halign(empty_btns, GTK_ALIGN_CENTER);
+    GtkWidget *seed_empty = add_btn(empty_btns, "Add Predefined", G_CALLBACK(on_seed_defaults_clicked), &m);
+    gtk_widget_add_css_class(seed_empty, "webapp-primary-action");
     add_btn(empty_btns, "Create Web App", G_CALLBACK(on_create_clicked), &m);
     add_btn(empty_btns, "Import", G_CALLBACK(on_import_clicked), &m);
     gtk_box_append(GTK_BOX(m.empty_box), empty_btns);
@@ -2323,6 +2420,7 @@ int webapp_manager_run(const char *connector, const char *registry_path, const c
 
     GtkWidget *bar2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     add_btn(bar2, "Create", G_CALLBACK(on_create_clicked), &m);
+    add_btn(bar2, "Predefined", G_CALLBACK(on_seed_defaults_clicked), &m);
     add_btn(bar2, "Import", G_CALLBACK(on_import_clicked), &m);
     add_btn(bar2, "Defaults", G_CALLBACK(on_defaults_clicked), &m);
     add_btn(bar2, "Refresh", G_CALLBACK(on_refresh_clicked), &m);
@@ -2504,7 +2602,9 @@ int webapp_manager_run(const char *connector, const char *registry_path, const c
     m.f_cancel_btn = add_btn(form_actions, "Cancel", G_CALLBACK(on_cancel_clicked), &m);
     m.f_clone_btn = add_btn(form_actions, "Clone…", G_CALLBACK(on_clone_clicked), &m);
     m.f_remove_btn = add_btn(form_actions, "Remove", G_CALLBACK(on_remove_clicked), &m);
+    gtk_widget_add_css_class(m.f_remove_btn, "webapp-danger-action");
     m.f_purge_btn = add_btn(form_actions, "Purge", G_CALLBACK(on_purge_clicked), &m);
+    gtk_widget_add_css_class(m.f_purge_btn, "webapp-danger-action");
     gtk_box_append(GTK_BOX(form_outer), form_actions);
 
     /* ---- Page 3: Read-Only Viewer (Diagnostics / Export) ---- */
@@ -2529,6 +2629,10 @@ int webapp_manager_run(const char *connector, const char *registry_path, const c
     /* Wire signals, outside-click dismissal, control socket & eventfd */
     g_signal_connect(win, "close-request", G_CALLBACK(on_close_request), &m);
     g_signal_connect(win, "map", G_CALLBACK(on_window_mapped), &m);
+    GtkEventController *outside = gtk_event_controller_legacy_new();
+    gtk_event_controller_set_propagation_phase(outside, GTK_PHASE_CAPTURE);
+    g_signal_connect(outside, "event", G_CALLBACK(on_outside_event), &m);
+    gtk_widget_add_controller(GTK_WIDGET(win), outside);
     GtkEventController *keys = gtk_event_controller_key_new();
     g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), &m);
     gtk_widget_add_controller(GTK_WIDGET(win), keys);
@@ -2573,6 +2677,7 @@ int webapp_manager_run(const char *connector, const char *registry_path, const c
     if (m.pref_snaps) g_hash_table_destroy(m.pref_snaps);
     g_hash_table_destroy(m.row_map);
     gtk_window_destroy(win);
+    g_clear_object(&m.app);
     g_free(m.connector);
     g_free(m.state_name);
     g_free(m.query);
@@ -2686,7 +2791,12 @@ int webapp_manager_run_consent(int fd, uint32_t uid) {
     if (!*nonce || !*origin || !*feature) return 64;
     if (timeout_ms < 5000 || timeout_ms > 120000) timeout_ms = 60000;
 
+    g_set_prgname("com.labwc.WebAppManager");
+    g_set_application_name("Web Apps Manager");
     load_css();
+
+    GtkApplication *app = gtk_application_new("com.labwc.WebAppManager", G_APPLICATION_NON_UNIQUE);
+    g_application_register(G_APPLICATION(app), NULL, NULL);
 
     g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
     ConsentCtx ctx;
@@ -2695,9 +2805,10 @@ int webapp_manager_run_consent(int fd, uint32_t uid) {
     ctx.nonce = g_strdup(nonce);
     ctx.is_http_auth = (strcmp(feature, "http_auth") == 0);
 
-    GtkWindow *win = GTK_WINDOW(gtk_window_new());
+    GtkWindow *win = GTK_WINDOW(gtk_application_window_new(app));
     ctx.window = win;
     gtk_window_set_title(win, "Web App Permission Request");
+    gtk_window_set_icon_name(win, "web-browser");
     gtk_window_set_decorated(win, FALSE);
     gtk_window_set_default_size(win, 400, -1);
     gtk_widget_add_css_class(GTK_WIDGET(win), "webapp-consent-window");
@@ -2749,6 +2860,7 @@ int webapp_manager_run_consent(int fd, uint32_t uid) {
     gtk_widget_set_halign(btns, GTK_ALIGN_END);
     GtkWidget *b_deny = gtk_button_new_with_label("Deny");
     GtkWidget *b_allow = gtk_button_new_with_label(ctx.is_http_auth ? "Authenticate" : "Allow");
+    gtk_widget_add_css_class(b_allow, "webapp-primary-action");
     g_signal_connect(b_deny, "clicked", G_CALLBACK(on_consent_deny), &ctx);
     g_signal_connect(b_allow, "clicked", G_CALLBACK(on_consent_allow), &ctx);
     gtk_box_append(GTK_BOX(btns), b_deny);
@@ -2791,6 +2903,7 @@ int webapp_manager_run_consent(int fd, uint32_t uid) {
     g_string_free(reply, TRUE);
 
     gtk_window_destroy(win);
+    g_object_unref(app);
     g_free(ctx.nonce);
     g_free(ctx.decision);
     return 0;

@@ -31,9 +31,12 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertEqual(set(by_owner), {'webapp-cli', 'webapp-manager', 'webapp-runtime'})
         self.assertIn('web-apps/icon_store.c', by_owner['webapp-cli'])
         self.assertIn('web-apps/icon_store.c', by_owner['webapp-manager'])
+        self.assertIn('web-apps/predefined.nim', by_owner['webapp-cli'])
+        self.assertIn('web-apps/predefined.nim', by_owner['webapp-manager'])
         self.assertIn('web-apps/manager_control.c', by_owner['webapp-manager'])
-        # Runtime must never include GTK, LuaJIT literal evaluator, or icon store.
+        # Runtime must never include GTK, LuaJIT literal evaluator, icon store, or predefined catalog.
         self.assertNotIn('web-apps/icon_store.c', by_owner['webapp-runtime'])
+        self.assertNotIn('web-apps/predefined.nim', by_owner['webapp-runtime'])
         self.assertNotIn('web-apps/literal.nim', by_owner['webapp-runtime'])
         self.assertNotIn('web-apps/manager_gtk.c', by_owner['webapp-runtime'])
 
@@ -58,9 +61,13 @@ class WebAppContractRegression(unittest.TestCase):
 
         cli = (WEBAPPS / 'cli_main.nim').read_text(encoding='utf-8')
         for verb in ('"launch"', '"status"', '"stop"', '"restart"', '"remove"',
-                     '"clear-cache"', '"clear-cookies"', '"reset-permissions"',
-                     '"clear-site-data"', '"update-icon"', '"logs"'):
+                     '"seed-defaults"', '"clear-cache"', '"clear-cookies"',
+                     '"reset-permissions"', '"clear-site-data"', '"update-icon"', '"logs"'):
             self.assertIn(verb, cli)
+        predef = (WEBAPPS / 'predefined.nim').read_text(encoding='utf-8')
+        for slug in ('gemini-business', 'gemini-personal', 'antigravity', 'google-cloud',
+                     'google-workspace', 'google-gmail', 'chatgpt', 'gitlab', 'github', 'linkedin'):
+            self.assertIn(f'id: "{slug}"', predef)
         self.assertIn('__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app', cli)
         self.assertNotIn('labwc-webapp-runtime', cli)
         self.assertIn('inotify_init1', cli)
@@ -157,7 +164,11 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('GTK_LAYER_SHELL_LAYER_OVERLAY', gtk_c)
         self.assertIn('GTK_LAYER_SHELL_EDGE_TOP', gtk_c)
         self.assertIn('GTK_LAYER_SHELL_EDGE_RIGHT', gtk_c)
-        self.assertIn('gtk_layer_set_exclusive_zone(GTK_WINDOW(w), 0)', gtk_c)
+        self.assertIn('gtk_layer_set_exclusive_zone(GTK_WINDOW(w), -1)', gtk_c)
+        self.assertIn('full_input_on_map', gtk_c)
+        self.assertIn('gtk_widget_compute_bounds(m->panel, widget, &bounds)', gtk_c)
+        self.assertIn('com.labwc.WebAppManager', gtk_c)
+        self.assertIn('gtk_window_set_focus(m->window, NULL)', gtk_c)
         self.assertIn('set_dismiss_paused', gtk_c)
         self.assertIn('webapp_manager_run_consent', gtk_c)
         self.assertIn('explicit_bzero', gtk_c)
@@ -171,6 +182,9 @@ class WebAppContractRegression(unittest.TestCase):
                       '"downloads"', '"startup_timeout_seconds"', '"shutdown_timeout_seconds"',
                       '"download_limit_bytes"', '"allow_once"', '"allow_origin"'):
             self.assertNotIn(stale, gtk_c)
+
+        self.assertIn('gtk_overlay_set_measure_overlay(GTK_OVERLAY(overlay), shell, FALSE);', gtk_c)
+        self.assertIn('gtk_overlay_set_clip_overlay(GTK_OVERLAY(overlay), shell, TRUE);', gtk_c)
 
         ctrl_c = (WEBAPPS / 'manager_control.c').read_text(encoding='utf-8')
         self.assertIn('org.freedesktop.systemd1', ctrl_c)
@@ -186,6 +200,7 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('Restart=no', unit)
         self.assertIn('Type=notify', unit)
         self.assertIn('NoNewPrivileges=no', unit)
+        self.assertIn('Environment=GIO_USE_VFS=local', unit)
         self.assertIn('LimitCORE=0', unit)
         self.assertIn('UnsetEnvironment=', unit)
         self.assertNotIn('NoNewPrivileges=yes', unit)

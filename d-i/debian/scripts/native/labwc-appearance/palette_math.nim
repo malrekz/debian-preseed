@@ -91,6 +91,7 @@ proc nativePalette*(theme: ThemeVariant): Palette =
   result.background = bg
   result.foreground = fg
   result.accent = accent
+  result.waybarHoverAnimation = whaStatus
   result.roles[prSurface] = mix(bg, fg, 0.065)
   result.roles[prMuted] = mix(bg, fg, 0.67)
   result.roles[prBorder] = mix(bg, accent, 0.48)

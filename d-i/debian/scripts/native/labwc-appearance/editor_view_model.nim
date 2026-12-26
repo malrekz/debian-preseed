@@ -177,6 +177,14 @@ proc visibleFields*(state: EditorState; component, query: string;
         (needle.len == 0 or needle in (field.label & " " & field.category & " " & key).toLowerAscii()):
       result.add(key)
 
+proc fieldDisplayLabel*(field: EditorField; category: string): string =
+  ## Avoid duplicating the category prefix when showing all categories.
+  if category.len > 0: return field.label
+  let prefix = field.category & " "
+  if field.label.startsWith(prefix) and field.label.len > prefix.len:
+    return field.category & " - " & field.label[prefix.len .. ^1]
+  field.category & " - " & field.label
+
 proc draftCounts*(state: EditorState): tuple[dirty, blocked: int] =
   for field in state.fields.values:
     if field.dirty:

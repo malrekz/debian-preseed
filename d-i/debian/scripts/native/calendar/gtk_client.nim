@@ -42,6 +42,7 @@ proc lc_gtk_source_sensitive(window:pointer; enabled:cint)
 proc lc_gtk_filter_options(window:pointer; labels:ptr BorrowedText)
 proc lc_gtk_local_filter(window:pointer; index:cuint; visible:cint)
 proc lc_gtk_fields(window:pointer; title,description:cstring)
+proc lc_gtk_focus_title(window:pointer)
 proc lc_gtk_title(window:pointer):BorrowedText
 proc lc_gtk_description(window:pointer):cstring
 proc lc_gtk_free(value:cstring)
@@ -439,6 +440,7 @@ proc transportDone(transport:cint; output:BorrowedText; length:csize_t; data:poi
     if request.verb==listView and state.window!=nil:lc_gtk_ready(state.window)
     try:
       controls()
+      if state.creating and state.window!=nil:lc_gtk_focus_title(state.window)
       if reload:
         try:refresh()
         except CatchableError:status("Changes committed; refresh unavailable.")
@@ -839,6 +841,7 @@ proc startCreation() {.raises: [CatchableError].} =
       "Create a local task and optional Local/Phone reminders."
       else:"Choose a writable Fruux calendar and optional Local/Phone reminders.")
     controls()
+    if state.window!=nil:lc_gtk_focus_title(state.window)
     return
   if state.scope!=localRemindersView:
     state.scope=localRemindersView
@@ -860,6 +863,7 @@ proc startCreation() {.raises: [CatchableError].} =
   lc_gtk_form_reset(state.window,"Europe/Stockholm")
   status("Enter a new standalone reminder. No remote account is required.")
   controls()
+  if state.window!=nil:lc_gtk_focus_title(state.window)
 
 proc clearDetail() =
   state.detail=none(DetailProjection)

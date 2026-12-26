@@ -16,6 +16,7 @@ ExecStart=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-polkit-agent --exec
 ExecCondition=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-session-check session-ready
 Environment=GDK_BACKEND=wayland
 Environment=GTK_USE_PORTAL=0
+Environment=DESKTOP_AUTOSTART_ID=labwc-polkit-agent
 UnsetEnvironment=DISPLAY XAUTHORITY
 Restart=on-failure
 RestartSec=2s

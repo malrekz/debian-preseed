@@ -68,3 +68,29 @@ doAssert state.fields[second.key].draft == "#ffffff"
 resolveField(state, second.key, false)
 doAssert stageExtension(state, extension, 2) == 2
 doAssert draftCounts(state) == (dirty: 2, blocked: 0)
+
+# Animation toggle grammar validation and compact display label deduplication.
+let animField = EditorField(key: "WAYBAR_BUTTON_MENU_HOVER_ANIMATION", component: "WAYBAR",
+  label: "Menu Hover Animation", category: "Menu Button", baseline: "none", draft: "none",
+  status: observedValue, kind: fkAnimation, grammars: {gGtk3ButtonAnim}, proof: "proof-anim")
+doAssert validDraft(animField, "none")
+doAssert validDraft(animField, "waybar-button-outline-cycle")
+doAssert not validDraft(animField, "waybar-clock-outline-cycle")
+doAssert not validDraft(animField, "waybar-status-outline-cycle")
+doAssert animationEnabledValue(animField.grammars) == "waybar-button-outline-cycle"
+doAssert not animationHasCustomMode(animField.grammars)
+let activeAnimField = EditorField(key: "WAYBAR_BUTTON_MENU_ACTIVE_ANIMATION", component: "WAYBAR",
+  label: "Menu Active Animation", category: "Menu Button", baseline: "none", draft: "none",
+  status: observedValue, kind: fkAnimation, grammars: {gGtk3ActiveAnim}, proof: "proof-active")
+doAssert animationHasCustomMode(activeAnimField.grammars)
+doAssert animationEnabledValue(activeAnimField.grammars) == "waybar-button-outline-cycle"
+doAssert animationCustomValue(activeAnimField.grammars) == "waybar-active-outline-cycle"
+doAssert validDraft(activeAnimField, "none")
+doAssert validDraft(activeAnimField, "waybar-button-outline-cycle")
+doAssert validDraft(activeAnimField, "waybar-active-outline-cycle")
+doAssert not validDraft(activeAnimField, "waybar-status-outline-cycle")
+let dupPrefix = EditorField(category: "Computer Management Menu",
+  label: "Computer Management Menu Selected Match Text Color")
+doAssert fieldDisplayLabel(dupPrefix, "") == "Computer Management Menu - Selected Match Text Color"
+doAssert fieldDisplayLabel(dupPrefix, "Computer Management Menu") == dupPrefix.label
+doAssert fieldDisplayLabel(animField, "") == "Menu Button - Menu Hover Animation"

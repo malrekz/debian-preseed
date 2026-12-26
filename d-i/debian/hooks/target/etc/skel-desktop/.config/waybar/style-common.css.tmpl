@@ -414,7 +414,9 @@ window#waybar.external box:hover > #custom-battery, window#waybar.external widge
 window#waybar.external #disk:hover,
 window#waybar.external #cpu:hover,
 window#waybar.external #memory:hover {
-  animation: waybar-status-outline-cycle __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms linear infinite;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
 }
 
 /* Dynamic status outlines own box-shadow through keyframes. Keep the other
@@ -482,4 +484,76 @@ window#waybar.external > box {
 window#waybar #apps,
 window#waybar #workspaces {
   background: transparent;
+}
+
+/* Optional four-shade hover outline for standard 2px Waybar controls. Individual
+ * button stylesheets enable or disable it via animation-name without shifting
+ * mapped declarations or allocating GTK3 animations when set to none. */
+@keyframes waybar-button-outline-cycle {
+  0% {
+    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,
+                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,
+                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,
+                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__;
+  }
+  25% {
+    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,
+                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,
+                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,
+                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__;
+  }
+  50% {
+    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,
+                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,
+                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,
+                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__;
+  }
+  75% {
+    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,
+                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,
+                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,
+                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__;
+  }
+  100% {
+    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,
+                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,
+                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,
+                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__;
+  }
+}
+
+/* Optional four-shade active outline animation using custom active colors.
+ * Individual active controls select none, the shared hover cycle, or this
+ * custom cycle via a single fixed animation-name declaration. */
+@keyframes waybar-active-outline-cycle {
+  0% {
+    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__,
+                inset 0 2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__,
+                inset -2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__,
+                inset 0 -2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__;
+  }
+  25% {
+    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__,
+                inset 0 2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__,
+                inset -2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__,
+                inset 0 -2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__;
+  }
+  50% {
+    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__,
+                inset 0 2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__,
+                inset -2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__,
+                inset 0 -2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__;
+  }
+  75% {
+    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__,
+                inset 0 2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__,
+                inset -2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__,
+                inset 0 -2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__;
+  }
+  100% {
+    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__,
+                inset 0 2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__,
+                inset -2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__,
+                inset 0 -2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__;
+  }
 }

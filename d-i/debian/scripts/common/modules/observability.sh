@@ -40,6 +40,7 @@ installer_log_redacted_cmdline() {
   redacted_cmdline=
   for cmdline_arg in $(installer_cmdline); do
     case "$cmdline_arg" in
+      iommu.passthrough=0|iommu.passthrough=1) ;;
       primary_gpg_passphrase=*|fruux_username=*|fruux_password=*|obs_username=*|telegram_chat_id=*|netcfg/wireless_wpa=*|wireless_wpa=*|wifi_wpa=*|*[Pp][Aa][Ss][Ss]*=*|*[Ss][Ee][Cc][Rr][Ee][Tt]*=*|*[Tt][Oo][Kk][Ee][Nn]*=*|*[Kk][Ee][Yy]*=*)
         cmdline_arg=${cmdline_arg%%=*}=REDACTED
         ;;

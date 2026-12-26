@@ -130,6 +130,7 @@ class AgentGuardTests(unittest.TestCase):
         self.assertEqual(argv, [binary])
         self.assertEqual(launched['GDK_BACKEND'], 'wayland')
         self.assertEqual(launched['GTK_USE_PORTAL'], '0')
+        self.assertEqual(launched['DESKTOP_AUTOSTART_ID'], 'labwc-polkit-agent')
         self.assertEqual(launched['DBUS_SESSION_BUS_ADDRESS'], env['DBUS_SESSION_BUS_ADDRESS'])
         for key in ('DISPLAY', 'XAUTHORITY', 'QSG_RHI_BACKEND', 'QMLSCENE_DEVICE'):
             self.assertNotIn(key, launched)

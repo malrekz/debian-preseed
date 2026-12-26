@@ -291,7 +291,8 @@ proc runNamedPreparation*(args:seq[string]) {.noreturn.} =
     unblockShutdown()
     execInherited(@[executable,"--managed-session","--requested-mode=" & request.requested,
       "--selected-mode=" & admitted.mode,"--"] & request.payload)
-  if credentialTransaction(credentialPaths,account.uid,cancel)!=0:reject()
+  if needPrimaryGpg in profile.needs and
+      credentialTransaction(credentialPaths,account.uid,cancel)!=0:reject()
   if armDispatch()!=0:reject()
   assertSessionOpen(account)
   let preferences=applicationPreferences(anchor,policyRoot,request.app)

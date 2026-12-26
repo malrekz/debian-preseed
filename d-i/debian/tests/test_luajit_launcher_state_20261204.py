@@ -349,9 +349,18 @@ class SattyLauncher(unittest.TestCase):
         runtime = policy.split('profile satty-runtime ', 1)[1].split('\n}', 1)[0]
         self.assertIn('signal (receive) set=(term kill) peer=labwc-capture,', runtime)
         self.assertIn('signal (send) set=(chld) peer=labwc-capture,', runtime)
+        self.assertIn('__INSTALLER_PATH_DIR_USR__/bin/wl-copy rix,', runtime)
+        self.assertIn('__INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,', runtime)
+        self.assertIn('owner @{PROC}/@{pid}/{cmdline,mountinfo,mounts} r,', runtime)
         capture = policy.split('profile labwc-capture ', 1)[1].split('\n}', 1)[0]
         self.assertIn('signal (send) set=(term kill) peer={satty,satty-runtime},', capture)
         self.assertIn('signal (receive) set=(chld) peer={satty,satty-runtime},', capture)
+        self.assertIn('__INSTALLER_PATH_DIR_USR_LOCAL__/cuda-*/targets/*/lib/libOpenCL.so* mr,', capture)
+        self.assertIn('@{sys}/devices/system/node/ r,', capture)
+        satty_cfg = (TARGET / 'etc/skel-desktop/.config/satty/config.toml.tmpl').read_text()
+        self.assertIn('floating-hack = false', satty_cfg)
+        rc_xml = (TARGET / 'etc/skel-desktop/.config/labwc/rc.xml.tmpl').read_text()
+        self.assertIn('<windowRule identifier="org.satty.satty" serverDecoration="no" />', rc_xml)
         source = (TARGET / 'usr/local/bin/desktop/satty').read_text()
         self.assertIn('/bin/luajit -E', source)
         self.assertIn('C.close_range(3, 0xffffffff, 0)', source)

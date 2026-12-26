@@ -3,43 +3,100 @@
   "blocks": [
     {
       "type": "paragraph",
-      "text": "Super is usually the Windows/logo key. These are the managed defaults; locally changed Labwc bindings take precedence."
+      "text": "`Super` refers to the Windows / Meta / logo key. These are the managed Labwc defaults configured in `~/.config/labwc/rc.xml`; local edits take effect after choosing **Reconfigure** from the desktop menu."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Launchers & system menus"
     },
     {
       "type": "list",
       "items": [
-        "Super+Return: terminal.",
-        "Super+D or Super+Space: application launcher.",
-        "Alt+Tab / Alt+Shift+Tab: next / previous window in the current workspace.",
-        "Super+L or Ctrl+L: lock the desktop.",
-        "Menu key: desktop menu.",
-        "Super+N: text editor."
+        "`Super` (tap release) or `XF86Launch3`: open the categorized Application Main Menu (`labwc-main-menu`).",
+        "`Super+D`, `Super+Space`, `Ctrl+Alt+Space`, or `Super+S`: open the Fuzzel application launcher (`labwc-run`).",
+        "`Super+Alt` or `Ctrl+Alt+M` (or `XF86Launch1`): open **Computer Management**.",
+        "`Menu` key (or right-click empty desktop): open the Labwc root desktop menu.",
+        "`Super+Shift+P` or `XF86Battery`: open the Power menu.",
+        "`Super+Shift+O`: refresh Wayland outputs (`labwc-output-watch --refresh`).",
+        "`Super+Shift+D`: restart Crystal Dock (`crystal-dock.service`)."
       ]
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Help shortcuts"
+      "text": "Windows, Taskview & workspaces"
     },
     {
       "type": "list",
       "items": [
-        "Ctrl+K / Ctrl+L within Help: global search; type a phrase, then press Enter. Escape in search clears the query.",
-        "Alt+Left / Alt+Right: back / forward. Alt+Home: home.",
-        "Ctrl+F: find in the current article; Enter advances, Previous and Next move between matches, and Escape closes finding.",
-        "Ctrl+D: add or remove a bookmark. Ctrl++ / Ctrl+-: adjust reading size.",
-        "Tab / Shift+Tab: move between controls and links. Enter or Space: activate.",
-        "Ctrl+C: copy selected article text or code. F1: shortcuts. Ctrl+Q / Ctrl+W: close Help."
+        "`Alt+Tab` / `Alt+Shift+Tab`: cycle forward / backward through windows on the current workspace (native Labwc Taskview thumbnail OSD).",
+        "`Super+Left` / `Super+Right`: snap window to left or right half of screen.",
+        "`Super+Up` / `Super+Down`: toggle maximize / unmaximize window.",
+        "`Super+Shift+F`: toggle fullscreen.",
+        "`Super+Q`: close focused window. `Super+Shift+Q`: log out (`labwc-logout`).",
+        "`Super+Scroll Up` / `Super+Scroll Down`: switch to the previous or next workspace."
       ]
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Where bindings live"
+      "text": "Everyday applications & tools"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`Super+Return`, `Super+T`, or `Ctrl+Alt+T`: launch favorite terminal (`Foot`).",
+        "`Super+F` or `Ctrl+Alt+F`: launch Thunar file manager.",
+        "`Super+B` or `Ctrl+Alt+B`: launch favorite browser.",
+        "`Super+N`: launch L3afpad text editor. `Ctrl+Alt+N`: open `micro` in terminal.",
+        "`Super+E` / `Ctrl+Alt+E`: email client. `Super+P` / `Ctrl+Alt+P`: password manager. `Super+M` / `Ctrl+Alt+S`: music. `Super+C` / `Ctrl+Alt+C`: Qalculate. `Super+O` / `Ctrl+Alt+O`: sync tool."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Screenshots, annotation, audio, Whisper & locking"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`Print`: full-screen screenshot (`labwc-capture screenshot-full`).",
+        "`Shift+Print`: region screenshot opened in Satty (`labwc-capture screenshot-box`).",
+        "`Super+W` or `Ctrl+Alt+W`: toggle **Wayscriber** screen annotation overlay.",
+        "`Super+R`, `Ctrl+Alt+R`, or `Super+<`: toggle **Whisper** local voice recording (when Whisper is installed).",
+        "`Super+A` or `Ctrl+Alt+A`: open audio control. `Ctrl+Super`, `Ctrl+Alt+X`, or `XF86AudioMicMute`: toggle microphone mute.",
+        "`Super+F5` / `Super+F6` (or `XF86MonBrightnessDown` / `Up`): adjust display brightness.",
+        "`Super+L`, `Ctrl+L`, or `XF86ScreenSaver`: lock the desktop. `Ctrl+Super+L`: toggle idle/sleep inhibition."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Offline Help manual shortcuts"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`Ctrl+K` or `Ctrl+L`: focus global guide search (`Enter` opens the first result; `Escape` clears).",
+        "`Alt+Left` / `Alt+Right`: navigate reading history back / forward. `Alt+Home`: return Home.",
+        "`Ctrl+F`: find text inside the current guide (`Enter` / Next / Previous; `Escape` closes).",
+        "`Ctrl+D`: toggle bookmark. `Ctrl++` / `Ctrl+-`: adjust text size. `Ctrl+C`: copy selection.",
+        "`F1`: open shortcut summary. `Ctrl+Q` / `Ctrl+W`: close Help."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Customizing bindings"
+    },
+    {
+      "type": "code",
+      "text": "cp ~/.config/labwc/rc.xml ~/.config/labwc/rc.xml.bak\nlabwc-terminal --micro ~/.config/labwc/rc.xml\nlabwc --reconfigure"
     },
     {
       "type": "paragraph",
-      "text": "Labwc reads ~/.config/labwc/rc.xml. Make a private backup before manual editing. Keep well-formed XML and use the existing Reconfigure menu action after a deliberate change. If a shortcut conflicts inside an application, use the desktop menu instead."
+      "text": "Always keep a backup before editing `~/.config/labwc/rc.xml` and ensure valid XML syntax before reconfiguring."
     }
   ]
 }

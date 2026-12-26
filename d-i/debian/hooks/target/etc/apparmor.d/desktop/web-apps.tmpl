@@ -537,7 +537,13 @@ profile labwc-webapp-manager __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-webapp-m
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc/web-apps/ rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc/web-apps/** rwkl,
 
-  # Session D-Bus strictly scoped to labwc-webapp-manager.service activation + FileChooser/Settings portals
+  # Session D-Bus strictly scoped to bus discovery, labwc-webapp-manager.service activation + FileChooser/Settings portals
+  dbus (send)
+    bus=session
+    path=/org/freedesktop/DBus
+    interface=org.freedesktop.DBus
+    member={Hello,RequestName,ReleaseName,ListActivatableNames,GetNameOwner,AddMatch,RemoveMatch}
+    peer=(name=org.freedesktop.DBus),
   dbus (send, receive)
     bus=session
     peer=(name=org.freedesktop.systemd1),

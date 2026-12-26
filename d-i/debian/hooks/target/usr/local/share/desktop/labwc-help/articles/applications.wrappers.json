@@ -3,64 +3,47 @@
   "blocks": [
     {
       "type": "paragraph",
-      "text": "Desktop wrappers give common applications one reviewed launch path. They set the session environment, keep terminal and application lifetimes attached to the owning user service, and pass arguments as an array instead of through a shell."
+      "text": "Desktop wrappers provide a single reviewed launch path for applications, terminals, menus, and Help. They enforce session ownership, attach processes to transient user units in `app.slice`, sanitize environment variables, and pass arguments strictly as argv arrays with zero shell interpolation."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Launch a native Wayland application"
+      "text": "Common wrapper commands"
     },
     {
       "type": "code",
-      "text": "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app thunar.desktop --\n__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-terminal --micro ~/.config/wayscriber/config.toml\n__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-help --topic desktop.waybar"
+      "text": "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app thunar.desktop --\n__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-terminal --micro ~/.config/wayscriber/config.toml\n__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-help --topic desktop.waybar\n__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-main-menu\n__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-main-menu --debug=gtk\n__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-main-menu --debug=wayland-graphics"
     },
     {
       "type": "paragraph",
-      "text": "Use labwc-app with a registered desktop ID for named applications, or an explicit generic family and mode for other programs. A desktop entry supplies its own identity using %k; no second identity is required. Keep file arguments explicit after --. The launcher does not interpret a command string as shell code."
+      "text": "Use `labwc-app` with a registered desktop ID for named applications (configured under `/etc/labwc/managed-apps/applications.d/`). Keep file operands explicit after `--`. For complete per-application sandbox, GPU, mount, portal, and network settings, see [Managed Applications & Lua Policy](help:applications.managed). For isolated WPE Web Apps, see [Web Apps & WPE WebKit Runtime](help:applications.webapps)."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Managed Help and single-instance activation"
+      "text": "Managed Help & single-instance activation"
     },
     {
       "type": "paragraph",
-      "text": "The public Help command is a LuaJIT wrapper that passes fixed arguments and activation inputs directly to the native session dispatcher. The dispatcher allocates a detached user service in app.slice; the native payload gate transfers control to the installed Help executable under its application profile. The GTK reader uses one application identity per desktop session. A second request can forward its topic to the existing reader and exit without starting another content or state owner. The installed reader and its release verification use native code rather than the retired Python Help package."
-    },
-    {
-      "type": "paragraph",
-      "text": "The supported Help launch modes are auto, launch, intel and nvidia, subject to the installed graphics policy. Temporary and pure-privacy modes are not accepted for Help. No GPG credential admission is required for this offline reader. A successful detached submission does not prove that the window appeared or that its state was saved."
+      "text": "The public `labwc-help` command is a LuaJIT wrapper forwarding validated arguments to the native session dispatcher (`labwc-session-dispatch`), which starts `labwc-help-gtk` in `app.slice` under the enforcing `labwc-help-ui` AppArmor profile. One GTK4/libadwaita instance serves the session; subsequent `labwc-help --topic <id>` requests activate and navigate the existing window cleanly."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Use the application menu"
-    },
-    {
-      "type": "code",
-      "text": "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-main-menu\n__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-main-menu --debug=gtk\n__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-main-menu --debug=wayland-graphics"
-    },
-    {
-      "type": "paragraph",
-      "text": "The main menu groups desktop entries and keeps fixed actions such as Terminal, Files, Help and Desktop Settings separate from application discovery. Diagnostic profiles create a bounded local report for the selected application."
-    },
-    {
-      "type": "heading",
-      "level": 2,
-      "text": "Keep the launch path reviewable"
+      "text": "Safe wrapper habits"
     },
     {
       "type": "list",
       "items": [
-        "Prefer the menu or the documented wrapper for the application.",
-        "Inspect a desktop entry and its arguments before opening an unfamiliar program.",
-        "Keep private data out of diagnostic reports and copied commands.",
-        "Use the existing service action when a wrapper reports an unavailable or uncertain result."
+        "Prefer the application menu or documented `labwc-*` wrapper rather than calling raw unconfined binaries.",
+        "Use `--debug=gtk` or `--debug=wayland-graphics` on `labwc-main-menu` to capture bounded local diagnostics without disabling confinement.",
+        "Inspect desktop entries and arguments before opening untrusted files.",
+        "Keep credentials and private paths out of diagnostic reports."
       ]
     },
     {
       "type": "warning",
-      "text": "Do not replace a wrapper with shell -c, arbitrary environment overrides or a global Xwayland switch. Private-display diagnostics do not authorize a new application launch route."
+      "text": "Do not replace a wrapper with `sh -c`, arbitrary `GTK_THEME` or `LD_PRELOAD` overrides, or a global Xwayland switch. Private-display diagnostics do not authorize alternate launch paths."
     }
   ]
 }

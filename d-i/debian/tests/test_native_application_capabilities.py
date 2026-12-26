@@ -303,7 +303,7 @@ class NativeApplicationCapabilities(unittest.TestCase):
         return ast.unparse(ast.fix_missing_locations(tree)).encode('utf-8')
 
     @staticmethod
-    def add_fixture_profile(source, original, new, *, browser_proxy=False, gpg=True):
+    def add_fixture_profile(source, original, new, *, browser_proxy=False, gpg=False):
         source = source.decode('ascii')
         start = source.index('    {\n      id = "' + original + '",')
         end = source.index('    },', start) + len('    },')
@@ -314,6 +314,8 @@ class NativeApplicationCapabilities(unittest.TestCase):
             row = row.replace('browser_proxy = true', 'browser_proxy = false')
         if gpg:
             row = row.replace('gpg = false', 'gpg = true')
+        else:
+            row = row.replace('gpg = true', 'gpg = false')
         return (source[:end] + '\n' + row + source[end:]).encode('ascii')
 
     def test_future_literal_application_needs_no_core_family_allowlist(self):
@@ -594,7 +596,11 @@ for profile in applicationProfiles:
 let privacy = buildLaunchPlan(scopeManaged, "qbittorrent", modePurePrivacy, context)
 require(selectedNetworkId(privacy) == "qbittorrent")
 let codePrivacy = buildLaunchPlan(scopeManaged, "code", modePurePrivacy, context)
-require(requiredResources(codePrivacy) == {needPrimaryGpg, needWorkspace})
+require(requiredResources(codePrivacy) == {needWorkspace})
+let bitwardenPrivacy = buildLaunchPlan(scopeManaged, "bitwarden", modePurePrivacy, context)
+require(requiredResources(bitwardenPrivacy) == {needPrimaryGpg})
+let keepass = buildLaunchPlan(scopeManaged, "keepassxc", modeLaunch, context)
+require(needPrimaryGpg in requiredResources(keepass))
 let torrent = buildLaunchPlan(scopeManaged, "qbittorrent", modeLaunch, context)
 require(selectedLifecycle(torrent) == lifecycleDedicated)
 require(selectedNetwork(torrent) == selectedNetwork(privacy))
@@ -624,6 +630,7 @@ require(needUsbHotplug in requiredResources(chromium))
 require(needHidraw in requiredResources(chromium))
 require(needDevops notin requiredResources(chromium))
 let ledger = buildLaunchPlan(scopeManaged, "ledger-live", modeLaunch, context)
+require(needPrimaryGpg in requiredResources(ledger))
 require(needUsb in requiredResources(ledger))
 require(needUsbHotplug in requiredResources(ledger))
 require(needHidraw in requiredResources(ledger))

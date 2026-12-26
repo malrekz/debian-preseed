@@ -8,8 +8,8 @@ import child_runner, native_serialization
 
 const
   unit = "labwc-tomat-break-overlay.service"
+  compositorUnit = "labwc-compositor.service"
   systemctl = "__INSTALLER_PATH_DIR_USR__/bin/systemctl"
-  labwc = "__INSTALLER_PATH_DIR_USR__/bin/labwc"
   dispatch = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-session-dispatch"
   hook = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-tomat-hook"
   surface = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-tomat-surface"
@@ -354,8 +354,11 @@ proc invoke(ctx:Context; argv:seq[string]; milliseconds,maximum:int; deadline:in
 
 proc checked(ctx:Context; argv:seq[string]; milliseconds:int; deadline:int64;
              allowed:openArray[int]; cancel:Cancelled=nil) =
-  require(ctx.invoke(argv,milliseconds,4096,deadline,cancel).status in allowed,
-    "managed overlay command failed")
+  let res=ctx.invoke(argv,milliseconds,4096,deadline,cancel)
+  if res.status notin allowed:
+    let detail=res.errors.strip()
+    invalid(if detail.len>0: "managed overlay command failed: " & detail[0..<min(detail.len,256)]
+            else: "managed overlay command failed")
 
 proc unitName(app,nonce:string):string =
   require(appId(app) and validNonce(nonce),"invalid break app identity")
@@ -428,7 +431,10 @@ proc reloadLayout(ctx:Context; deadline:int64; cancel:Cancelled=nil) =
   if present(ctx.runtime,"labwc-session-closing") or ctx.display.len==0: return
   if not present(ctx.runtime,ctx.display): return
   require(isSocket(ctx.runtime,ctx.display.cstring)==1,"invalid Wayland reload socket")
-  ctx.checked(@[labwc,"--reconfigure"],3000,deadline,[0],cancel)
+  # Reload the compositor through its systemd user unit rather than `labwc --reconfigure`,
+  # because LABWC_PID is intentionally absent from managed transient services.
+  ctx.checked(@[systemctl,"--user","--quiet","kill","--kill-whom=main","--signal=SIGHUP",
+    compositorUnit],3000,deadline,[0],cancel)
 
 proc replaceLayout(ctx:Context; before,after:string; deadline:int64; cancel:Cancelled=nil) =
   var dir=configDir(ctx,"labwc")

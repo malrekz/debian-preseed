@@ -79,12 +79,31 @@ proc grammarFixtures() =
   let positive: array[Grammar, string] = [
     "rgba(1, 2, 3, 0.5)", "#11223344", "#123456", "#80112233",
     "#11223344", "over #11223344", "11223344", "112233", "#112233@0.5",
-    "112233", "11223344", "0.5", "1", "#112233"]
+    "112233", "11223344", "0.5", "1", "#112233",
+    "waybar-status-outline-cycle", "waybar-button-outline-cycle",
+    "waybar-clock-outline-cycle", "waybar-active-outline-cycle"]
   for grammar in Grammar:
     doAssert lexicallyValid(grammar, positive[grammar]), GrammarNames[grammar]
     doAssert not lexicallyValid(grammar, positive[grammar] & "; bad")
     doAssert not lexicallyValid(grammar, positive[grammar] & "\n")
     doAssert not lexicallyValid(grammar, "")
+  doAssert lexicallyValid(gGtk3StatusAnim, "none")
+  doAssert lexicallyValid(gGtk3ButtonAnim, "none")
+  doAssert lexicallyValid(gGtk3ClockAnim, "none")
+  doAssert lexicallyValid(gGtk3ActiveAnim, "none")
+  doAssert lexicallyValid(gGtk3ActiveAnim, "waybar-button-outline-cycle")
+  doAssert not lexicallyValid(gGtk3StatusAnim, "waybar-button-outline-cycle")
+  doAssert not lexicallyValid(gGtk3ButtonAnim, "waybar-clock-outline-cycle")
+  doAssert not lexicallyValid(gGtk3ClockAnim, "waybar-status-outline-cycle")
+  doAssert not lexicallyValid(gGtk3ActiveAnim, "waybar-status-outline-cycle")
+  doAssert animationEnabledValue({gGtk3StatusAnim}) == "waybar-status-outline-cycle"
+  doAssert animationEnabledValue({gGtk3ButtonAnim}) == "waybar-button-outline-cycle"
+  doAssert animationEnabledValue({gGtk3ClockAnim}) == "waybar-clock-outline-cycle"
+  doAssert animationEnabledValue({gGtk3ActiveAnim}) == "waybar-button-outline-cycle"
+  doAssert animationCustomValue({gGtk3ActiveAnim}) == "waybar-active-outline-cycle"
+  doAssert animationHasCustomMode({gGtk3ActiveAnim})
+  doAssert not animationHasCustomMode({gGtk3ButtonAnim})
+  doAssert not animationHasCustomMode({gGtk3StatusAnim})
   doAssert lexicallyValid(gGtk3, "mix(@selected, #112233, 0.5)")
   doAssert not lexicallyValid(gGtk3, "mix(@selected, #112233, 0.5))")
   doAssert not lexicallyValid(gGtk3, "#11223344")
@@ -113,6 +132,7 @@ proc captureFixture(raw: string): string =
       of "rgba": "rgba(1, 2, 3, 0.5)"
       of "alpha", "decimal": "0.5"
       of "mako-progress": "over #11223344"
+      of "animation-toggle": "none"
       else: raise newException(DataError, "unknown fixture field kind")
     field["default"] = newJString(value)
     for m in field["mappings"].items:
@@ -219,6 +239,9 @@ proc keyFileFixtures(reg: Registry) =
         of fkAlpha, fkDecimal: "0.75"
         of fkMakoProgress: "over #aabbccdd"
         of fkRgba: "rgba(10, 20, 30, 0.75)"
+        of fkAnimation:
+    if animationHasCustomMode(field.grammars): animationCustomValue(field.grammars)
+    else: animationEnabledValue(field.grammars)
       expected = expected.replace(m.tokens[0], value)
       edits[field.key] = value
       inc count
@@ -255,8 +278,8 @@ proc keyFileFixtures(reg: Registry) =
         discard renderKeyFile(reg, parseKeyDocument(id, sameSection), anchors, edits)
   doAssert count == 163
 
-proc fixtureValue(kind: FieldKind): string =
-  case kind
+proc fixtureValue(field: Field): string =
+  case field.kind
   of fkHash6, fkTextColor: "#aabbcc"
   of fkHash8: "#aabbccdd"
   of fkHex6, fkSwaylockRgb: "aabbcc"
@@ -264,6 +287,9 @@ proc fixtureValue(kind: FieldKind): string =
   of fkAlpha, fkDecimal: "0.75"
   of fkMakoProgress: "over #aabbccdd"
   of fkRgba: "rgba(10, 20, 30, 0.75)"
+  of fkAnimation:
+    if animationHasCustomMode(field.grammars): animationCustomValue(field.grammars)
+    else: animationEnabledValue(field.grammars)
 
 proc sourceFile(id: TargetId): string =
   let path = Targets[id].path
@@ -315,7 +341,7 @@ proc syntheticImages(reg: Registry; id: TargetId; authored: string):
       let m = field.mappings[reference.mappingIndex]
       doAssert authored[start ..< stop] == m.tokens[m.tokenIndex]
       before = field.defaultValue
-      after = fixtureValue(field.kind)
+      after = fixtureValue(field)
       inc seen
     beforeEdits.add(ByteEdit(span: (start, stop), value: before))
     afterEdits.add(ByteEdit(span: (start, stop), value: after))
@@ -332,7 +358,7 @@ proc fullAdapterFixtures(reg: Registry) =
   var counts: array[4, int]
   var fuzzel, greeter, waybarJson, svg, cssTarget: TargetId
   for field in reg.fields:
-    updates[field.key] = fixtureValue(field.kind)
+    updates[field.key] = fixtureValue(field)
     defaults[field.key] = field.defaultValue
   for id in low(TargetId) .. high(TargetId):
     sources[id] = readFile(sourceFile(id))
@@ -353,8 +379,8 @@ proc fullAdapterFixtures(reg: Registry) =
     if not Targets[id].privileged:
       for variant in [internalVariant, externalVariant]:
         inputs.add(TargetInput(target: id, variant: variant, status: inputAbsent))
-  doAssert counts == [163, 460, 31, 2]
-  doAssert inputs.len == 119
+  doAssert counts == [163, 572, 31, 2]
+  doAssert inputs.len == 122
   let anchors = compileAnchors(reg, sources)
   let initial = buildSnapshot(reg, anchors, inputs)
   var expected = initTable[string, FieldObservation]()
@@ -366,7 +392,7 @@ proc fullAdapterFixtures(reg: Registry) =
   let noOp = planFields(reg, anchors, initial, defaults, expected)
   doAssert noOp.noChanges and noOp.affected == {} and not noOp.dockQuiescence
   let plan = planFields(reg, anchors, initial, updates, expected)
-  doAssert plan.userChanges.len == 39 and plan.greeterUpdates.len == 99
+  doAssert plan.userChanges.len == 40 and plan.greeterUpdates.len == 99
   doAssert plan.dockQuiescence and plan.affected == {low(ComponentId) .. high(ComponentId)}
   for change in plan.userChanges:
     doAssert change.variant == baseVariant and not Targets[change.target].privileged
@@ -526,8 +552,8 @@ proc main() =
   doAssert catalog.icons.len == 20 and catalog.pointers.len == 20
   let authored = loadRegistry(authoredRaw, authoredRegistryFixture)
   doAssert not authored.captured
-  doAssert authored.fields.len == 589 and authored.components.len == 10
-  doAssert authored.authoredMappings == 701 and authored.duplicateMappings == 33
+  doAssert authored.fields.len == 632 and authored.components.len == 10
+  doAssert authored.authoredMappings == 801 and authored.duplicateMappings == 33
   doAssert authored.byComponent[cGreeter].len == 99
   var lines, mappings = 0
   for id in low(TargetId) .. high(TargetId):
@@ -537,7 +563,7 @@ proc main() =
       doAssert Targets[id].owner == cTaskview
     for reference in authored.byTarget[id]:
       doAssert authored.fields[reference.fieldIndex].component == Targets[id].owner
-  doAssert lines == 661 and mappings == 668
+  doAssert lines == 761 and mappings == 768
   rejects:
     discard loadRegistry(authoredRaw)
   let captured = loadRegistry(captureFixture(authoredRaw))

@@ -143,6 +143,126 @@ proc renderFixtures(catalog: Catalog; defaults: InstalledDefaults) =
   doAssert renderPaletteCss(id, styled, stylesheet, some(p), glow = true) == styled
   doAssert renderPaletteCss(id, styled, stylesheet, none(Palette), glow = false) == stylesheet
 
+  # Waybar presets recolor 4-edge animation keyframes with distinct palette hues
+  # and toggle animation-name according to each preset's hover animation mode.
+  var seenModes: set[WaybarHoverAnimation]
+  for entry in catalog.profiles:
+    seenModes.incl(entry.waybarHoverAnimation)
+  doAssert seenModes == {whaNone, whaStatus, whaAll}
+  let pStatus = profile(catalog, "midnight-slate")
+  let pAll = profile(catalog, "aurora-violet")
+  let pNone = profile(catalog, "inkstone")
+  doAssert pStatus.waybarHoverAnimation == whaStatus
+  doAssert pAll.waybarHoverAnimation == whaAll
+  doAssert pNone.waybarHoverAnimation == whaNone
+  let kfCss = "@keyframes waybar-button-outline-cycle {\n" &
+    "  0% {\n" &
+    "    box-shadow: inset 2px 0 0 0 rgba(255, 104, 196, 0.99),\n" &
+    "                inset 0 2px 0 0 rgba(87, 213, 255, 0.99),\n" &
+    "                inset -2px 0 0 0 rgba(255, 205, 92, 0.99),\n" &
+    "                inset 0 -2px 0 0 rgba(145, 117, 255, 0.99);\n" &
+    "  }\n" &
+    "  25% {\n" &
+    "    box-shadow: inset 2px 0 0 0 rgba(87, 213, 255, 0.99),\n" &
+    "                inset 0 2px 0 0 rgba(255, 205, 92, 0.99),\n" &
+    "                inset -2px 0 0 0 rgba(145, 117, 255, 0.99),\n" &
+    "                inset 0 -2px 0 0 rgba(255, 104, 196, 0.99);\n" &
+    "  }\n" &
+    "}\n"
+  let commonId = target("waybar/style-common.css")
+  let kfStyled = renderPaletteCss(commonId, kfCss, kfCss, some(pAll), glow = true)
+  let anim = animationColors(pAll)
+  for shade in anim:
+    let rgb = channels(shade)
+    doAssert kfStyled.contains("rgba(" & $rgb[0] & ", " & $rgb[1] & ", " & $rgb[2] & ", 0.99)")
+  doAssert renderPaletteCss(commonId, kfStyled, kfCss, some(pAll), glow = true) == kfStyled
+  doAssert renderPaletteCss(commonId, kfStyled, kfCss, none(Palette), glow = false) == kfCss
+
+  let menuCss = "box:hover > #custom-launcher, #custom-launcher:hover {\n" &
+    "  background: rgba(70, 40, 112, 0.65);\n" &
+    "  animation-name: none;\n" &
+    "}\n" &
+    "box:hover > #custom-launcher.active, #custom-launcher.active:hover, #custom-launcher.active {\n" &
+    "  background: rgba(70, 40, 112, 0.65);\n" &
+    "  animation-name: none;\n" &
+    "}\n"
+  let menuId = target("waybar/style/menu.css")
+  let menuAll = renderPaletteCss(menuId, menuCss, menuCss, some(pAll), glow = true)
+  doAssert menuAll.contains("animation-name: waybar-active-outline-cycle;")
+  doAssert menuAll.contains("animation-name: waybar-button-outline-cycle;")
+  doAssert renderPaletteCss(menuId, menuAll, menuCss, some(pAll), glow = true) == menuAll
+  let menuStatus = renderPaletteCss(menuId, menuAll, menuCss, some(pStatus), glow = true)
+  doAssert menuStatus.count("animation-name: none;") == 2
+  doAssert renderPaletteCss(menuId, menuAll, menuCss, none(Palette), glow = false) == menuCss
+
+  let activeKfCss = "@keyframes waybar-active-outline-cycle {\n" &
+    "  0% {\n" &
+    "    box-shadow: inset 2px 0 0 0 rgba(167, 139, 250, 0.99),\n" &
+    "                inset 0 2px 0 0 rgba(56, 239, 219, 0.99),\n" &
+    "                inset -2px 0 0 0 rgba(110, 231, 183, 0.99),\n" &
+    "                inset 0 -2px 0 0 rgba(251, 191, 36, 0.99);\n" &
+    "  }\n" &
+    "}\n"
+  let activeKfStyled = renderPaletteCss(commonId, activeKfCss, activeKfCss, some(pAll), glow = true)
+  for shade in activeAnimationColors(pAll):
+    let rgb = channels(shade)
+    doAssert activeKfStyled.contains("rgba(" & $rgb[0] & ", " & $rgb[1] & ", " & $rgb[2] & ", 0.99)")
+  doAssert renderPaletteCss(commonId, activeKfStyled, activeKfCss, none(Palette), glow = false) == activeKfCss
+
+  let cpuCss = "#cpu:hover, #cpu:active {\n" &
+    "  animation-name: waybar-status-outline-cycle;\n" &
+    "}\n"
+  let cpuId = target("waybar/style/cpu.css")
+  let cpuAll = renderPaletteCss(cpuId, cpuCss, cpuCss, some(pAll), glow = true)
+  doAssert cpuAll.contains("animation-name: waybar-status-outline-cycle;")
+  doAssert waybarTargetActiveAnimation(cpuId, whaAll) == ""
+  doAssert renderPaletteCss(cpuId, cpuAll, cpuCss, none(Palette), glow = false) == cpuCss
+
+  let systemCss = "#quick-controls:hover #custom-system,\n" &
+    "#quick-controls.expanded #custom-system {\n" &
+    "  animation-name: none;\n" &
+    "}\n" &
+    "#quick-controls box:hover > #custom-system, #quick-controls #custom-system:hover {\n" &
+    "  animation-name: none;\n" &
+    "}\n" &
+    "#quick-controls.expanded box:hover > #custom-system, #quick-controls.expanded #custom-system {\n" &
+    "  animation-name: none;\n" &
+    "}\n"
+  let systemId = target("waybar/style/system.css")
+  let systemAll = renderPaletteCss(systemId, systemCss, systemCss, some(pAll), glow = true)
+  doAssert systemAll.count("animation-name: waybar-active-outline-cycle;") == 2
+  doAssert systemAll.count("animation-name: waybar-button-outline-cycle;") == 1
+  doAssert renderPaletteCss(systemId, systemAll, systemCss, none(Palette), glow = false) == systemCss
+
+  let audioCss = "#pulseaudio:hover, #pulseaudio:active {\n" &
+    "  background: rgba(27, 48, 67, 0.98);\n" &
+    "  animation-name: waybar-status-outline-cycle;\n" &
+    "}\n"
+  let audioId = target("waybar/style/audio.css")
+  let audioNone = renderPaletteCss(audioId, audioCss, audioCss, some(pNone), glow = true)
+  doAssert audioNone.contains("animation-name: none;")
+  doAssert renderPaletteCss(audioId, audioNone, audioCss, some(pStatus), glow = true).contains("animation-name: waybar-status-outline-cycle;")
+  doAssert renderPaletteCss(audioId, audioNone, audioCss, none(Palette), glow = false) == audioCss
+
+  let clockCss = "window#waybar.internal #clock:hover, window#waybar.internal #clock:active {\n" &
+    "  box-shadow: inset 0 0 0 2px rgba(190, 148, 247, 0.96);\n" &
+    "  animation-name: waybar-clock-outline-cycle;\n" &
+    "}\n"
+  let clockId = target("waybar/style/clock.css")
+  let clockNone = renderPaletteCss(clockId, clockCss, clockCss, some(pNone), glow = true)
+  doAssert clockNone.contains("animation-name: none;")
+  doAssert renderPaletteCss(clockId, clockNone, clockCss, some(pAll), glow = true).contains("animation-name: waybar-clock-outline-cycle;")
+  doAssert renderPaletteCss(clockId, clockNone, clockCss, none(Palette), glow = false) == clockCss
+
+  let taskviewCss = "box:hover > #custom-window-switcher, #custom-window-switcher:hover {\n" &
+    "  background: rgba(66, 39, 108, 0.98);\n" &
+    "  animation-name: none;\n" &
+    "}\n"
+  let taskviewId = target("waybar/style/taskview.css")
+  let tvAll = renderPaletteCss(taskviewId, taskviewCss, taskviewCss, some(pAll), glow = true)
+  doAssert tvAll.contains("animation-name: waybar-button-outline-cycle;")
+  doAssert renderPaletteCss(taskviewId, tvAll, taskviewCss, none(Palette), glow = false) == taskviewCss
+
   # A small independent expected-image inventory tests the planner contract;
   # the production loader still insists on the complete captured inventory.
   var captured = defaults

@@ -510,7 +510,11 @@ class Context:
             command = ["__INSTALLER_PATH_DIR_USR__/bin/systemd-run", "--user", "--quiet", f"--unit={UNIT}",
                        "--service-type=exec", "--expand-environment=no"]
             command += ["--property=" + prop for prop in PROPERTIES]
-            command += ["--setenv=" + key + "=" + value for key, value in self.env.items()]
+            daemon_env = dict(self.env)
+            display = os.environ.get("WAYLAND_DISPLAY", "")
+            if re.fullmatch(r"wayland-[0-9]+", display):
+                daemon_env["WAYLAND_DISPLAY"] = display
+            command += ["--setenv=" + key + "=" + value for key, value in daemon_env.items()]
             # Deliberately NO --collect: failed units retain their start limit.
             # Successful final stop still collects this transient unit normally.
             command += ["--", TOMAT, "daemon", "run"]

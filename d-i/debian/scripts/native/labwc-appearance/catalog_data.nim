@@ -8,11 +8,13 @@ type
     prSurface, prSurfaceAlt, prHover, prPressed, prMuted, prDisabled,
     prSelectionText, prAccentHover, prAccentPressed, prBorder, prGlow,
     prShadow, prSuccess, prWarning, prError
+  WaybarHoverAnimation* = enum whaNone, whaStatus, whaAll
   IdentityLabel* = object
     id*, label*: string
   Palette* = object
     identity*: IdentityLabel
     background*, foreground*, accent*: Rgb
+    waybarHoverAnimation*: WaybarHoverAnimation
     roles*: array[PaletteRole, Rgb]
     ansi*: array[16, Rgb]
   QtStyle* = enum qtAdwaita, qtAdwaitaDark, qtBreeze, qtKvantum
@@ -47,6 +49,8 @@ const
     "border", "glow", "shadow", "success", "warning", "error", "ansi"]
   QtStyleNames*: array[QtStyle, string] =
     ["Adwaita", "Adwaita-Dark", "Breeze", "kvantum"]
+  WaybarHoverAnimationNames*: array[WaybarHoverAnimation, string] =
+    ["none", "status", "all"]
   ProfileComponents = ["fuzzel", "waybar", "taskview", "calendar-popup", "dock",
     "greeter", "terminal", "swaylock", "mako", "tomat"]
 
@@ -85,11 +89,21 @@ proc identityLabel(node: JsonNode): IdentityLabel =
     label: requireText(node["label"], 1, 256))
 
 proc palette(node: JsonNode): Palette =
-  exactKeys(node, ["id", "label", "background", "foreground", "accent", "roles"])
+  exactKeys(node, ["id", "label", "background", "foreground", "accent",
+    "waybar_hover_animation", "roles"])
   result.identity = identityLabel(node)
   result.background = rgb(node["background"])
   result.foreground = rgb(node["foreground"])
   result.accent = rgb(node["accent"])
+  let anim = requireText(node["waybar_hover_animation"], 1, 16)
+  var animFound = false
+  for candidate in WaybarHoverAnimation:
+    if anim == WaybarHoverAnimationNames[candidate]:
+      result.waybarHoverAnimation = candidate
+      animFound = true
+      break
+  if not animFound:
+    invalid("unknown Waybar hover animation preset mode")
   let roles = node["roles"]
   exactKeys(roles, AllRoleNames)
   for role in PaletteRole:

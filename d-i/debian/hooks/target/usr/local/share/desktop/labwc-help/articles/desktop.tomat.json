@@ -3,51 +3,56 @@
   "blocks": [
     {
       "type": "paragraph",
-      "text": "Tomat provides managed focus sessions, pauses, breaks and a Waybar status control. The popup menu starts a reviewed preset, pauses or resumes the current session, skips a break, stops the session, and opens Tomat settings."
+      "text": "**Tomat** provides managed Pomodoro focus sessions, short and long breaks, Waybar status controls, optional MPRIS media pause, and a fullscreen GTK4 layer-shell **break overlay** that keeps focus breaks uninterrupted until the break completes or is skipped."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Session lifecycle"
+      "text": "Presets, controls, and reverse order"
+    },
+    {
+      "type": "list",
+      "items": [
+        "Click the Waybar Tomat indicator to start **25 / 5**, **50 / 10**, **90 / 15**, or **Custom** focus sessions, pause or resume, skip the current phase, stop the session, or open settings.",
+        "**Settings → Reverse (toggle)** swaps work and short-break durations for the three presets (`5 / 25`, `10 / 50`, `15 / 90`) on future starts without interrupting an active timer.",
+        "**Settings** also controls desktop notifications, sound alerts, and whether breaks display the fullscreen break overlay.",
+        "Closing the popup menu never stops an active timer; choose **Stop** explicitly to end the session."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Break overlay & break-owned applications"
     },
     {
       "type": "paragraph",
-      "text": "A session is owned by labwc-tomat.service in the user session and its break overlay is separate. Closing the menu does not stop an active session. Use Stop when you intend to end it; use Pause / Resume when you only need a temporary interruption."
+      "text": "When a break begins, `labwc-tomat` invokes the managed hook `/usr/local/libexec/labwc-tomat-hook`, which launches the fullscreen GTK4 break overlay (`labwc-tomat-overlay`) across outputs, optionally pauses currently playing MPRIS media, and can launch up to two configured break applications (by default **Calendar** and **Agenda**). When the break ends, skips, or stops, the hook closes the overlay and break-owned windows and restores only media players that were active when the break began."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "User TOML & administrator Lua configuration"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`~/.config/tomat/config.toml`: user-owned timer durations, notification/sound preferences, user break-overlay switch, and managed hook commands (edit via **Settings → Open config** or `labwc-terminal --micro ~/.config/tomat/config.toml`).",
+        "`/etc/labwc/managed-tomat/tomat.lua`: administrator break policy (`overlay`, `pause_media`, and `apps.break_phase` / `apps.long_break_phase` choosing zero, one, or two admitted apps such as `\"calix\"` and `\"agenda\"`).",
+        "`/etc/labwc/managed-tomat/overlay.lua`: presentation controls (`layout`, `show_title`, `show_countdown`, `show_help`, `title_break`, `title_long_break`). Colors and opacity are owned by [Desktop Appearance & Themes](help:desktop.appearance)."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Inspecting service status and hook logs"
     },
     {
       "type": "code",
-      "text": "systemctl --user status labwc-tomat.service --no-pager"
+      "text": "systemctl --user status labwc-tomat.service --no-pager\njournalctl --user -b -u labwc-tomat.service -n 80 --no-pager\njournalctl -k -b -g apparmor -n 40 --no-pager"
     },
     {
-      "type": "heading",
-      "level": 2,
-      "text": "Notifications and overlays"
-    },
-    {
-      "type": "paragraph",
-      "text": "Tomat notification, sound and overlay settings are session preferences. If a break is not visible, check the Waybar status and the notification quiet mode before starting another session. Do not run a second timer daemon to work around a missing notification."
-    },
-    {
-      "type": "heading",
-      "level": 2,
-      "text": "Presets and break behavior"
-    },
-    {
-      "type": "paragraph",
-      "text": "Start session offers 25 / 5, 50 / 10, 90 / 15 and Custom. Settings → Reverse (toggle) swaps work and short-break durations for the three presets; the next popup shows 5 / 25, 10 / 50 and 15 / 90. Toggle again to restore the normal order. The choice is saved per user and applies to newly started presets without restarting the current timer. Custom keeps its explicit duration choices. Presets retain the configured long break and session count. Settings also exposes notification, sound and break-overlay switches. Open config edits ~/.config/tomat/config.toml; keep valid TOML and the managed hook commands."
-    },
-    {
-      "type": "paragraph",
-      "text": "A managed break can cover the desktop using the custom GTK4 overlay, pause currently playing MPRIS media, and open the selected managed applications for the break duration. The default pair is Calendar and Agenda. Ending, stopping or skipping the break releases its overlay and break-owned windows; cleanup attempts to restore only the media recorded at break start. Use the visible Stop action to end a session before troubleshooting its configuration."
-    },
-    {
-      "type": "heading",
-      "level": 2,
-      "text": "Managed break configuration"
-    },
-    {
-      "type": "paragraph",
-      "text": "Administrators can select zero, one or two admitted applications separately for short and long breaks in /etc/labwc/managed-tomat/tomat.lua. The overlay.lua file controls title and help visibility. The existing TOML remains authoritative for timer durations and the user overlay switch. Desktop Appearance owns the overlay colors and presets; a newly started break reads the resulting stylesheet. Per-application transient arguments and bounded service preferences belong to the existing managed-applications Lua configuration."
+      "type": "warning",
+      "text": "Keep valid TOML and preserve the managed hook entries in `~/.config/tomat/config.toml`. Do not start a second unmanaged `tomat` daemon; always inspect `labwc-tomat.service` and AppArmor logs if a break overlay does not appear."
     }
   ]
 }

@@ -36,7 +36,10 @@ class AppearanceNativeCatalogFixtures(unittest.TestCase):
                  'selection_text', 'accent_hover', 'accent_pressed', 'border', 'glow',
                  'shadow', 'success', 'warning', 'error', 'ansi'}
         self.assertEqual(len({x['id'] for x in value['profiles']}), 42)
+        anim_modes = set()
         for profile in value['profiles']:
+            self.assertIn(profile.get('waybar_hover_animation'), {'none', 'status', 'all'})
+            anim_modes.add(profile['waybar_hover_animation'])
             self.assertEqual(set(profile['roles']), roles)
             self.assertEqual(len(profile['roles']['ansi']), 16)
             colors = [profile[x] for x in ('background', 'foreground', 'accent')]
@@ -44,6 +47,7 @@ class AppearanceNativeCatalogFixtures(unittest.TestCase):
             colors += profile['roles']['ansi']
             for color in colors:
                 self.assertRegex(color, r'^#[0-9a-f]{6}$')
+        self.assertEqual(anim_modes, {'none', 'status', 'all'})
         for key, count in (('icons', 42), ('pointers', 48)):
             groups = value[key]
             self.assertEqual(len(groups), 20)

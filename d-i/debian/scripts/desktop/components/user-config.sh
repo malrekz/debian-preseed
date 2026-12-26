@@ -215,6 +215,11 @@ if reconciled and cfg_path.is_file() and not cfg_path.is_symlink():
   run_in_target "configure primary account Tuta MIME defaults" \
     __INSTALLER_PATH_DIR_USR_SBIN__/runuser -u "$ACCOUNT_USERNAME" -- \
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-sync-application-launchers --tuta-mime "$ACCOUNT_USERNAME" "$ACCOUNT_HOME"
+  if [ -x "${TARGET_ROOT}${DIR_USR_LOCAL_BIN}/labwc-webapp" ]; then
+    run_in_target "seed predefined desktop web applications" \
+      __INSTALLER_PATH_DIR_USR_SBIN__/runuser -u "$ACCOUNT_USERNAME" -- \
+      "${DIR_USR_LOCAL_BIN}/labwc-webapp" seed-defaults
+  fi
   desktop_bootstrap_primary_account_gpg_key
   desktop_install_obsidian_repository
   desktop_install_browser_repository

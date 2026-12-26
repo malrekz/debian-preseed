@@ -28,6 +28,59 @@ const
   NameStart = {'a'..'z', 'A'..'Z', '_', '-'}
   Interactive = {selectedState, hoveredState, focusedState, pressedState}
   BackgroundProperties = ["background", "background-color", "background-image"]
+  WaybarAnimations = ["none", "waybar-status-outline-cycle",
+    "waybar-button-outline-cycle", "waybar-clock-outline-cycle",
+    "waybar-active-outline-cycle"]
+  WaybarActiveStyles = [
+    "waybar/style/menu.css", "waybar/style/workspaces.css",
+    "waybar/style/taskview.css", "waybar/style/apps.css",
+    "waybar/style/system.css"]
+  WaybarStatusStyles = [
+    "waybar/style/audio.css", "waybar/style/brightness.css",
+    "waybar/style/battery.css", "waybar/style/storage.css",
+    "waybar/style/cpu.css", "waybar/style/memory.css"]
+
+proc animationColors*(p: Palette): array[4, Rgb] =
+  ## Four distinct harmonic palette hues for rotating 4-edge Waybar outlines.
+  let r = p.roles
+  [r[prError], r[prGlow], r[prWarning], p.ansi[5]]
+
+proc activeAnimationColors*(p: Palette): array[4, Rgb] =
+  ## Four distinct harmonic palette hues for custom active Waybar outlines.
+  let r = p.roles
+  [p.accent, r[prAccentHover], r[prSuccess], p.ansi[6]]
+
+proc keyframeOffset(selector: string): int =
+  case selector.strip()
+  of "0%", "from", "100%", "to": 0
+  of "25%": 1
+  of "50%": 2
+  of "75%": 3
+  else: -1
+
+proc waybarTargetAnimation*(target: TargetId; mode: WaybarHoverAnimation): string =
+  let path = Targets[target].path
+  if not path.startsWith("waybar/style/"): return ""
+  if path == "waybar/style/clock.css":
+    return if mode in {whaStatus, whaAll}: "waybar-clock-outline-cycle" else: "none"
+  if path in WaybarStatusStyles:
+    return if mode in {whaStatus, whaAll}: "waybar-status-outline-cycle" else: "none"
+  if mode == whaAll: "waybar-button-outline-cycle" else: "none"
+
+proc waybarTargetActiveAnimation*(target: TargetId; mode: WaybarHoverAnimation): string =
+  let path = Targets[target].path
+  if path notin WaybarActiveStyles: return ""
+  if mode != whaAll: return "none"
+  "waybar-active-outline-cycle"
+
+proc isActiveAnimationRule(groups: SelectorInfo): bool =
+  ## Hover animation selectors carry :hover or :active on every group;
+  ## active-state animation selectors (.active / .expanded) have a group
+  ## without pointer hover/press states so active and hover toggles stay distinct.
+  for group in groups:
+    if (group.all * {hoveredState, pressedState}) == {}:
+      return true
+  false
 
 proc skipString(raw: string; cursor: var int) =
   let quote = raw[cursor]
@@ -70,7 +123,7 @@ proc statesLower(name: string; pseudo: bool): set[State] =
   case name
   of "active":
     result = if pseudo: {selectedState, pressedState} else: {selectedState}
-  of "checked", "selected", "suggested-action": result = {selectedState}
+  of "expanded", "checked", "selected", "suggested-action": result = {selectedState}
   of "hover": result = {hoveredState}
   of "focus", "focus-visible", "focus-within": result = {focusedState}
   of "critical", "urgent", "error", "shutdown", "recording": result = {alertState}
@@ -340,11 +393,44 @@ proc renderPaletteCss*(target: TargetId; raw, baseline: string;
       for i, token in entry.colors:
         if slice(source, token.span) != values[i]:
           edits.add(ByteEdit(span: token.span, value: values[i]))
+    var animReferences = initTable[string, seq[string]]()
+    for decl in cssDeclarations(baselineDoc):
+      if decl.property == "animation-name":
+        animReferences.mgetOrPut(decl.identity, @[]).add(slice(original, decl.value))
+    var animSeen = initTable[string, int]()
+    var animCounts = initTable[string, int]()
+    for decl in cssDeclarations(doc):
+      if decl.property == "animation-name" and animReferences.hasKey(decl.identity):
+        animCounts[decl.identity] = animCounts.getOrDefault(decl.identity) + 1
+    for decl in cssDeclarations(doc):
+      if decl.property != "animation-name" or not animReferences.hasKey(decl.identity):
+        continue
+      if animCounts[decl.identity] != animReferences[decl.identity].len:
+        invalid("ambiguous stylesheet reset animation occurrence")
+      let index = animSeen.getOrDefault(decl.identity)
+      animSeen[decl.identity] = index + 1
+      let expected = animReferences[decl.identity][index]
+      if slice(source, decl.value) != expected:
+        edits.add(ByteEdit(span: decl.value, value: expected))
   else:
     let p = palette.get()
     let rules = ruleInventory(doc, source, colors)
+    let anim = animationColors(p)
+    let activeAnim = activeAnimationColors(p)
     var selectors = initTable[string, SelectorInfo]()
     for entry in colors:
+      if entry.decl.keyframe and entry.decl.property == "box-shadow":
+        let offset = keyframeOffset(entry.decl.selector)
+        if offset >= 0:
+          let shades = if "-active-outline-cycle" in entry.decl.identity:
+                         activeAnim else: anim
+          for i, token in entry.colors:
+            if token.alpha == 0: continue
+            let shade = if i < 4: shades[(offset + i) mod 4] else: p.roles[prGlow]
+            let value = replacement(shade, token)
+            if slice(source, token.span) != value:
+              edits.add(ByteEdit(span: token.span, value: value))
+          continue
       if not selectors.hasKey(entry.decl.selector):
         selectors[entry.decl.selector] = selectorInfo(entry.decl.selector)
       let info = selectors[entry.decl.selector]
@@ -354,6 +440,19 @@ proc renderPaletteCss*(target: TargetId; raw, baseline: string;
         let value = replacement(role(info, entry.decl.property, p, background, i), token)
         if slice(source, token.span) != value:
           edits.add(ByteEdit(span: token.span, value: value))
+    let hoverAnim = waybarTargetAnimation(target, p.waybarHoverAnimation)
+    let activeTargetAnim = waybarTargetActiveAnimation(target, p.waybarHoverAnimation)
+    if hoverAnim.len > 0:
+      for decl in cssDeclarations(doc):
+        if decl.property != "animation-name" or decl.hasComment: continue
+        let current = slice(source, decl.value)
+        if current notin WaybarAnimations: continue
+        if not selectors.hasKey(decl.selector):
+          selectors[decl.selector] = selectorInfo(decl.selector)
+        let wanted = if isActiveAnimationRule(selectors[decl.selector]):
+                       activeTargetAnim else: hoverAnim
+        if wanted.len > 0 and current != wanted:
+          edits.add(ByteEdit(span: decl.value, value: wanted))
   result = applyEdits(source, edits).after
   let candidate = parseCss(target, result)
   if palette.isSome and glow:

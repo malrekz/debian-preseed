@@ -177,7 +177,6 @@ desktop_enable_target_services() {
     crystal-dock.service \
     labwc-mute-default-microphone.service \
     labwc-kwallet-portal.service \
-    labwc-calendar-credentials.service \
     labwc-calendar-native.service \
     labwc-calendar-native.socket \
     ssh-agent.socket \

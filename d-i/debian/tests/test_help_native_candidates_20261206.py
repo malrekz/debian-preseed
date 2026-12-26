@@ -69,7 +69,7 @@ class HelpCandidateInventory(unittest.TestCase):
         self.assertEqual({entry['file'] for entry in catalog['articles']},
                          {str(p.relative_to(ASSETS)) for p in (ASSETS / 'articles').glob('*.json')})
         self.assertEqual(len(catalog['categories']), 8)
-        self.assertEqual(len(catalog['articles']), 47)
+        self.assertEqual(len(catalog['articles']), 52)
         self.assertEqual(len(catalog['featured']), 5)
 
 
@@ -379,7 +379,7 @@ class HelpNativeAcceptance(unittest.TestCase):
         result = self.invoke(binary)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report = json.loads(result.stdout)
-        self.assertEqual(report['corpus_articles'], 47)
+        self.assertEqual(report['corpus_articles'], 52)
         self.assertEqual([row['query'] for row in report['queries']], [
             "desktop", "waybar", "network", "app", "apparmor", "storage",
             "systemd", "apt", "desktop wayland", "ctrl", "zzqhelpfixtureunknownzzq",

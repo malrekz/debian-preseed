@@ -122,6 +122,8 @@ class HelpStaticContracts(unittest.TestCase):
         self.assertIn("max-width: 500sp", shell)
         self.assertIn("help-hero", css)
         self.assertIn("help-warning", css)
+        self.assertIn("help-icon-badge", css)
+        self.assertIn("help-topbar", css)
 
     def test_admission_deadlines_and_failed_worker_ownership(self):
         controller = (NATIVE_HELP / "application.nim").read_text(encoding="utf-8")
@@ -309,7 +311,9 @@ class HelpStaticContracts(unittest.TestCase):
         help_window = (NATIVE_HELP / "application.nim").read_text(encoding="utf-8")
         help_render = (NATIVE_HELP / "gtk_shell.c").read_text(encoding="utf-8")
         appearance_menu = (ROOT / "scripts/native/labwc-appearance/menu_model.nim").read_text(encoding="utf-8")
-        self.assertNotIn("symbolic", help_window + help_render + appearance_menu)
+        self.assertNotIn("symbolic", help_window + appearance_menu)
+        self.assertIn("resolve_icon_name", help_render)
+        self.assertIn('"-symbolic"', help_render)
         for source_path in (
             TARGET / "usr/local/bin/desktop/labwc-capture.tmpl",
             TARGET / "usr/local/bin/desktop/labwc-external-drives.tmpl",
@@ -464,9 +468,11 @@ class HelpStaticContracts(unittest.TestCase):
         inventory = compile_help_articles(assets).decode("ascii").splitlines()
         catalog = json.loads(CATALOG_TEMPLATE.read_text(encoding="utf-8"))
         self.assertEqual(inventory, ["format\t1", *sorted(item["id"] for item in catalog["articles"])])
-        self.assertEqual(len(inventory), 48)
-        self.assertIn("desktop.tomat", inventory)
-        self.assertIn("desktop.wayscriber", inventory)
+        self.assertEqual(len(inventory), 53)
+        for topic in ("desktop.tomat", "desktop.wayscriber", "desktop.capture",
+                      "network.managed", "applications.managed", "applications.webapps",
+                      "applications.whisper"):
+            self.assertIn(topic, inventory)
 
     def test_help_is_explicit_in_the_three_requested_entry_points(self):
         fuzzel = (TARGET / "usr/local/bin/desktop/labwc-fuzzel.tmpl").read_text(encoding="utf-8")

@@ -38,3 +38,10 @@ window#waybar.external #custom-lock {
   border-radius: __INSTALLER_LABWC_WAYBAR_EXTERNAL_CONTROL_RADIUS__px;
   border-width: __INSTALLER_LABWC_WAYBAR_EXTERNAL_BORDER_WIDTH__px;
 }
+
+box:hover > #custom-lock, widget:hover > #custom-lock, eventbox:hover > #custom-lock, #custom-lock:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_LOCK_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}

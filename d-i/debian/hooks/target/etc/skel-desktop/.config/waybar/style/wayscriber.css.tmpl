@@ -48,3 +48,10 @@ window#waybar.external #custom-wayscriber {
   background-repeat: no-repeat;
   background-size: __INSTALLER_LABWC_WAYBAR_EXTERNAL_APP_ICON_SIZE__px __INSTALLER_LABWC_WAYBAR_EXTERNAL_APP_ICON_SIZE__px, __INSTALLER_LABWC_WAYBAR_EXTERNAL_BACKGROUND_FILL_PERCENT__% __INSTALLER_LABWC_WAYBAR_EXTERNAL_BACKGROUND_FILL_PERCENT__%;
 }
+
+box:hover > #custom-wayscriber, widget:hover > #custom-wayscriber, eventbox:hover > #custom-wayscriber, #custom-wayscriber:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_WAYSCRIBER_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}

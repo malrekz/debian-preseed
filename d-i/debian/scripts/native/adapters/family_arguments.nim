@@ -27,7 +27,7 @@ proc familyArguments*(plan: LaunchPlan): seq[string] =
         result.add(["--vo=wlshm", "--hwdec=no"])
       elif gfx.vulkan:
         result.add("--gpu-api=vulkan")
-      else:
+      elif gfx.requestedRenderer == "opengl":
         result.add("--gpu-api=opengl")
       if gfx.acceleration and not gfx.videoDecode:
         result.add("--hwdec=no")

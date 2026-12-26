@@ -41,11 +41,17 @@ proc panedStart(paned, child: pointer) {.importc: "gtk_paned_set_start_child".}
 proc panedEnd(paned, child: pointer) {.importc: "gtk_paned_set_end_child".}
 proc panedPosition(paned: pointer; position: cint) {.importc: "gtk_paned_set_position".}
 proc panedResizeStart(paned: pointer; enabled: cint) {.importc: "gtk_paned_set_resize_start_child".}
+proc panedShrinkStart(paned: pointer; enabled: cint) {.importc: "gtk_paned_set_shrink_start_child".}
+proc panedShrinkEnd(paned: pointer; enabled: cint) {.importc: "gtk_paned_set_shrink_end_child".}
 proc scrollNew(): pointer {.importc: "gtk_scrolled_window_new".}
 proc scrollPolicy(scroll: pointer; horizontal, vertical: cint) {.importc: "gtk_scrolled_window_set_policy".}
 proc separatorNew(orientation: cint): pointer {.importc: "gtk_separator_new".}
 proc scrollChild(scroll, child: pointer) {.importc: "gtk_scrolled_window_set_child".}
 proc expandVertical(widget: pointer; enabled: cint) {.importc: "gtk_widget_set_vexpand".}
+proc widgetSizeRequest(widget: pointer; width, height: cint) {.importc: "gtk_widget_set_size_request".}
+proc widgetTooltip(widget: pointer; text: cstring) {.importc: "gtk_widget_set_tooltip_text".}
+proc widgetTooltipText(widget: pointer; text: GtkText) {.importc: "gtk_widget_set_tooltip_text".}
+proc widgetValign(widget: pointer; align: cint) {.importc: "gtk_widget_set_valign".}
 proc windowChild(window, child: pointer) {.importc: "gtk_window_set_child".}
 proc windowPresent(window: pointer) {.importc: "gtk_window_present".}
 proc windowClose(window: pointer) {.importc: "gtk_window_close".}
@@ -59,8 +65,13 @@ proc labelNew(text: cstring): pointer {.importc: "gtk_label_new".}
 proc mnemonicLabel(text: cstring): pointer {.importc: "gtk_label_new_with_mnemonic".}
 proc mnemonicWidget(label, widget: pointer) {.importc: "gtk_label_set_mnemonic_widget".}
 proc labelText(label: pointer; text: cstring) {.importc: "gtk_label_set_text".}
+proc labelTextRaw(label: pointer; text: GtkText) {.importc: "gtk_label_set_text".}
 proc labelAlign(label: pointer; value: cfloat) {.importc: "gtk_label_set_xalign".}
 proc labelWrap(label: pointer; value: cint) {.importc: "gtk_label_set_wrap".}
+proc labelWrapMode(label: pointer; mode: cint) {.importc: "gtk_label_set_wrap_mode".}
+proc labelEllipsize(label: pointer; mode: cint) {.importc: "gtk_label_set_ellipsize".}
+proc labelWidthChars(label: pointer; chars: cint) {.importc: "gtk_label_set_width_chars".}
+proc labelMaxWidthChars(label: pointer; chars: cint) {.importc: "gtk_label_set_max_width_chars".}
 proc buttonNew(text: cstring): pointer {.importc: "gtk_button_new_with_label".}
 proc cssClass(widget: pointer; value: cstring) {.importc: "gtk_widget_add_css_class".}
 proc setSensitive(widget: pointer; enabled: cint) {.importc: "gtk_widget_set_sensitive".}
@@ -69,10 +80,21 @@ proc setExpand(widget: pointer; enabled: cint) {.importc: "gtk_widget_set_hexpan
 proc entryNew(): pointer {.importc: "gtk_entry_new".}
 proc entryPlaceholder(entry: pointer; text: cstring) {.importc: "gtk_entry_set_placeholder_text".}
 proc entryMax(entry: pointer; count: cint) {.importc: "gtk_entry_set_max_length".}
+proc editableWidthChars(entry: pointer; chars: cint) {.importc: "gtk_editable_set_width_chars".}
 proc editableText(entry: pointer): GtkText {.importc: "gtk_editable_get_text".}
 proc editableSet(entry: pointer; value: cstring) {.importc: "gtk_editable_set_text".}
 proc stringListNew(values: ptr GtkText): pointer {.importc: "gtk_string_list_new".}
+proc stringObjectType(): csize_t {.importc: "gtk_string_object_get_type".}
+proc stringObjectGet(obj: pointer): GtkText {.importc: "gtk_string_object_get_string".}
+proc propertyExpressionNew(thisType: csize_t; expression: pointer; propertyName: cstring): pointer
+  {.importc: "gtk_property_expression_new".}
+proc signalFactoryNew(): pointer {.importc: "gtk_signal_list_item_factory_new".}
+proc listItemSetChild(item, child: pointer) {.importc: "gtk_list_item_set_child".}
+proc listItemGetChild(item: pointer): pointer {.importc: "gtk_list_item_get_child".}
+proc listItemGetItem(item: pointer): pointer {.importc: "gtk_list_item_get_item".}
 proc dropdownNew(model, expression: pointer): pointer {.importc: "gtk_drop_down_new".}
+proc dropdownFactory(dropdown, factory: pointer) {.importc: "gtk_drop_down_set_factory".}
+proc dropdownListFactory(dropdown, factory: pointer) {.importc: "gtk_drop_down_set_list_factory".}
 proc dropdownModel(dropdown, model: pointer) {.importc: "gtk_drop_down_set_model".}
 proc currentModel(dropdown: pointer): pointer {.importc: "gtk_drop_down_get_model".}
 proc listSize(model: pointer): cuint {.importc: "g_list_model_get_n_items".}
@@ -80,6 +102,9 @@ proc listText(model: pointer; index: cuint): GtkText {.importc: "gtk_string_list
 proc dropdownSelected(dropdown: pointer): cuint {.importc: "gtk_drop_down_get_selected".}
 proc dropdownSelect(dropdown: pointer; index: cuint) {.importc: "gtk_drop_down_set_selected".}
 proc dropdownSearch(dropdown: pointer; enabled: cint) {.importc: "gtk_drop_down_set_enable_search".}
+proc switchNew(): pointer {.importc: "gtk_switch_new".}
+proc switchSetActive(sw: pointer; active: cint) {.importc: "gtk_switch_set_active".}
+proc switchGetActive(sw: pointer): cint {.importc: "gtk_switch_get_active".}
 proc dialogNew(): pointer {.importc: "gtk_color_dialog_new".}
 proc dialogAlpha(dialog: pointer; enabled: cint) {.importc: "gtk_color_dialog_set_with_alpha".}
 proc colorButtonNew(dialog: pointer): pointer {.importc: "gtk_color_dialog_button_new".}
@@ -92,6 +117,11 @@ proc signalConnect(instance: pointer; name: cstring; callback: GCallback;
 proc unref(obj: pointer) {.importc: "g_object_unref".}
 {.pop.}
 
+var
+  PangoEllipsizeEnd {.importc: "PANGO_ELLIPSIZE_END", header: "<gtk/gtk.h>".}: cint
+  PangoWrapWordChar {.importc: "PANGO_WRAP_WORD_CHAR", header: "<gtk/gtk.h>".}: cint
+  GtkAlignCenter {.importc: "GTK_ALIGN_CENTER", header: "<gtk/gtk.h>".}: cint
+
 const
   NoSelection = high(cuint)
   WorkerPath = LocalLibexec & "/labwc-appearance-editor-worker"
@@ -99,10 +129,11 @@ const
 
 var
   app, window, controls, componentDrop, fieldNavigation, fieldPanel, desktopPanel, search,
-    categoryDrop, fieldDrop, presetDrop, valueEntry, picker, fieldStatus, resetField,
-    discardField, keepConflict, previewButton, desktopTarget, desktopChoice,
-    desktopApply, desktopReset, statusLabel, refreshButton, saveButton,
-    recoverButton, discardAllButton, extensionButton, closeButton: pointer
+    categoryDrop, fieldDrop, presetDrop, valueEntry, picker, animRow, animSwitch,
+    animStateLabel, animModeRow, animModeDrop, fieldStatus, resetField, discardField,
+    keepConflict, previewButton, desktopTarget, desktopChoice, desktopApply, desktopReset,
+    statusLabel, refreshButton, saveButton, recoverButton, discardAllButton,
+    extensionButton, closeButton: pointer
   state: EditorState
   visibleKeys, categoryIds, componentIds, presetIds: seq[string]
   rememberedCategories, rememberedPresets: Table[string, string]
@@ -200,21 +231,41 @@ proc updateControls(counts: tuple[dirty, blocked: int]) =
   if key != "" and state.fields.hasKey(key):
     let field = state.fields.getOrDefault(key)
     let editable = fieldEditable(field)
+    let animActive = field.kind == fkAnimation and field.draft != "" and
+      field.draft != "none" and validDraft(field, field.draft)
     setSensitive(valueEntry, cbool(editable))
-    setSensitive(picker, cbool(editable and field.kind notin {fkAlpha, fkDecimal}))
+    setSensitive(picker, cbool(editable and field.kind notin {fkAlpha, fkDecimal, fkAnimation}))
+    setSensitive(animSwitch, cbool(editable and field.kind == fkAnimation))
+    setSensitive(animModeDrop, cbool(editable and animActive and
+      animationHasCustomMode(field.grammars)))
     setSensitive(resetField, cbool(editable))
     setSensitive(discardField, cbool(not busy and field.dirty))
     setSensitive(keepConflict, cbool(editable and field.conflict))
   else:
-    for widget in [valueEntry, picker, resetField, discardField, keepConflict]:
+    for widget in [valueEntry, picker, animSwitch, animModeDrop, resetField, discardField, keepConflict]:
       setSensitive(widget, 0)
 
 proc updateControls() =
   if window != nil:
     updateControls(draftCounts(state))
 
+proc syncAnimControl(field: EditorField; resetModeWhenOff = false) =
+  let hasCustom = field.kind == fkAnimation and animationHasCustomMode(field.grammars)
+  let enabled = field.kind == fkAnimation and field.draft != "" and
+    field.draft != "none" and validDraft(field, field.draft)
+  let customValue = animationCustomValue(field.grammars)
+  let isCustom = enabled and hasCustom and field.draft == customValue
+  switchSetActive(animSwitch, cbool(enabled))
+  labelText(animStateLabel, if not enabled: "Disabled" elif isCustom: "Enabled (Custom)" else: "Enabled")
+  setVisible(animModeRow, cbool(hasCustom))
+  if hasCustom:
+    if enabled:
+      dropdownSelect(animModeDrop, if isCustom: 1.cuint else: 0.cuint)
+    elif resetModeWhenOff:
+      dropdownSelect(animModeDrop, 0.cuint)
+
 proc previewColor(field: EditorField): bool =
-  if field.kind in {fkAlpha, fkDecimal}: return false
+  if field.kind in {fkAlpha, fkDecimal, fkAnimation}: return false
   var text = field.draft
   if field.kind in {fkHex6, fkHex8, fkSwaylockRgb, fkSwaylockRgba}: text = "#" & text
   elif field.kind == fkHash8 and gQt in field.grammars and text.len == 9:
@@ -255,7 +306,7 @@ proc pickerValue(field: EditorField; rgba: GdkRGBA): string =
     if gKitty in field.grammars and alpha != "ff": "#" & rgb & "@" & fraction
     elif alpha != "ff" and (gGtk3 in field.grammars or gGtk4 in field.grammars): css
     else: "#" & rgb
-  of fkAlpha, fkDecimal: ""
+  of fkAlpha, fkDecimal, fkAnimation: ""
 
 proc describeField(field: EditorField; previewable: bool) =
   var formats: seq[string]
@@ -266,6 +317,18 @@ proc describeField(field: EditorField; previewable: bool) =
   elif not available(field): description &= "\nTarget unavailable: " & $field.status
   elif field.status == mixedValues: description &= "\nTargets have mixed values. Enter a replacement explicitly."
   if field.dirty and not validDraft(field, field.draft): description &= "\nInvalid native value."
+  elif field.kind == fkAnimation:
+    if animationHasCustomMode(field.grammars):
+      if field.draft == "none":
+        description &= "\nActive animation disabled (static active outline)."
+      elif field.draft == animationCustomValue(field.grammars):
+        description &= "\nActive animation enabled (custom active colors; edit under Active Outline Animation)."
+      elif validDraft(field, field.draft):
+        description &= "\nActive animation enabled (same 4-color cycling outline as hover)."
+    elif field.draft == "none":
+      description &= "\nHover animation disabled (static normal hover)."
+    elif validDraft(field, field.draft):
+      description &= "\nHover animation enabled (4-color cycling outline)."
   elif field.kind notin {fkAlpha, fkDecimal} and not previewable:
     description &= "\nNative text is retained; no direct color preview."
   labelText(fieldStatus, description.cstring)
@@ -284,17 +347,25 @@ proc showField() =
     if key != "" and state.fields.hasKey(key):
       let field = state.fields.getOrDefault(key)
       editableSet(valueEntry, field.draft.cstring)
-      setVisible(picker, cbool(field.kind notin {fkAlpha, fkDecimal}))
+      setVisible(picker, cbool(field.kind notin {fkAlpha, fkDecimal, fkAnimation}))
+      setVisible(animRow, cbool(field.kind == fkAnimation))
       dialogAlpha(colorButtonDialog(picker), cbool(field.kind notin {fkHash6, fkHex6, fkSwaylockRgb}))
-      let previewable = validDraft(field, field.draft) and previewColor(field)
-      if not previewable:
-        var fallback: GdkRGBA
-        if parseRgba(addr fallback, "#9b72e8") != 0: colorButtonSet(picker, addr fallback)
+      var previewable = false
+      if field.kind == fkAnimation:
+        syncAnimControl(field, resetModeWhenOff = true)
+      else:
+        setVisible(animModeRow, 0)
+        previewable = validDraft(field, field.draft) and previewColor(field)
+        if not previewable:
+          var fallback: GdkRGBA
+          if parseRgba(addr fallback, "#9b72e8") != 0: colorButtonSet(picker, addr fallback)
       describeField(field, previewable)
     else:
       editableSet(valueEntry, "")
       labelText(fieldStatus, "No matching setting. Choose another category or clear the filter.")
       setVisible(picker, 0)
+      setVisible(animRow, 0)
+      setVisible(animModeRow, 0)
   updateControls()
 
 proc currentCategory(): string =
@@ -308,8 +379,7 @@ proc rebuildFields() =
   visibleKeys = visibleFields(state, selectedComponent, entryText(search,128*4), category)
   var labels: seq[string]
   for key in visibleKeys:
-    let field = state.fields[key]
-    labels.add(if category.len == 0: field.category & " - " & field.label else: field.label)
+    labels.add(fieldDisplayLabel(state.fields[key], category))
   withSync:
     setOptions(fieldDrop, labels, identityIndex(visibleKeys, previous, 0))
     setSensitive(fieldDrop, cbool(visibleKeys.len > 0))
@@ -527,7 +597,8 @@ proc onValue(widget, data: pointer) {.cdecl, raises: [].} =
     let field = state.fields[key]
     var previewable=false
     withSync:
-      previewable = validDraft(field, field.draft) and previewColor(field)
+      if field.kind == fkAnimation: syncAnimControl(field)
+      else: previewable = validDraft(field, field.draft) and previewColor(field)
     describeField(field, previewable)
     let counts = draftCounts(state)
     status($counts.dirty & " unsaved draft(s); " & $counts.blocked & " blocked.")
@@ -554,6 +625,38 @@ proc onColor(widget, spec, data: pointer) {.cdecl, raises: [].} =
     if not validDraft(field, value): invalid("picker value is not admitted")
     editableSet(valueEntry, value.cstring) # normal edit path
   except CatchableError: status("Picker value is not supported by this native field.")
+
+proc onAnimToggle(widget, spec, data: pointer) {.cdecl, raises: [].} =
+  if syncing or busy: return
+  try:
+    let key = fieldKey()
+    if key == "" or not state.fields.hasKey(key) or not fieldEditable(state.fields[key]): return
+    let field = state.fields[key]
+    if field.kind != fkAnimation: return
+    let active = switchGetActive(animSwitch) != 0
+    let target = if not active: "none"
+                 elif animationHasCustomMode(field.grammars) and selection(animModeDrop) == 1:
+                   animationCustomValue(field.grammars)
+                 else: animationEnabledValue(field.grammars)
+    if target == "" or not validDraft(field, target):
+      invalid("animation toggle value is not admitted")
+    editableSet(valueEntry, target.cstring) # normal edit path
+  except CatchableError: status("Animation toggle value is not supported by this native field.")
+
+proc onAnimMode(widget, spec, data: pointer) {.cdecl, raises: [].} =
+  if syncing or busy: return
+  try:
+    let key = fieldKey()
+    if key == "" or not state.fields.hasKey(key) or not fieldEditable(state.fields[key]): return
+    let field = state.fields[key]
+    if field.kind != fkAnimation or not animationHasCustomMode(field.grammars): return
+    if switchGetActive(animSwitch) == 0: return
+    let target = if selection(animModeDrop) == 1: animationCustomValue(field.grammars)
+                 else: animationEnabledValue(field.grammars)
+    if target == "" or not validDraft(field, target):
+      invalid("animation mode value is not admitted")
+    editableSet(valueEntry, target.cstring) # normal edit path
+  except CatchableError: status("Animation color mode is not supported by this native field.")
 
 proc onResetField(widget, data: pointer) {.cdecl, raises: [].} =
   try:
@@ -671,8 +774,59 @@ proc removed(application, gone, data: pointer) {.cdecl, raises: [].} =
     window = nil
     statusLabel = nil
 
+proc setupDropButton(factory, item, data: pointer) {.cdecl, raises: [].} =
+  let label = labelNew("")
+  labelAlign(label, 0.0)
+  labelEllipsize(label, PangoEllipsizeEnd)
+  labelWidthChars(label, 1)
+  labelMaxWidthChars(label, 28)
+  setExpand(label, 1)
+  listItemSetChild(item, label)
+
+proc setupDropList(factory, item, data: pointer) {.cdecl, raises: [].} =
+  let label = labelNew("")
+  labelAlign(label, 0.0)
+  labelWrap(label, 1)
+  labelWrapMode(label, PangoWrapWordChar)
+  labelWidthChars(label, 1)
+  labelMaxWidthChars(label, 48)
+  listItemSetChild(item, label)
+
+proc bindDropItem(factory, item, data: pointer) {.cdecl, raises: [].} =
+  let label = listItemGetChild(item)
+  let obj = listItemGetItem(item)
+  if label != nil and obj != nil:
+    let text = stringObjectGet(obj)
+    if cast[pointer](text) != nil:
+      labelTextRaw(label, text)
+      widgetTooltipText(label, text)
+
+proc unbindDropItem(factory, item, data: pointer) {.cdecl, raises: [].} =
+  let label = listItemGetChild(item)
+  if label != nil:
+    labelText(label, "")
+    widgetTooltip(label, nil)
+
 proc makeDrop(): pointer =
-  result = dropdownNew(nil, nil)
+  # Ellipsize selected labels on the dropdown button so long setting or
+  # category names never stretch the window past monitor bounds, while
+  # wrapping popup rows so the full text remains readable in the menu.
+  let expr = propertyExpressionNew(stringObjectType(), nil, "string")
+  result = dropdownNew(nil, expr)
+  let buttonFactory = signalFactoryNew()
+  if buttonFactory == nil: invalid("GTK dropdown button factory unavailable")
+  defer: unref(buttonFactory)
+  connect(buttonFactory, "setup", cast[GCallback](setupDropButton))
+  connect(buttonFactory, "bind", cast[GCallback](bindDropItem))
+  connect(buttonFactory, "unbind", cast[GCallback](unbindDropItem))
+  dropdownFactory(result, buttonFactory)
+  let listFactory = signalFactoryNew()
+  if listFactory == nil: invalid("GTK dropdown list factory unavailable")
+  defer: unref(listFactory)
+  connect(listFactory, "setup", cast[GCallback](setupDropList))
+  connect(listFactory, "bind", cast[GCallback](bindDropItem))
+  connect(listFactory, "unbind", cast[GCallback](unbindDropItem))
+  dropdownListFactory(result, listFactory)
   dropdownSearch(result, 1)
   setExpand(result, 1)
 
@@ -680,6 +834,9 @@ proc makeLabel(text: cstring): pointer =
   result = labelNew(text)
   labelAlign(result, 0.0)
   labelWrap(result, 1)
+  labelWrapMode(result, PangoWrapWordChar)
+  labelWidthChars(result, 1)
+  labelMaxWidthChars(result, 56)
 
 proc appendSelector(parent, widget: pointer; title: cstring) =
   let caption = mnemonicLabel(title)
@@ -719,15 +876,18 @@ proc activate(application, data: pointer) {.cdecl, raises: [].} =
     # windows can resize the split without moving the fixed action footer.
     controls = panedNew(0)
     expandVertical(controls, 1)
+    panedShrinkStart(controls, 1)
+    panedShrinkEnd(controls, 1)
     append(root, controls)
     let navigationScroll = scrollNew()
     scrollPolicy(navigationScroll, 2, 1) # GTK_POLICY_NEVER / AUTOMATIC
+    widgetSizeRequest(navigationScroll, 260, -1)
     let navigation = boxNew(1, 12)
     marginEnd(navigation, 12)
     scrollChild(navigationScroll, navigation)
     panedStart(controls, navigationScroll)
     panedResizeStart(controls, 0)
-    panedPosition(controls, 290)
+    panedPosition(controls, 300)
     let navigationHeading = makeLabel("Choose a setting")
     cssClass(navigationHeading, "title-2")
     append(navigation, navigationHeading)
@@ -742,9 +902,11 @@ proc activate(application, data: pointer) {.cdecl, raises: [].} =
     search = entryNew()
     entryPlaceholder(search, "Filter settings (optional)")
     entryMax(search, 128)
+    editableWidthChars(search, 12)
     appendSelector(fieldNavigation, search, "_Filter")
     let scroll = scrollNew()
     scrollPolicy(scroll, 2, 1)
+    widgetSizeRequest(scroll, 360, -1)
     let editor = boxNew(1, 14)
     marginStart(editor, 12)
     scrollChild(scroll, editor)
@@ -760,11 +922,32 @@ proc activate(application, data: pointer) {.cdecl, raises: [].} =
     append(fieldPanel, valueRow)
     valueEntry = entryNew()
     entryMax(valueEntry, MaxValueBytes)
+    editableWidthChars(valueEntry, 16)
     setExpand(valueEntry, 1)
     append(valueRow, valueEntry)
     let dialog = dialogNew()
     picker = colorButtonNew(dialog)
     append(valueRow, picker)
+    animRow = boxNew(0, 8)
+    animSwitch = switchNew()
+    widgetValign(animSwitch, GtkAlignCenter)
+    animStateLabel = labelNew("Disabled")
+    append(animRow, animSwitch)
+    append(animRow, animStateLabel)
+    append(valueRow, animRow)
+    setVisible(animRow, 0)
+    animModeRow = boxNew(0, 8)
+    let animModeCaption = labelNew("Active colors:")
+    labelAlign(animModeCaption, 0.0)
+    widgetValign(animModeCaption, GtkAlignCenter)
+    cssClass(animModeCaption, "dim-label")
+    animModeDrop = makeDrop()
+    dropdownSearch(animModeDrop, 0)
+    setOptions(animModeDrop, ["Same as hover", "Custom active colors"], 0)
+    append(animModeRow, animModeCaption)
+    append(animModeRow, animModeDrop)
+    append(fieldPanel, animModeRow)
+    setVisible(animModeRow, 0)
     let fieldActions = boxNew(0, 8)
     append(fieldPanel, fieldActions)
     resetField = makeButton(fieldActions, "Default", cast[GCallback](onResetField))
@@ -814,6 +997,8 @@ proc activate(application, data: pointer) {.cdecl, raises: [].} =
     connect(search, "changed", cast[GCallback](onSearch))
     connect(valueEntry, "changed", cast[GCallback](onValue))
     connect(picker, "notify::rgba", cast[GCallback](onColor))
+    connect(animSwitch, "notify::active", cast[GCallback](onAnimToggle))
+    connect(animModeDrop, "notify::selected", cast[GCallback](onAnimMode))
     connect(desktopTarget, "notify::selected", cast[GCallback](onDesktopTarget))
     connect(desktopChoice, "notify::selected", cast[GCallback](onDesktopChoice))
     connect(window, "close-request", cast[GCallback](closeRequest))

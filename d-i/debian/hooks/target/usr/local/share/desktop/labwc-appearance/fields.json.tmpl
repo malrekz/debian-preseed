@@ -16,12 +16,12 @@
     {
       "id": "WAYBAR",
       "label": "Waybar",
-      "field_count": 298
+      "field_count": 334
     },
     {
       "id": "TASKVIEW",
       "label": "Taskview",
-      "field_count": 6
+      "field_count": 8
     },
     {
       "id": "CALENDAR_POPUP",
@@ -5677,6 +5677,61 @@
       ]
     },
     {
+      "key": "WAYBAR_BUTTON_APPS_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Taskview / Apps",
+      "label": "Apps Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_APPS_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "path": "waybar/style/apps.css",
+          "line": 275,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_APPS_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_APPS_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_APPS_ACTIVE_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Taskview / Apps",
+      "label": "Apps Active Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_APPS_ACTIVE_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "path": "waybar/style/apps.css",
+          "line": 268,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_APPS_ACTIVE_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_APPS_ACTIVE_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-active-animation"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "path": "waybar/style/apps.css",
+          "line": 282,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_APPS_ACTIVE_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_APPS_ACTIVE_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-active-animation"
+        }
+      ]
+    },
+    {
       "key": "WAYBAR_BUTTON_AUDIO_HOVER_BACKGROUND_COLOR",
       "component": "WAYBAR",
       "component_label": "Waybar",
@@ -8389,6 +8444,28 @@
       ]
     },
     {
+      "key": "WAYBAR_BUTTON_LOCK_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Lock",
+      "label": "Lock Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_LOCK_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/lock.css.tmpl",
+          "path": "waybar/style/lock.css",
+          "line": 43,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_LOCK_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_LOCK_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
       "key": "WAYBAR_BUTTON_MEMORY_CRITICAL_ICON_COLOR",
       "component": "WAYBAR",
       "component_label": "Waybar",
@@ -8798,6 +8875,50 @@
           ],
           "target_index": 0,
           "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_MENU_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Menu Button",
+      "label": "Menu Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_MENU_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/menu.css.tmpl",
+          "path": "waybar/style/menu.css",
+          "line": 36,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_MENU_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_MENU_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_MENU_ACTIVE_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Menu Button",
+      "label": "Menu Active Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_MENU_ACTIVE_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/menu.css.tmpl",
+          "path": "waybar/style/menu.css",
+          "line": 43,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_MENU_ACTIVE_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_MENU_ACTIVE_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-active-animation"
         }
       ]
     },
@@ -9352,6 +9473,28 @@
       ]
     },
     {
+      "key": "WAYBAR_BUTTON_NOTIFICATIONS_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Notifications",
+      "label": "Notifications Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_NOTIFICATIONS_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/notifications.css.tmpl",
+          "path": "waybar/style/notifications.css",
+          "line": 51,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_NOTIFICATIONS_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_NOTIFICATIONS_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
       "key": "WAYBAR_BUTTON_POWER_HOVER_BACKGROUND_END_COLOR",
       "component": "WAYBAR",
       "component_label": "Waybar",
@@ -9566,6 +9709,28 @@
           ],
           "target_index": 0,
           "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_POWER_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Power",
+      "label": "Power Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_POWER_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/power.css.tmpl",
+          "path": "waybar/style/power.css",
+          "line": 52,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_POWER_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_POWER_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
         }
       ]
     },
@@ -10017,6 +10182,83 @@
           ],
           "target_index": 0,
           "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_SYSTEM_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "System",
+      "label": "System Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_SYSTEM_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "path": "waybar/style/system.css",
+          "line": 201,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_SYSTEM_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_SYSTEM_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_SYSTEM_ACTIVE_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "System",
+      "label": "System Active Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_SYSTEM_ACTIVE_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "path": "waybar/style/system.css",
+          "line": 194,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_SYSTEM_ACTIVE_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_SYSTEM_ACTIVE_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-active-animation"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "path": "waybar/style/system.css",
+          "line": 208,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_SYSTEM_ACTIVE_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_SYSTEM_ACTIVE_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-active-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_SETTINGS_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "System",
+      "label": "Settings Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_SETTINGS_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "path": "waybar/style/system.css",
+          "line": 243,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_SETTINGS_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_SETTINGS_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
         }
       ]
     },
@@ -10511,6 +10753,50 @@
           ],
           "target_index": 0,
           "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_TASKVIEW_HOVER_ANIMATION",
+      "component": "TASKVIEW",
+      "component_label": "Taskview",
+      "category": "Taskview / Apps",
+      "label": "Taskview Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_TASKVIEW_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/taskview.css.tmpl",
+          "path": "waybar/style/taskview.css",
+          "line": 39,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_TASKVIEW_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_TASKVIEW_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_TASKVIEW_ACTIVE_ANIMATION",
+      "component": "TASKVIEW",
+      "component_label": "Taskview",
+      "category": "Taskview / Apps",
+      "label": "Taskview Active Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_TASKVIEW_ACTIVE_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/taskview.css.tmpl",
+          "path": "waybar/style/taskview.css",
+          "line": 46,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_TASKVIEW_ACTIVE_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_TASKVIEW_ACTIVE_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-active-animation"
         }
       ]
     },
@@ -11054,6 +11340,28 @@
       ]
     },
     {
+      "key": "WAYBAR_BUTTON_TRAY_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Tray",
+      "label": "Tray Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_TRAY_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/tray.css.tmpl",
+          "path": "waybar/style/tray.css",
+          "line": 36,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_TRAY_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_TRAY_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
       "key": "WAYBAR_BUTTON_TUTANOTA_HOVER_BACKGROUND_COLOR",
       "component": "WAYBAR",
       "component_label": "Waybar",
@@ -11193,6 +11501,116 @@
           ],
           "target_index": 0,
           "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_TERMINAL_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Expanded / Revealed Apps",
+      "label": "Terminal Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_TERMINAL_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "path": "waybar/style/apps.css",
+          "line": 289,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_TERMINAL_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_TERMINAL_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_FILES_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Expanded / Revealed Apps",
+      "label": "Files Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_FILES_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "path": "waybar/style/apps.css",
+          "line": 296,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_FILES_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_FILES_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_TUTANOTA_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Expanded / Revealed Apps",
+      "label": "Tutanota Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_TUTANOTA_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "path": "waybar/style/apps.css",
+          "line": 303,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_TUTANOTA_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_TUTANOTA_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_NOTES_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Expanded / Revealed Apps",
+      "label": "Notes Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_NOTES_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "path": "waybar/style/apps.css",
+          "line": 310,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_NOTES_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_NOTES_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_SLEEK_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Expanded / Revealed Apps",
+      "label": "Sleek Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_SLEEK_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "path": "waybar/style/apps.css",
+          "line": 317,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_SLEEK_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_SLEEK_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
         }
       ]
     },
@@ -11347,6 +11765,50 @@
           ],
           "target_index": 0,
           "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_TOMAT_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Tomat / Wayscriber",
+      "label": "Tomat Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_TOMAT_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/tomat.css.tmpl",
+          "path": "waybar/style/tomat.css",
+          "line": 55,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_TOMAT_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_TOMAT_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_WAYSCRIBER_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Tomat / Wayscriber",
+      "label": "Wayscriber Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_WAYSCRIBER_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/wayscriber.css.tmpl",
+          "path": "waybar/style/wayscriber.css",
+          "line": 53,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_WAYSCRIBER_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_WAYSCRIBER_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
         }
       ]
     },
@@ -11896,6 +12358,39 @@
           ],
           "target_index": 0,
           "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_CLOCK_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Clock",
+      "label": "Clock Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_CLOCK_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 26,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_CLOCK_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_CLOCK_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-clock-animation"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 32,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_CLOCK_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_CLOCK_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-clock-animation"
         }
       ]
     },
@@ -12823,6 +13318,94 @@
       ]
     },
     {
+      "key": "WAYBAR_BUTTON_NETWORK_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Expanded / Revealed System",
+      "label": "Network Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_NETWORK_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "path": "waybar/style/system.css",
+          "line": 215,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_NETWORK_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_NETWORK_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_BLUETOOTH_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Expanded / Revealed System",
+      "label": "Bluetooth Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_BLUETOOTH_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "path": "waybar/style/system.css",
+          "line": 222,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_BLUETOOTH_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_BLUETOOTH_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_KEYBOARD_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Expanded / Revealed System",
+      "label": "Keyboard Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_KEYBOARD_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "path": "waybar/style/system.css",
+          "line": 229,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_KEYBOARD_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_KEYBOARD_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_SCREENSHOT_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Expanded / Revealed System",
+      "label": "Screenshot Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_SCREENSHOT_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/system.css.tmpl",
+          "path": "waybar/style/system.css",
+          "line": 236,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_SCREENSHOT_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_SCREENSHOT_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
       "key": "WAYBAR_TOOLTIP_NORMAL_BACKGROUND_COLOR",
       "component": "WAYBAR",
       "component_label": "Waybar",
@@ -12933,489 +13516,1171 @@
       ]
     },
     {
-        "key": "WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR",
-        "component": "WAYBAR",
-        "component_label": "Waybar",
-        "category": "Monitor Buttons",
-        "label": "Status Outline Animation Bottom Color",
-        "type": "rgba",
-        "default": "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__",
-        "mappings": [
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 377,
-            "template": "                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__;",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 382,
-            "template": "                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 387,
-            "template": "                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 392,
-            "template": "    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 401,
-            "template": "                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__;",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 56,
-            "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 62,
-            "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 68,
-            "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 74,
-            "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 84,
-            "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          }
-        ]
-      },
-      {
-        "key": "WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR",
-        "component": "WAYBAR",
-        "component_label": "Waybar",
-        "category": "Monitor Buttons",
-        "label": "Status Outline Animation Left Color",
-        "type": "rgba",
-        "default": "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__",
-        "mappings": [
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 374,
-            "template": "    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 383,
-            "template": "                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__;",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 388,
-            "template": "                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 393,
-            "template": "                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 398,
-            "template": "    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 53,
-            "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 63,
-            "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 69,
-            "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 75,
-            "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 81,
-            "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          }
-        ]
-      },
-      {
-        "key": "WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR",
-        "component": "WAYBAR",
-        "component_label": "Waybar",
-        "category": "Monitor Buttons",
-        "label": "Status Outline Animation Right Color",
-        "type": "rgba",
-        "default": "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__",
-        "mappings": [
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 376,
-            "template": "                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 381,
-            "template": "                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 386,
-            "template": "    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 395,
-            "template": "                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__;",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 400,
-            "template": "                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 55,
-            "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 61,
-            "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 67,
-            "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 77,
-            "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 83,
-            "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          }
-        ]
-      },
-      {
-        "key": "WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR",
-        "component": "WAYBAR",
-        "component_label": "Waybar",
-        "category": "Monitor Buttons",
-        "label": "Status Outline Animation Top Color",
-        "type": "rgba",
-        "default": "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__",
-        "mappings": [
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 375,
-            "template": "                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 380,
-            "template": "    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 389,
-            "template": "                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__;",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 394,
-            "template": "                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
-            "path": "waybar/style-common.css",
-            "line": 399,
-            "template": "                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 54,
-            "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 60,
-            "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 70,
-            "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 76,
-            "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          },
-          {
-            "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
-            "path": "waybar/style/clock.css",
-            "line": 82,
-            "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
-            "tokens": [
-              "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
-            ],
-            "target_index": 0,
-            "grammar": "gtk3-css-color"
-          }
-        ]
-      },
+      "key": "WAYBAR_BUTTON_WORKSPACES_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Workspaces",
+      "label": "Workspaces Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_WORKSPACES_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/workspaces.css.tmpl",
+          "path": "waybar/style/workspaces.css",
+          "line": 74,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_WORKSPACES_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_WORKSPACES_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_WORKSPACES_ACTIVE_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Workspaces",
+      "label": "Workspaces Active Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_WORKSPACES_ACTIVE_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/workspaces.css.tmpl",
+          "path": "waybar/style/workspaces.css",
+          "line": 82,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_WORKSPACES_ACTIVE_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_WORKSPACES_ACTIVE_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-active-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_TASKBAR_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Workspaces",
+      "label": "Taskbar Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_TASKBAR_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/apps.css.tmpl",
+          "path": "waybar/style/apps.css",
+          "line": 324,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_TASKBAR_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_TASKBAR_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-button-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Active Outline Animation",
+      "label": "Active Outline Animation Bottom Color",
+      "type": "rgba",
+      "default": "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 533,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 538,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 543,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 548,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 557,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Active Outline Animation",
+      "label": "Active Outline Animation Left Color",
+      "type": "rgba",
+      "default": "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 530,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 539,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 544,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 549,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 554,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Active Outline Animation",
+      "label": "Active Outline Animation Right Color",
+      "type": "rgba",
+      "default": "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 532,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 537,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 542,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 551,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 556,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Active Outline Animation",
+      "label": "Active Outline Animation Top Color",
+      "type": "rgba",
+      "default": "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 531,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 536,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 545,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 550,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 555,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_ACTIVE_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Monitor Buttons",
+      "label": "Status Outline Animation Bottom Color",
+      "type": "rgba",
+      "default": "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 56,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 62,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 68,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 74,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 84,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 377,
+          "template": "                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 382,
+          "template": "                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 387,
+          "template": "                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 392,
+          "template": "    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 401,
+          "template": "                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 497,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 502,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 507,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 512,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 521,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_BOTTOM_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Monitor Buttons",
+      "label": "Status Outline Animation Left Color",
+      "type": "rgba",
+      "default": "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 53,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 63,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 69,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 75,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 81,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 374,
+          "template": "    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 383,
+          "template": "                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 388,
+          "template": "                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 393,
+          "template": "                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 398,
+          "template": "    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 494,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 503,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 508,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 513,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 518,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_LEFT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Monitor Buttons",
+      "label": "Status Outline Animation Right Color",
+      "type": "rgba",
+      "default": "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 55,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 61,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 67,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 77,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 83,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 376,
+          "template": "                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 381,
+          "template": "                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 386,
+          "template": "    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 395,
+          "template": "                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 400,
+          "template": "                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 496,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 501,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 506,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 515,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 520,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_RIGHT_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Monitor Buttons",
+      "label": "Status Outline Animation Top Color",
+      "type": "rgba",
+      "default": "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 54,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 60,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 70,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 76,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/clock.css.tmpl",
+          "path": "waybar/style/clock.css",
+          "line": 82,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 375,
+          "template": "                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 380,
+          "template": "    box-shadow: inset 1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 389,
+          "template": "                inset 0 -1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 394,
+          "template": "                inset -1px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 399,
+          "template": "                inset 0 1px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 495,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 500,
+          "template": "    box-shadow: inset 2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 509,
+          "template": "                inset 0 -2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__;",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 514,
+          "template": "                inset -2px 0 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        },
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style-common.css.tmpl",
+          "path": "waybar/style-common.css",
+          "line": 519,
+          "template": "                inset 0 2px 0 0 __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__,",
+          "tokens": [
+            "__THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_TOP_COLOR__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-css-color"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_AUDIO_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Monitor Buttons",
+      "label": "Audio Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_AUDIO_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/audio.css.tmpl",
+          "path": "waybar/style/audio.css",
+          "line": 30,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_AUDIO_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_AUDIO_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-status-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_BACKLIGHT_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Monitor Buttons",
+      "label": "Backlight Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_BACKLIGHT_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/brightness.css.tmpl",
+          "path": "waybar/style/brightness.css",
+          "line": 30,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_BACKLIGHT_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_BACKLIGHT_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-status-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_BATTERY_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Monitor Buttons",
+      "label": "Battery Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_BATTERY_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/battery.css.tmpl",
+          "path": "waybar/style/battery.css",
+          "line": 42,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_BATTERY_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_BATTERY_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-status-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_DISK_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Monitor Buttons",
+      "label": "Disk Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_DISK_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/storage.css.tmpl",
+          "path": "waybar/style/storage.css",
+          "line": 34,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_DISK_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_DISK_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-status-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_CPU_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Monitor Buttons",
+      "label": "CPU Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_CPU_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/cpu.css.tmpl",
+          "path": "waybar/style/cpu.css",
+          "line": 34,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_CPU_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_CPU_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-status-animation"
+        }
+      ]
+    },
+    {
+      "key": "WAYBAR_BUTTON_MEMORY_HOVER_ANIMATION",
+      "component": "WAYBAR",
+      "component_label": "Waybar",
+      "category": "Monitor Buttons",
+      "label": "Memory Hover Animation",
+      "type": "animation-toggle",
+      "default": "__THEME_WAYBAR_BUTTON_MEMORY_HOVER_ANIMATION__",
+      "mappings": [
+        {
+          "source": "d-i/debian/hooks/target/etc/skel-desktop/.config/waybar/style/memory.css.tmpl",
+          "path": "waybar/style/memory.css",
+          "line": 42,
+          "template": "  animation-name: __THEME_WAYBAR_BUTTON_MEMORY_HOVER_ANIMATION__;",
+          "tokens": [
+            "__THEME_WAYBAR_BUTTON_MEMORY_HOVER_ANIMATION__"
+          ],
+          "target_index": 0,
+          "grammar": "gtk3-status-animation"
+        }
+      ]
+    },
     {
       "key": "CALENDAR_POPUP_DIM_OPACITY",
       "component": "CALENDAR_POPUP",

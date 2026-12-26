@@ -3,33 +3,45 @@
   "blocks": [
     {
       "type": "paragraph",
-      "text": "Labwc is the Wayland compositor. Right-click an empty part of the desktop for its menu. Drag a titlebar to move a window and use the titlebar controls to minimize, maximize or close it. Alt+Tab cycles the current workspace; Waybar workspace buttons change workspace."
+      "text": "**Labwc** is the stacking Wayland compositor that owns windows, workspaces, server-side window decorations, keyboard/mouse bindings, and the native **Taskview** (`NextWindow`) thumbnail switcher."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Configuration and session"
+      "text": "Windows, Taskview, and workspaces"
     },
     {
-      "type": "paragraph",
-      "text": "The primary files are ~/.config/labwc/rc.xml, menu.xml and environment. The managed session also uses labwc-session.target and user services. Prefer the existing graphical settings and refresh actions; changing environment normally requires signing out and back in. Help is a fixed desktop menu action; it is detached through the managed application path and is not an unmanaged GTK process started from a shell."
+      "type": "list",
+      "items": [
+        "Right-click an empty area of the desktop (or press `Menu`) to open the root menu (`~/.config/labwc/menu.xml`), including **Help** and **Reconfigure**.",
+        "Use `Alt+Tab` / `Alt+Shift+Tab` or the Waybar **Taskview** button to open Labwc's built-in thumbnail window switcher for the current workspace.",
+        "Switch workspaces via Waybar workspace buttons or `Super+Scroll Up/Down`; snap or maximize windows with `Super+Arrow` keys. See [Keyboard Shortcuts Reference](help:start.shortcuts) for all default bindings."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Configuration files & reloading safely"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`~/.config/labwc/rc.xml`: keybindings, mouse actions, workspace count/names, libinput touchpad/mouse settings, `<windowSwitcher>` OSD options, `<windowRules>`, and `<regions>`.",
+        "`~/.config/labwc/menu.xml`: desktop right-click menu entries.",
+        "`~/.config/labwc/environment`: login-time Wayland session variables (changes require signing out and back in)."
+      ]
     },
     {
       "type": "code",
-      "text": "systemctl --user status labwc-session.target --no-pager"
-    },
-    {
-      "type": "heading",
-      "level": 2,
-      "text": "Recovery"
+      "text": "labwc --reconfigure\nsystemctl --user status labwc-session.target labwc-compositor.service --no-pager\njournalctl --user -b -u labwc-compositor.service -n 80 --no-pager"
     },
     {
       "type": "paragraph",
-      "text": "If one application fails, close and reopen that application before restarting desktop components. Use [Logs](help:maintenance.logs) to inspect the owning user unit. Save your work before signing out."
+      "text": "Use [Desktop Appearance & Themes](help:desktop.appearance) for supported theme, font, and Taskview visual changes rather than hand-editing theme fragments."
     },
     {
       "type": "warning",
-      "text": "Private Xwayland requires explicit admission. Do not enable session-wide Xwayland or bypass application isolation through private-display helpers."
+      "text": "Private Xwayland requires explicit per-application admission in Managed Applications Lua policy. Do not enable session-wide Xwayland or bypass application isolation through private-display helpers."
     }
   ]
 }

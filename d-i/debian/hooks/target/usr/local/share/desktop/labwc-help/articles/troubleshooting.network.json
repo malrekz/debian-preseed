@@ -18,7 +18,7 @@
     },
     {
       "type": "code",
-      "text": "nmcli -t -f STATE general"
+      "text": "nmcli -t -f STATE general\nsudo /usr/local/libexec/managed-networkctl status\nsudo /usr/local/libexec/managed-networkctl dns-status\njournalctl -k -b -g \"nftables drop\" -n 40 --no-pager"
     },
     {
       "type": "heading",

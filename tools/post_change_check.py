@@ -101,12 +101,13 @@ APPEARANCE_COMPONENTS = frozenset({
 })
 APPEARANCE_TYPES = frozenset({
     'hash6', 'hash8', 'hex6', 'hex8', 'swaylock-rgb', 'swaylock-rgba', 'rgba', 'alpha', 'decimal', 'text-color',
-    'mako-progress',
+    'mako-progress', 'animation-toggle',
 })
 APPEARANCE_GRAMMARS = frozenset({
     'gtk3-css-color', 'gtk4-css-color', 'pango-color', 'qt-color', 'mako-color',
     'mako-progress', 'fuzzel-rgba', 'foot-rgb', 'kitty-color', 'swaylock-rgb', 'swaylock-rgba', 'alpha', 'decimal',
-    'labwc-menu-rgb',
+    'labwc-menu-rgb', 'gtk3-status-animation', 'gtk3-button-animation', 'gtk3-clock-animation',
+    'gtk3-active-animation',
 })
 APPEARANCE_PATHS = frozenset({
     'fuzzel/base.ini', 'fuzzel/fuzzel.ini', 'fuzzel/menu.ini',

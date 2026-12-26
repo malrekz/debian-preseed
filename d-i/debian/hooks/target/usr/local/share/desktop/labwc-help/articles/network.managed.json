@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "blocks": [
+    {
+      "type": "paragraph",
+      "text": "Managed Network (Schema 2) isolates desktop applications, Web Apps, and service workloads inside dedicated per-lease network namespaces connected by `app-veth` pairs, enforcing per-profile **nftables** firewall policies, **cgroup BPF** socket guards, authenticated **DNS-over-TLS** (`Stubby` + `dnsmasq`), and optional private **HEV SOCKS5** proxies."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Authoritative configuration directory"
+    },
+    {
+      "type": "paragraph",
+      "text": "All Managed Network policy lives as root-owned Schema 2 Lua files under `/etc/labwc/managed-network/`. Every file must return a literal Lua table with `schema = 2` (no functions, loops, or dynamic code):"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`/etc/labwc/managed-network/defaults.lua`: global family policy (`ipv4` / `ipv6`) and baseline invariants.",
+        "`/etc/labwc/managed-network/profiles.lua`: named workload network profiles (`browser`, `browser_lan`, `browser_tun`, `general`, `remote_access`, `tcp_only`, `tcp_interactive`, etc.) selecting firewall policy, namespace mode (`proxied` / `direct`), TCP/UDP/ICMP backends, DNS, and resource limits.",
+        "`/etc/labwc/managed-network/firewall.lua`: sole authority for zones (`service`, `loopback`, `host`, `lan`, `special`, `wan`), `address_sets`, `port_sets`, reusable `rule_sets`, `global_rule_sets`, workload `policies`, `owner_policies`, flowtables, and cgroup BPF switches.",
+        "`/etc/labwc/managed-network/dns.lua`: Stubby DNS-over-TLS upstream servers, TLS authentication/CA, DNSSEC, dnsmasq cache limits, and `local_domains` (such as `home.arpa`).",
+        "`/etc/labwc/managed-network/proxies.lua`: global HEV SOCKS5 proxy driver, timeouts, and per-identity ephemeral credential authentication.",
+        "`/etc/labwc/managed-network/backends.lua`, `veth.lua`, and `limits.lua`: engine group tuning, virtual Ethernet MTU/queue parameters, and per-profile throughput/connection limits."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Assigning a network profile to an application"
+    },
+    {
+      "type": "paragraph",
+      "text": "Managed applications choose their network profile in `/etc/labwc/managed-apps/applications.d/<app>.lua` under the `network` table (for example, switching a browser between `browser` and `browser_lan` to allow or block LAN hosts). Web Apps select from the profiles permitted by policy."
+    },
+    {
+      "type": "code",
+      "text": "network = {\n  enabled = true,\n  profile = \"browser_lan\",\n  proxy = \"profile\",\n}"
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Validating and applying configuration changes"
+    },
+    {
+      "type": "paragraph",
+      "text": "The privileged broker (`app-veth.service`) is the sole owner of live activation state. Always validate Lua syntax and cross-file semantics before requesting a live reload. A failed validation leaves the currently running generation untouched."
+    },
+    {
+      "type": "code",
+      "text": "sudo /usr/local/libexec/managed-network-validate --check\nsudo /usr/local/libexec/managed-networkctl verify\nsudo /usr/local/libexec/managed-networkctl reload\nsudo /usr/local/libexec/managed-networkctl status"
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Inspecting DNS, effective profiles, and recovery"
+    },
+    {
+      "type": "code",
+      "text": "sudo /usr/local/libexec/managed-networkctl dns-status\nsudo /usr/local/libexec/managed-networkctl verify-native-dns\nsudo /usr/local/libexec/managed-networkctl effective chromium\nsudo /usr/local/libexec/managed-networkctl recover\nsystemctl status app-veth.service --no-pager\njournalctl -b -u app-veth.service -n 80 --no-pager"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`dns-status` and `verify-native-dns` confirm that Stubby, dnsmasq, and systemd-resolved (`127.0.0.53`) match the active generation digest.",
+        "`effective <app>` displays the exact compiled network profile, firewall policy, and selector digest resolved for a managed application.",
+        "`recover` reconciles broker state cleanly after an interrupted operation without flushing host firewall tables manually."
+      ]
+    },
+    {
+      "type": "paragraph",
+      "text": "For step-by-step instructions on adding or editing firewall ports, zones, and rule sets in `firewall.lua`, see [nftables Firewall & Policy Rules](help:security.firewall). For per-app sandbox knobs, see [Managed Applications & Lua Policy](help:applications.managed)."
+    },
+    {
+      "type": "warning",
+      "text": "Never run `nft flush ruleset` or edit generated runtime files under `/run/labwc/managed-network` directly. Always edit `/etc/labwc/managed-network/*.lua`, validate with `managed-network-validate --check`, and apply through `managed-networkctl reload`."
+    }
+  ]
+}

@@ -6,7 +6,7 @@ import content, markup, search_index, unicode_text, wire
 let root = "fixture-corpus"
 let rawCatalog = readFile(root / "catalog.json")
 let catalog = parseCatalog(rawCatalog)
-doAssert catalog.topics.len == 47 and catalog.categories.len == 8
+doAssert catalog.topics.len == 52 and catalog.categories.len == 8
 var total = rawCatalog.len
 var builder: IndexBuilder
 var indexNs = 0'i64

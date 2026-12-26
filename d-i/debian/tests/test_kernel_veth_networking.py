@@ -6592,6 +6592,21 @@ configure_target_rootless_podman
                      "etc/apparmor.d/abstractions/codex-runtime"):
             self.assertIn("@{PROC}/@{pid}/net/{tcp,tcp6,udp,udp6} r,", read_text(TARGET/file))
 
+    def test_resolved_dbus_property_readers_exit_variant_container(self):
+        source = (SEED / "scripts/native/networking/managed_network_resolved.nim").read_text(encoding="utf-8")
+        for proc_name, required in (
+            ("proc property(", "sd_bus_message_exit_container(reply)>=0 and sd_bus_message_at_end(reply,1)>0"),
+            ("proc mainPid(", "sd_bus_message_exit_container(reply)>=0 and sd_bus_message_at_end(reply,1)>0"),
+            ("proc dnsProperty(", "sd_bus_message_exit_container(reply)>=0 and\n    sd_bus_message_exit_container(reply)>=0 and sd_bus_message_at_end(reply,1)>0"),
+            ("proc domainProperty(", "sd_bus_message_exit_container(reply)>=0 and\n    sd_bus_message_exit_container(reply)>=0 and sd_bus_message_at_end(reply,1)>0"),
+        ):
+            body = source.split(proc_name, 1)[1].split("\nproc ", 1)[0]
+            self.assertIn(required, body, proc_name)
+        dropin = (TARGET / "etc/systemd/desktop/resolved.conf.d/60-managed-network.conf").read_text(encoding="utf-8")
+        self.assertIn("FallbackDNS=\n", dropin)
+        self.assertIn("LLMNR=no\n", dropin)
+        self.assertIn("MulticastDNS=no", dropin)
+
 
 if __name__ == "__main__":
     unittest.main()

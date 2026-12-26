@@ -18,7 +18,7 @@ return {
   },
   graphics = {
     acceleration = true,
-    renderer = "opengl",
+    renderer = "auto",
     video_decode = true,
     gpu_fallback = "software",
   },
@@ -43,6 +43,7 @@ return {
       [".local/share/icons"] = "ro",
       ["Music"] = "rw",
       ["Videos"] = "rw",
+      ["Pictures"] = "rw",
       ["Documents"] = "rw",
       ["Downloads"] = "rw",
     },

@@ -31,3 +31,17 @@ box:hover > #custom-launcher, widget:hover > #custom-launcher, eventbox:hover > 
   box-shadow: inset 0 0 0 2px __THEME_WAYBAR_BUTTON_MENU_HOVER_OUTLINE_COLOR__,
               inset 0 0 8px 1px __THEME_WAYBAR_BUTTON_MENU_HOVER_OUTLINE_COLOR__;
 }
+
+box:hover > #custom-launcher, widget:hover > #custom-launcher, eventbox:hover > #custom-launcher, #custom-launcher:hover {
+  animation-name: __THEME_WAYBAR_BUTTON_MENU_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+box:hover > #custom-launcher.active, widget:hover > #custom-launcher.active, eventbox:hover > #custom-launcher.active, #custom-launcher.active:hover, #custom-launcher.active {
+  animation-name: __THEME_WAYBAR_BUTTON_MENU_ACTIVE_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}

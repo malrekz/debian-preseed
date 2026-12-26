@@ -213,7 +213,7 @@ proc browse(u: var Ui) {.raises: [].} =
     help_shell_sidebar_clear(u.shell, "Library")
     help_shell_sidebar_row(u.shell, "Home", "Featured and recent guides", u.theme.icon("home").cstring, "home", "")
     help_shell_sidebar_row(u.shell, "Bookmarks", "", u.theme.icon("bookmark").cstring, "bookmarks", "")
-    help_shell_sidebar_row(u.shell, "Recent guides", "", u.theme.icon("recents").cstring, "recents", "")
+    help_shell_sidebar_row(u.shell, "Recent Guides", "", u.theme.icon("recents").cstring, "recents", "")
     for category in u.catalog.categories:
       help_shell_sidebar_row(u.shell, category.title.cstring, "", category.icon.cstring, "category", category.id.cstring)
       if expanded == category.id:
@@ -238,16 +238,16 @@ proc restoreScroll(u: var Ui) =
 proc renderSimple(u: var Ui) {.raises: [CatchableError].} =
   case u.nav.current.kind
   of homePage:
-    help_shell_page(u.shell, "Help", "Offline library")
-    help_shell_heading(u.shell, "Your desktop, explained",
-      "Find practical guides for your managed Debian desktop. All documentation is available offline.", 1)
+    help_shell_page(u.shell, "Help", "Offline Library")
+    help_shell_heading(u.shell, "Managed Debian Desktop Manual",
+      "Complete offline documentation for desktop workflows, commands, configuration, and administration.", 1)
     if u.catalog.featured.len > 0:
-      help_shell_heading(u.shell, "Featured guides", "", 0)
+      help_shell_heading(u.shell, "Featured Guides", "", 0)
       for id in u.catalog.featured: u.addTopicCard(id)
     if u.prefs.recents.len > 0:
-      help_shell_heading(u.shell, "Continue reading", "", 0)
+      help_shell_heading(u.shell, "Continue Reading", "", 0)
       for i in 0..<min(3, u.prefs.recents.len): u.addTopicCard(u.prefs.recents[i])
-    help_shell_heading(u.shell, "Browse by category", "", 0)
+    help_shell_heading(u.shell, "Browse by Category", "", 0)
     for category in u.catalog.categories:
       var count = 0
       for item in u.catalog.topics:
@@ -256,16 +256,16 @@ proc renderSimple(u: var Ui) {.raises: [CatchableError].} =
         category.icon.cstring, "category", category.id.cstring)
   of categoryPage:
     let title = u.categoryTitle(u.nav.current.id)
-    help_shell_page(u.shell, title.cstring, "Library")
-    help_shell_heading(u.shell, title.cstring, "Choose a guide to start reading.", 1)
+    help_shell_page(u.shell, title.cstring, "Category")
+    help_shell_heading(u.shell, title.cstring, "Select a guide below to read full documentation and command examples.", 1)
     for item in u.catalog.topics:
       if item.category == u.nav.current.id: u.addTopicCard(item.id)
   of bookmarksPage, recentsPage:
     let bookmarks = u.nav.current.kind == bookmarksPage
-    let title = if bookmarks: "Bookmarks" else: "Recent guides"
+    let title = if bookmarks: "Bookmarks" else: "Recent Guides"
     let items = if bookmarks: u.prefs.bookmarks else: u.prefs.recents
-    help_shell_page(u.shell, title.cstring, "Your library")
-    let subtitle = if items.len == 0: "Nothing here yet." else: "Return to a guide you have saved or read."
+    help_shell_page(u.shell, title.cstring, "Your Library")
+    let subtitle = if items.len == 0: "Nothing saved here yet." else: "Return to a guide you have saved or read recently."
     help_shell_heading(u.shell, title.cstring, subtitle.cstring, 1)
     for id in items: u.addTopicCard(id)
   else: return
@@ -325,16 +325,16 @@ proc renderTick(ctx: pointer): cint {.cdecl, raises: [].} =
     if u[].renderPart < u[].document.blocks.len: return 1
     let item = u[].topic(u[].nav.current.id)
     if item.related.len > 0:
-      help_shell_heading(u[].shell, "Related guides", "", 0)
+      help_shell_heading(u[].shell, "Related Guides", "", 0)
       for id in item.related: u[].addTopicCard(id)
     let pos = u[].positions[item.id]
-    help_shell_heading(u[].shell, "Keep exploring", "", 0)
+    help_shell_heading(u[].shell, "Keep Exploring", "", 0)
     if pos > 0:
       let previous = u[].catalog.topics[pos-1]
-      help_shell_card(u[].shell, "Previous guide", previous.title.cstring, previous.icon.cstring, "topic", previous.id.cstring)
+      help_shell_card(u[].shell, "Previous Guide", previous.title.cstring, previous.icon.cstring, "topic", previous.id.cstring)
     if pos < u[].catalog.topics.high:
       let following = u[].catalog.topics[pos+1]
-      help_shell_card(u[].shell, "Next guide", following.title.cstring, following.icon.cstring, "topic", following.id.cstring)
+      help_shell_card(u[].shell, "Next Guide", following.title.cstring, following.icon.cstring, "topic", following.id.cstring)
     u[].document = Document()
     u[].articleReady = true
     u[].viewValid = true
@@ -1198,7 +1198,7 @@ proc dispatch(u: var Ui; event, value: string) {.raises: [CatchableError].} =
     help_shell_alert(u.shell, ("Help " & HelpVersion).cstring,
       "Native offline documentation for the managed Debian desktop. Help never executes displayed commands or opens websites.", "", "", "")
   of "shortcuts":
-    help_shell_alert(u.shell, "Keyboard shortcuts",
+    help_shell_alert(u.shell, "Keyboard Shortcuts",
       "Ctrl+K / Ctrl+L  Search guides\nAlt+Left / Right  Reading history\nAlt+Home  Home\nCtrl+F  Find in guide\nCtrl+D  Bookmark\nCtrl++ / Ctrl+-  Text size\nCtrl+C  Copy selection\nF1  Shortcuts\nCtrl+Q / Ctrl+W  Close", "", "", "")
   of "home", "category", "topic", "bookmarks", "recents":
     if event in ["bookmarks", "recents"] and not u.stateLoaded: return

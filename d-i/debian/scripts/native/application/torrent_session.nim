@@ -6,7 +6,6 @@ from std/unicode import validateUtf8
 const
   torrentStorage = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-qbittorrent-storage"
   torrentDiscover = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-session-discover"
-  torrentCredential = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-credential-gate"
   torrentBinary = "__INSTALLER_PATH_DIR_USR__/bin/qbittorrent"
   torrentLaunchProtocol = "torrent-launch-v1\0"
 
@@ -310,7 +309,7 @@ proc superviseDedicatedTorrent*(arguments:seq[string]):int =
   assertSessionOpen(account)
   let root="__INSTALLER_PATH_DIR_RUN__/media/" & account.name & "/bittorrent"
   let systemUid=systemOwnerUid(ownerAnchor)
-  for executable in [torrentStorage,torrentDiscover,torrentCredential,bwrap,gate,torrentBinary]:
+  for executable in [torrentStorage,torrentDiscover,bwrap,gate,torrentBinary]:
     if not trustedExecutable(executable,systemUid):reject()
   var signalFd = -1.cint
   var channel = -1.cint
@@ -323,8 +322,6 @@ proc superviseDedicatedTorrent*(arguments:seq[string]):int =
     let preferences=applicationPreferences(ownerAnchor,
       "__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps","qbittorrent")
     if not validPolicyRevision(preferences.policyRevision):reject()
-    let admitted=runQuietBounded(@[torrentCredential],managedEnvironment(),145000,signalFd)
-    if admitted.kind!=childExited or admitted.status!=0:reject()
     let prepared=torrentStorageLock(root,arguments[4..^1],signalFd,lock)
     if lock<3:reject()
     var fields:seq[string]

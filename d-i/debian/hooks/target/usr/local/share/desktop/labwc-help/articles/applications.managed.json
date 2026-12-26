@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "blocks": [
+    {
+      "type": "paragraph",
+      "text": "Desktop applications are launched through the native `labwc-app` supervisor (`app.slice` transient systemd user units), combining **AppArmor**, **Bubblewrap filesystem sandboxing**, filtered **xdg-dbus-proxy** portals, **Managed Network** namespaces, and explicit **GPU/renderer policy**."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Launching applications & modes"
+    },
+    {
+      "type": "code",
+      "text": "labwc-app chromium.desktop --\nlabwc-app --mode=intel vivaldi.desktop --\nlabwc-app --mode=nvidia mpv.desktop -- ~/Videos/clip.mkv\nlabwc-app --mode=temporary chromium.desktop --\nlabwc-app --mode=pure-privacy chromium.desktop --"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`auto` / `launch`: uses the application's configured default mode in Lua.",
+        "`intel` / `nvidia`: explicitly selects the Intel integrated or NVIDIA GPU path when supported by host hardware and policy.",
+        "`temporary`: launches with an isolated disposable profile (`private-tmpfs`) that is discarded on exit.",
+        "`pure-privacy`: applies the strictest ephemeral profile and privacy isolation allowed for that application."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Schema 2 Lua configuration layout"
+    },
+    {
+      "type": "paragraph",
+      "text": "System-wide preferences live under `/etc/labwc/managed-apps/`. Preferences select or narrow behavior within compiled native capability ceilings; they never grant arbitrary executables, host-wide filesystem access, or unauthorized firewall bypasses."
+    },
+    {
+      "type": "list",
+      "items": [
+        "`/etc/labwc/managed-apps/defaults.lua`: global defaults for `common` (diagnostics, transient systemd limits), `named` (registered apps), `generic` (unregistered desktop apps), and `service` (`codex`, `podman`).",
+        "`/etc/labwc/managed-apps/applications.lua`: maps `.desktop` file IDs and aliases to canonical native capability IDs.",
+        "`/etc/labwc/managed-apps/applications.d/<app>.lua`: per-application overrides (`chromium.lua`, `code.lua`, `mpv.lua`, `obsidian.lua`, `webapp.lua`, etc.).",
+        "`/etc/labwc/managed-apps/applications.d/app.lua.template`: complete commented reference template (documentation only; never executed at runtime)."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Common configuration knobs in `applications.d/<app>.lua`"
+    },
+    {
+      "type": "code",
+      "text": "return {\n  schema = 2,\n  mode = \"intel\",\n  graphics = {\n    acceleration = true,\n    renderer = \"auto\",       -- auto | opengl | vulkan | software | cairo\n    gpu_fallback = \"software\",\n  },\n  storage = {\n    mode = \"persistent\",\n    home_mounts = {\n      [\"Downloads\"] = \"rw\",\n      [\"Documents\"] = \"ro\",\n    },\n  },\n  network = {\n    enabled = true,\n    profile = \"browser_lan\",\n    proxy = \"profile\",\n  },\n  resources = {\n    camera = false,\n    usb = false,\n    removable_media = false,\n    gpu_devices = true,\n  },\n}"
+    },
+    {
+      "type": "list",
+      "items": [
+        "**Graphics**: adjust `renderer` (`auto`, `opengl`, `vulkan`, `software`, `cairo`), `acceleration`, `video_decode`, `webgl`, `webgpu`, and `gpu_fallback` (`software` or `reject`).",
+        "**Storage**: control `mode` (`persistent`, `private-tmpfs`, `account`, `ram`, `dedicated`), explicit `home_mounts` (`ro` or `rw`), `persistent_paths`, and `integration` (`theme`, `media`, `workspace`, `external_shares`).",
+        "**D-Bus Portals**: enable or deny specific filtered `xdg-dbus-proxy` portals (`FileChooser`, `OpenURI`, `ScreenCast`, `Screenshot`, `Camera`, `Notification`, `Settings`) and services (`org.freedesktop.secrets`, `org.mpris.MediaPlayer2`).",
+        "**Diagnostics**: enable bounded local diagnostics under `diagnostics = { enabled = true, profile = \"graphics\" }` (`none | graphics | gtk | qt | electron | xwayland | full`) or run `labwc-main-menu --debug=wayland-graphics`."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Applying edits and inspecting failures"
+    },
+    {
+      "type": "paragraph",
+      "text": "Edits to `/etc/labwc/managed-apps/applications.d/<app>.lua` take effect on the next launch of that application. If a network profile was changed, validate and reload Managed Network as well (see [Managed Network & Per-App Routing](help:network.managed))."
+    },
+    {
+      "type": "code",
+      "text": "sudo /usr/local/libexec/managed-network-validate --check\nsystemctl --user list-units 'labwc-app-*' --all --no-pager\njournalctl --user -b -g labwc-app -n 60 --no-pager"
+    },
+    {
+      "type": "warning",
+      "text": "Keep `xwayland_compatibility = false` globally in `defaults.lua`; enable Xwayland only per eligible application when strictly required. Invalid Lua syntax or unknown keys fail closed and refuse launch rather than dropping confinement."
+    }
+  ]
+}

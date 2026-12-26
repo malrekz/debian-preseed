@@ -3,7 +3,7 @@
 ## labwc-webapp never executes labwc-webapp-runtime or opens network sockets.
 import std/[json, os, posix, strutils, tables]
 import ../session/account
-import identity, preferences, registry, literal, contract_fixture, control_ipc, icon_store
+import identity, preferences, registry, literal, contract_fixture, control_ipc, icon_store, predefined
 
 const
   managedAppLauncher = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app"
@@ -13,6 +13,7 @@ const
 proc usage() =
   stdout.writeLine("""labwc-webapp
   create --id ID --name NAME --url URL [--profile persistent|ephemeral] [--restore]
+  seed-defaults
   list [--status] [--json]
   info ID [--json]
   validate ID [--json]
@@ -209,7 +210,7 @@ proc runSanitizedLogs(id: string; lines: int) =
 proc main() =
   let args = commandLineParams()
   if args == @["--installer-self-test"]:
-    quit(if webappSelfTest() and registryJournalSelfTest() and iconSelfTest(): 0 else: 1)
+    quit(if webappSelfTest() and registryJournalSelfTest() and iconSelfTest() and predefinedSelfTest(): 0 else: 1)
   if args.len == 0 or args == @["--help"]:
     usage()
     return
@@ -234,7 +235,7 @@ proc main() =
     runSanitizedLogs(id, lines)
     return
 
-  let mutating = args[0] in ["create", "edit", "clone", "reconcile", "remove"] or
+  let mutating = args[0] in ["create", "edit", "clone", "reconcile", "remove", "seed-defaults"] or
     (args[0] == "update-icon" and args.len >= 3 and args[2] in ["--file", "--reset"]) or
     (args[0] == "import" and args.len == 4 and args[2] == "--confirm") or
     (args[0] == "defaults" and args.len > 1)
@@ -249,6 +250,10 @@ proc main() =
     let restore = editRecord(record, args, i, true)
     r.save(record, restore = restore)
     stdout.writeLine(record.id)
+  of "seed-defaults":
+    if args.len != 1: invalid()
+    let seeded = seedPredefined(r)
+    stdout.writeLine("added=" & $seeded.added & "\tskipped=" & $seeded.skipped)
   of "list":
     var structured = false
     var withStatus = false

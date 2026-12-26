@@ -33,6 +33,8 @@ NEEDS = {
 BOOLEAN_FIELDS = {*NEEDS, 'pure_privacy', 'synthetic_identity', 'browser_proxy'}
 # The offline Help owner has its own closed capability contract.
 NATIVE_ONLY_IDS = frozenset({'help'})
+# Narrow GPG launch gating to explicit password-vault and hardware-wallet apps.
+REQUIRED_PRIMARY_GPG_IDS = frozenset({'bitwarden', 'keepassxc', 'ledger-live'})
 FIELDS = BOOLEAN_FIELDS | {
     'id', 'family', 'scope', 'normal_backend', 'executable', 'candidates',
     'privacy_executable', 'privacy_candidates',
@@ -180,7 +182,7 @@ def validate_profiles(raw: bytes):
         if app in NATIVE_ONLY_IDS:
             validate_native_only(row)
         else:
-            if not row['gpg']:
+            if app in REQUIRED_PRIMARY_GPG_IDS and not row['gpg']:
                 raise ValueError('managed application lacks required account credential admission')
             if (row['normal_backend'] == 'dedicated-torrent') != (app == 'qbittorrent'):
                 raise ValueError('invalid dedicated torrent owner')

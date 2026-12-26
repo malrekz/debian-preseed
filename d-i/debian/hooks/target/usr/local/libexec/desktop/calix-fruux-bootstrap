@@ -186,12 +186,55 @@ def main():
         try:
             connection.execute('PRAGMA trusted_schema=OFF')
             if provision_only:
+                connection.execute('PRAGMA journal_mode=WAL')
                 connection.execute('PRAGMA synchronous=FULL')
                 connection.execute('BEGIN IMMEDIATE')
                 connection.execute('''CREATE TABLE IF NOT EXISTS accounts (
                     id INTEGER PRIMARY KEY, provider TEXT NOT NULL, provider_account_id TEXT NOT NULL,
                     display_name TEXT NOT NULL, token_key TEXT NOT NULL, server_url TEXT,
                     last_sync_at TEXT, last_sync_error TEXT)''')
+                connection.execute('''CREATE TABLE IF NOT EXISTS calendars (
+                    id INTEGER PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL,
+                    account_id INTEGER REFERENCES accounts(id), google_calendar_id TEXT,
+                    visible INTEGER NOT NULL DEFAULT 1, icloud_calendar_id TEXT)''')
+                connection.execute('''CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY, calendar_id INTEGER NOT NULL REFERENCES calendars(id),
+                    title TEXT NOT NULL, start_at TEXT NOT NULL, end_at TEXT NOT NULL,
+                    all_day INTEGER NOT NULL DEFAULT 0, location TEXT, notes TEXT,
+                    google_event_id TEXT, icloud_event_id TEXT, recurrence TEXT,
+                    reminder_minutes INTEGER, attendees TEXT, local_edit INTEGER NOT NULL DEFAULT 0)''')
+                connection.execute('''CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY, value TEXT NOT NULL)''')
+                connection.execute('CREATE INDEX IF NOT EXISTS events_start_at ON events(start_at)')
+                connection.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS accounts_identity "
+                    "ON accounts(provider, provider_account_id, COALESCE(server_url, ''))")
+                connection.execute('CREATE UNIQUE INDEX IF NOT EXISTS accounts_token_key ON accounts(token_key)')
+                connection.execute(
+                    'CREATE UNIQUE INDEX IF NOT EXISTS calendars_google_account_id '
+                    'ON calendars(account_id, google_calendar_id) '
+                    'WHERE account_id IS NOT NULL AND google_calendar_id IS NOT NULL')
+                connection.execute(
+                    'CREATE UNIQUE INDEX IF NOT EXISTS events_google_calendar_id '
+                    'ON events(calendar_id, google_event_id) '
+                    'WHERE google_event_id IS NOT NULL')
+                connection.execute(
+                    'CREATE UNIQUE INDEX IF NOT EXISTS calendars_icloud_account_id '
+                    'ON calendars(account_id, icloud_calendar_id) '
+                    'WHERE account_id IS NOT NULL AND icloud_calendar_id IS NOT NULL')
+                connection.execute(
+                    'CREATE UNIQUE INDEX IF NOT EXISTS events_icloud_calendar_id '
+                    'ON events(calendar_id, icloud_event_id) '
+                    'WHERE icloud_event_id IS NOT NULL')
+                if connection.execute('PRAGMA user_version').fetchone()[0] == 0:
+                    connection.execute('PRAGMA user_version=1')
+                if not connection.execute(
+                    'SELECT 1 FROM calendars '
+                    'WHERE account_id IS NULL AND google_calendar_id IS NULL AND icloud_calendar_id IS NULL LIMIT 1'
+                ).fetchone():
+                    connection.execute(
+                        "INSERT INTO calendars (name, color, account_id, visible) VALUES ('Personal', '#3584e4', NULL, 1)"
+                    )
             columns = {row[1] for row in connection.execute('PRAGMA table_info(accounts)')}
             if not {'id', 'provider', 'provider_account_id', 'display_name', 'token_key', 'server_url',
                     'last_sync_at', 'last_sync_error'} <= columns:

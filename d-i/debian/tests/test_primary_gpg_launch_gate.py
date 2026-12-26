@@ -95,6 +95,26 @@ class PrimaryGPGProofTests(unittest.TestCase):
         self.assertIn('entry["NoDisplay"] = "true"', source)
         self.assertIn('"/usr/local/bin/labwc-wayland-app auto -- " + command', source)
 
+    def test_narrow_primary_gpg_launch_and_no_login_prompt(self):
+        services = (SEED / 'scripts/desktop/components/services.sh').read_text(encoding='utf-8')
+        self.assertNotIn('labwc-calendar-credentials.service', services)
+        generic_nim = (SEED / 'scripts/native/application/generic_prepare.nim').read_text(encoding='utf-8')
+        self.assertNotIn('credentialTransaction(', generic_nim)
+        named_nim = (SEED / 'scripts/native/application/named_prepare.nim').read_text(encoding='utf-8')
+        self.assertIn('if needPrimaryGpg in profile.needs and', named_nim)
+        torrent_nim = (SEED / 'scripts/native/application/torrent_session.nim').read_text(encoding='utf-8')
+        self.assertNotIn('labwc-credential-gate', torrent_nim)
+        profiles_lua = (SEED / 'scripts/native/application/profiles.lua').read_text(encoding='utf-8')
+        gpg_enabled = set()
+        current_id = None
+        for line in profiles_lua.splitlines():
+            s = line.strip()
+            if s.startswith('id = "'):
+                current_id = s.split('"', 2)[1]
+            elif s == 'gpg = true,' and current_id:
+                gpg_enabled.add(current_id)
+        self.assertEqual(gpg_enabled, {'bitwarden', 'keepassxc', 'ledger-live'})
+
 
 @unittest.skipUnless(shutil.which('/usr/bin/nim') and shutil.which('/usr/bin/gcc'),
                      'native toolchain required in the isolated guest')

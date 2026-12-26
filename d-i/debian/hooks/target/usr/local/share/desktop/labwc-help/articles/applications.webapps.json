@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "blocks": [
+    {
+      "type": "paragraph",
+      "text": "Native Web Apps run isolated web applications inside a confined **WPE WebKit** runtime (`labwc-webapp-runtime`) supervised by `labwc-app`, AppArmor, and **Managed Network**. Each Web App has its own origin scope, isolated site storage, icon, desktop launcher entry, and network profile."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Web Apps Manager overlay"
+    },
+    {
+      "type": "paragraph",
+      "text": "Open the native GTK4 layer-shell **Web Apps Manager** from the Waybar Web Apps button or by running `labwc-webapp-manager --toggle`. From the overlay you can create, search, launch, stop, restart, edit settings, inspect live status, update icons, and purge Web Apps without opening a terminal. The background service is `labwc-webapp-manager.service`."
+    },
+    {
+      "type": "code",
+      "text": "labwc-webapp-manager --toggle\nsystemctl --user status labwc-webapp-manager.service --no-pager"
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Creating and launching Web Apps via CLI (`labwc-webapp`)"
+    },
+    {
+      "type": "code",
+      "text": "labwc-webapp create --id docs-app --name \"Project Docs\" --url https://example.org --profile persistent --category Development\nlabwc-webapp validate docs-app\nlabwc-webapp launch docs-app\nlabwc-webapp launch docs-app --ephemeral\nlabwc-webapp list --status\nlabwc-webapp status docs-app --json"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`--profile persistent` keeps site storage and cookies in an isolated per-app state directory; `--profile ephemeral` discards all session data when the window closes.",
+        "`--category NAME` (repeatable) places the generated `.desktop` entry into the selected Fuzzel application categories; use `--clear-categories` to reset.",
+        "`labwc-webapp seed-defaults` populates reviewed built-in Web App entries if needed."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Editing settings, icons, and site data"
+    },
+    {
+      "type": "code",
+      "text": "labwc-webapp edit docs-app --name \"Internal Docs\" --set zoom_percent 110 --set webgl false\nlabwc-webapp edit docs-app --unset zoom_percent\nlabwc-webapp update-icon docs-app --discover\nlabwc-webapp update-icon docs-app --file ~/Pictures/docs-icon.png\nlabwc-webapp clear-cache docs-app\nlabwc-webapp clear-cookies docs-app\nlabwc-webapp reset-permissions docs-app\nlabwc-webapp clear-site-data docs-app\nlabwc-webapp stop docs-app\nlabwc-webapp restart docs-app"
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Cloning, backup, export, and removal"
+    },
+    {
+      "type": "code",
+      "text": "labwc-webapp clone docs-app docs-staging\nlabwc-webapp export docs-app > ~/docs-app.lua\nlabwc-webapp import ~/docs-app.lua\nlabwc-webapp reconcile docs-app\nlabwc-webapp remove docs-app\nlabwc-webapp remove docs-app --purge --confirm-purge"
+    },
+    {
+      "type": "paragraph",
+      "text": "Running `remove` unregisters the Web App while retaining its state directory (so it can be restored later with `create --restore`). Adding `--purge --confirm-purge` permanently deletes its stored cookies, cache, and site data."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "System defaults & administrator security ceilings"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`/etc/labwc/web-apps/defaults.lua`: overridable system-wide defaults (`width`, `height`, `zoom_percent`, `appearance`, `navigation_scope`, `javascript`, `webassembly`, `webgl`, `webgpu`, `webrtc`, `site_storage`, `service_workers`, `tracking_prevention`, `autoplay`, `background_audio`, `spellcheck`). Users can inspect or edit personal defaults with `labwc-webapp defaults`, `labwc-webapp defaults edit --set KEY LITERAL`, and `labwc-webapp defaults reset`.",
+        "`/etc/labwc/web-apps/policy.lua`: administrator hard ceilings (`allow_http = false`, `allow_developer_extras = false`, `allow_external_open = false`, `allow_arbitrary_origins = false`, `registry_limit`, `origin_limit`, `download_limit_bytes`, `deny_permissions`). Ceilings can only narrow user preferences and never weaken Managed App or Managed Network policy.",
+        "`/etc/labwc/managed-apps/applications.d/webapp.lua`: Managed App policy governing hardware acceleration, portals, and network profile ceiling for the WPE runtime."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Inspecting Web App logs"
+    },
+    {
+      "type": "code",
+      "text": "labwc-webapp info docs-app --json\nlabwc-webapp logs docs-app --lines 100\njournalctl --user -b -u labwc-webapp-manager.service -n 60 --no-pager"
+    },
+    {
+      "type": "warning",
+      "text": "HTTPS is required by default (`allow_http = false`). Do not relax `/etc/labwc/web-apps/policy.lua` globally for a single local service; review origin scope and Managed Network profile rules first."
+    }
+  ]
+}

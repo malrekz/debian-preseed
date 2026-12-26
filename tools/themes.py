@@ -222,6 +222,10 @@ def catalog(schema: Path, values: dict[str, str]) -> OrderedDict[str, Section]:
     section('waybar-tooltip', 'Waybar Tooltip', ('WAYBAR_TOOLTIP_',))
     section('waybar-app-surfaces', 'Waybar App Container and Symbolic Fill Colors',
             ('WAYBAR_APPS_CONTAINER_', 'WAYBAR_APPS_SYMBOLIC_', 'WAYBAR_WAYSCRIBER_SYMBOLIC_'))
+    section('waybar-hover-animations', 'Waybar Hover Outline Animation Colors',
+            ('WAYBAR_STATUS_OUTLINE_ANIMATION_',))
+    section('waybar-active-animations', 'Waybar Active Outline Animation Colors',
+            ('WAYBAR_ACTIVE_OUTLINE_ANIMATION_',))
     section('fuzzel', 'Fuzzel (one palette for all menus)',
             ('FUZZEL_MENU_', 'FUZZEL_COMPUTER_MANAGEMENT_MENU_'), shared=True)
     # Crystal Dock has three native style variants, with Qt ARGB backgrounds.

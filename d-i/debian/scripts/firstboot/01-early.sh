@@ -41,6 +41,7 @@ redacted_cmdline() {
   if [ -r __INSTALLER_PATH_DIR_PROC__/cmdline ]; then
     for arg in $(cat __INSTALLER_PATH_DIR_PROC__/cmdline 2>__INSTALLER_PATH_DIR_DEV__/null || true); do
       case "$arg" in
+        iommu.passthrough=0|iommu.passthrough=1) ;;
         primary_gpg_passphrase=*|fruux_username=*|fruux_password=*|obs_username=*|netcfg/wireless_wpa=*|wireless_wpa=*|wifi_wpa=*|*[Pp][Aa][Ss][Ss]*=*|*[Ss][Ee][Cc][Rr][Ee][Tt]*=*|*[Tt][Oo][Kk][Ee][Nn]*=*|*[Kk][Ee][Yy]*=*)
           arg=${arg%%=*}=REDACTED
           ;;

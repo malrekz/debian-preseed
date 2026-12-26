@@ -222,6 +222,12 @@ class ThemeValidationTests(unittest.TestCase):
             ('LABWC_DESKTOP_GTK_THEME', 'a;Other=1'),
             ('WAYBAR_BUTTON_APPS_NORMAL_ICON_PATH', 'icons/../private.svg'),
             ('WAYBAR_BUTTON_APPS_NORMAL_ICON_PATH', '/etc/private.svg'),
+            ('WAYBAR_BUTTON_MENU_HOVER_ANIMATION', 'waybar-clock-outline-cycle'),
+            ('WAYBAR_BUTTON_CLOCK_HOVER_ANIMATION', 'waybar-status-outline-cycle'),
+            ('WAYBAR_BUTTON_AUDIO_HOVER_ANIMATION', 'waybar-button-outline-cycle'),
+            ('WAYBAR_BUTTON_POWER_HOVER_ANIMATION', 'none; color: red'),
+            ('WAYBAR_BUTTON_MENU_ACTIVE_ANIMATION', 'waybar-status-outline-cycle'),
+            ('WAYBAR_BUTTON_WORKSPACES_ACTIVE_ANIMATION', 'waybar-clock-outline-cycle'),
         ):
             with self.subTest(name=name, value=bad):
                 payload_copyfile(THEMES / 'base.env', self.root / 'base.env')
@@ -229,6 +235,32 @@ class ThemeValidationTests(unittest.TestCase):
                 result = self.validate()
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, '')
+
+    def test_waybar_hover_animation_defaults_match_current_behavior(self):
+        status_buttons = {'AUDIO', 'BACKLIGHT', 'BATTERY', 'CPU', 'DISK', 'MEMORY'}
+        button_names = {
+            'APPS', 'AUDIO', 'BACKLIGHT', 'BATTERY', 'BLUETOOTH', 'CLOCK', 'CPU',
+            'DISK', 'FILES', 'KEYBOARD', 'LOCK', 'MEMORY', 'MENU', 'NETWORK',
+            'NOTES', 'NOTIFICATIONS', 'POWER', 'SCREENSHOT', 'SETTINGS', 'SLEEK',
+            'SYSTEM', 'TASKBAR', 'TASKVIEW', 'TERMINAL', 'TOMAT', 'TRAY',
+            'TUTANOTA', 'WAYSCRIBER', 'WORKSPACES',
+        }
+        for button in sorted(button_names):
+            key = f'WAYBAR_BUTTON_{button}_HOVER_ANIMATION'
+            expected = ('waybar-clock-outline-cycle' if button == 'CLOCK'
+                        else 'waybar-status-outline-cycle' if button in status_buttons
+                        else 'none')
+            self.assertEqual(VALUES[key], expected, key)
+        active_buttons = (
+            'APPS', 'MENU', 'SYSTEM', 'TASKVIEW', 'WORKSPACES',
+        )
+        for button in active_buttons:
+            key = f'WAYBAR_BUTTON_{button}_ACTIVE_ANIMATION'
+            self.assertEqual(VALUES[key], 'none', key)
+        for rejected in ('CPU', 'DISK', 'MEMORY', 'TASKBAR', 'WAYSCRIBER'):
+            self.assertNotIn(f'WAYBAR_BUTTON_{rejected}_ACTIVE_ANIMATION', VALUES)
+        for edge in ('BOTTOM', 'LEFT', 'RIGHT', 'TOP'):
+            self.assertIn(f'WAYBAR_ACTIVE_OUTLINE_ANIMATION_{edge}_COLOR', VALUES)
 
     def test_duplicate_unknown_missing_and_wrong_group_fail_closed(self):
         base = (THEMES / 'base.env').read_text()

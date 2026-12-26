@@ -3,7 +3,7 @@
 ## in the GTK main context. Generation tokens prevent stale replies from winning.
 import std/[json, strutils, tables]
 import ../session/account
-import identity, preferences, registry, literal, control_ipc, icon_store
+import identity, preferences, registry, literal, control_ipc, icon_store, predefined
 
 const
   managedAppLauncher = "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app"
@@ -193,7 +193,8 @@ proc executeManager*(job: ManagerJob): ManagerReply =
 
     let mutating = job.operation in [
       "create", "save", "save-and-launch", "remove", "purge", "clone",
-      "save-defaults", "reset-defaults", "update-icon", "import-confirm"
+      "save-defaults", "reset-defaults", "update-icon", "import-confirm",
+      "seed-defaults"
     ]
     let r = openRegistry(mutating)
     defer: r.close()
@@ -202,12 +203,31 @@ proc executeManager*(job: ManagerJob): ManagerReply =
 
     case job.operation
     of "list":
-      let rows = listRowsJson(r)
+      var rows = listRowsJson(r)
+      if rows.len == 0 and not r.seededMarkerPresent():
+        let rw = openRegistry(true)
+        defer: rw.close()
+        rw.recover()
+        if not rw.seededMarkerPresent() and rw.list().len == 0:
+          discard seedPredefined(rw)
+        rows = listRowsJson(rw)
       resp["ok"] = newJBool(true)
       resp["rows"] = rows
       resp["network"] = networkJson(netCaps)
       resp["system_policy_available"] = newJBool(rootConfiguration().available)
       resp["message"] = newJString(if rows.len == 0: "No web apps registered yet" else: $rows.len & " web app(s)")
+    of "seed-defaults":
+      let seeded = seedPredefined(r)
+      let rows = listRowsJson(r)
+      resp["ok"] = newJBool(true)
+      resp["rows"] = rows
+      resp["added"] = newJInt(seeded.added)
+      resp["skipped"] = newJInt(seeded.skipped)
+      resp["network"] = networkJson(netCaps)
+      resp["system_policy_available"] = newJBool(rootConfiguration().available)
+      resp["message"] = newJString(
+        if seeded.added > 0: "Added " & $seeded.added & " predefined web app(s)"
+        else: "All predefined web apps are already registered")
     of "new-form":
       let root = rootConfiguration()
       let personal = r.defaults()
@@ -474,4 +494,4 @@ proc managerModelSelfTest*(): bool =
     try: applySettingsPatch(settings, bad)
     except ValueError: rejected = true
     if not rejected: return false
-  folded("MÄIL") == folded("mäil") and iconSelfTest()
+  folded("MÄIL") == folded("mäil") and iconSelfTest() and predefinedSelfTest()

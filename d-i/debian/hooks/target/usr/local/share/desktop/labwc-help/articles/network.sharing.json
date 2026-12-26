@@ -3,37 +3,51 @@
   "blocks": [
     {
       "type": "paragraph",
-      "text": "Open Computer Management → Network & Remote → Network Sharing. Sharing Status explains the installed roles. Connect to NFS Server and Disconnect from NFS Server operate only on the configured client share; disabled roles stay disabled."
+      "text": "Network Sharing provides profile-controlled **NFS** client/server storage and **Filen** cloud mounts through one reviewed backend (`network-sharing`, `nfsmnt`, and `filenmnt`). Graphical controls live under **Computer Management → Network & Remote → Network Sharing**."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Files and configuration"
+      "text": "Installed files & storage paths"
     },
     {
-      "type": "paragraph",
-      "text": "__INSTALLER_PATH_DIR_ETC__/network-sharing/config.json describes the installed policy. __INSTALLER_PATH_DIR_ETC__/fstab contains the managed mount entries. The common sharing root is __INSTALLER_PATH_DIR_DATA__/sharing, with an account-level Sharing bind where configured. Paths and server roles depend on the selected host profile."
+      "type": "list",
+      "items": [
+        "`__INSTALLER_PATH_DIR_ETC__/network-sharing/config.json`: installed sharing roles, server/client endpoints, and policy settings.",
+        "`__INSTALLER_PATH_DIR_ETC__/fstab`: managed NFS mount definitions and account bind mounts.",
+        "`__INSTALLER_PATH_DIR_ETC__/exports`: managed NFS server exports block (`# BEGIN managed-network-sharing` … `# END managed-network-sharing`) on profiles with the NFS server role enabled.",
+        "`__INSTALLER_PATH_DIR_DATA__/sharing`: common sharing root, mapped into the desktop account's `~/Sharing` view when configured."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Mounting, unmounting, and inspecting status"
     },
     {
       "type": "code",
-      "text": "nfsmnt --help"
+      "text": "network-sharing --status\nnfsmnt --help\nnfsmnt\nfilenmnt --help\nfindmnt -t nfs,nfs4,fuse"
     },
     {
       "type": "paragraph",
-      "text": "Running nfsmnt without arguments toggles the configured client connection; it can mount or unmount and is not a read-only probe. Close applications using the share before disconnecting. Filen uses its separate filenmnt account workflow."
+      "text": "Running `nfsmnt` with no arguments **toggles** the configured NFS client share: it mounts when disconnected and unmounts when connected (triggering Polkit/systemd authentication). It is a state-changing command, not a read-only probe. Always close open editors, terminals, or file-manager tabs inside `~/Sharing` before disconnecting."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Troubleshooting"
+      "text": "Checking NFS server exports and services"
+    },
+    {
+      "type": "code",
+      "text": "systemctl status nfs-server.service rpcbind.service --no-pager\nsudo exportfs -v\njournalctl -b -u nfs-server.service -n 50 --no-pager"
     },
     {
       "type": "paragraph",
-      "text": "Check Sharing Status, role enablement, the intended server and authorization agent. Server reachability is different from NFS export permission. A failed home bind can leave the source mounted; inspect status before retrying."
+      "text": "Server reachability (routing and firewall) is distinct from NFS export permission and UID/GID ownership mapping. If a home bind mount fails after the base NFS mount succeeds, inspect `network-sharing --status` and `findmnt` before retrying."
     },
     {
       "type": "warning",
-      "text": "Do not mount arbitrary servers with sudo or edit exports to grant everyone access. Preserve numeric identity, firewall and profile ownership policy."
+      "text": "Do not mount arbitrary remote servers with `sudo mount`, bypass profile role locks, or edit `/etc/exports` to grant world-writable access. Preserve numeric UID/GID identity, firewall policy, and profile ownership."
     }
   ]
 }

@@ -221,7 +221,7 @@ def legacy_projection(reference: bytes):
             'privacy_candidates': list(scalar(fields, 'privacy_exec_candidates', candidates)),
             'pure_privacy': scalar(fields, 'pure_privacy', False),
             'workspace': scalar(fields, 'bind_workspace', False),
-            'gpg': True,
+            'gpg': app in {'bitwarden', 'keepassxc', 'ledger-live'},
             'devops': scalar(fields, 'requires_devops_environment', False) or app == 'chatgpt',
             'synthetic_identity': scalar(sb, 'synthetic_identity', False),
             'camera': scalar(sb, 'camera_devices', False),

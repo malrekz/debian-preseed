@@ -3,50 +3,55 @@
   "blocks": [
     {
       "type": "paragraph",
-      "text": "Podman runs rootless containers from the desktop account. The local client uses a shared Unix API for containers, images, networks and volumes; Docker-compatible commands and Compose clients can use the same engine. Help only documents commands and never contacts the engine."
+      "text": "Podman runs rootless containers from the desktop account using a managed local Unix API socket (`podman-devops.service`). Both `podman` and Docker-compatible `docker` / `docker-compose` wrappers route to the same engine, and `labwc-podman-menu` provides a quick Fuzzel GUI for inspecting and controlling containers."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Create and run a container"
+      "text": "Quick graphical menu & service status"
     },
     {
       "type": "code",
-      "text": "podman run --rm -it --name shell-demo docker.io/library/debian:trixie-slim sh"
-    },
-    {
-      "type": "paragraph",
-      "text": "The image reference selects a registry, namespace and tag. --rm removes the stopped container, --name gives it a stable name, and -it connects an interactive terminal. Review an image source and digest before using it with private data."
+      "text": "labwc-podman-menu\nsystemctl status podman-devops.socket podman-devops.service --no-pager\npodman info"
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Build, inspect and stop"
+      "text": "Create, run, and inspect containers"
     },
     {
       "type": "code",
-      "text": "podman build --tag example-web:dev .\npodman run --detach --name example-web --publish 8080:8080 example-web:dev\npodman ps --all\npodman logs --follow example-web\npodman stop example-web"
+      "text": "podman run --rm -it --name shell-demo docker.io/library/debian:trixie-slim sh\npodman build --tag example-web:dev .\npodman run --detach --name example-web --publish 127.0.0.1:8080:8080 example-web:dev\npodman ps --all\npodman logs --follow example-web\npodman exec -it example-web sh\npodman stop example-web\npodman rm example-web"
     },
     {
       "type": "paragraph",
-      "text": "Run the build from the intended project directory. A Containerfile or build hook can execute code, so inspect it before building. Review published ports and stop containers you no longer need."
+      "text": "Prefer binding local development ports explicitly to `127.0.0.1:PORT:PORT` unless you intentionally expose a service across the network. Review every `Containerfile` / `Dockerfile` and image digest before building or mounting personal directories."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Volumes and Compose"
+      "text": "Volumes, networks, and Compose projects"
     },
     {
       "type": "code",
-      "text": "podman volume create example-data\npodman run --rm --mount type=volume,source=example-data,destination=__INSTALLER_PATH_DIR_VAR_LIB__/example docker.io/library/debian:trixie-slim\npodman compose up --detach\npodman compose down"
+      "text": "podman volume create example-data\npodman volume ls\npodman run --rm --mount type=volume,source=example-data,destination=__INSTALLER_PATH_DIR_VAR_LIB__/example docker.io/library/debian:trixie-slim\npodman network ls\npodman compose up --detach\npodman compose ps\npodman compose logs --follow\npodman compose down"
     },
     {
       "type": "paragraph",
-      "text": "Volumes outlive individual containers. Compose reads the compose file in the current directory and may create networks, containers and volumes. Check the file and the project secrets before starting it."
+      "text": "Named volumes outlive individual containers. For bind-mounting host project directories with proper ownership, prefer explicit read-only `:ro` mounts when write access is unnecessary. Container host-uplink policy integrates with [nftables Firewall & Policy Rules](help:security.firewall)."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Disk usage and cleanup"
+    },
+    {
+      "type": "code",
+      "text": "podman system df\npodman image ls\npodman container prune\npodman image prune"
     },
     {
       "type": "warning",
-      "text": "The shared socket grants control over the local engine. Prune, volume removal, image removal and reset operations can destroy data. Do not paste registry credentials into commands or logs."
+      "text": "The Podman API socket grants full control over the local container engine. `podman system prune --volumes` and `podman system reset` permanently destroy containers, images, and volumes. Never paste registry passwords or tokens into commands or Containerfiles."
     }
   ]
 }

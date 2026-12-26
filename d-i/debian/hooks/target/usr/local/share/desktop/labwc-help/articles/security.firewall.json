@@ -3,29 +3,65 @@
   "blocks": [
     {
       "type": "paragraph",
-      "text": "The system maintains nftables rules and application-specific network isolation. Computer Management → Security & Accounts provides Protection & Firewall. A normal application, a VPN and a managed browser namespace may follow different policies."
+      "text": "The system combines host **nftables** rulesets with Schema 2 **Managed Network** per-application firewall policies and **cgroup BPF** socket enforcement. Ordinary host traffic, VPN tunnels, containers, and isolated application namespaces each have clearly separated policy owners."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Configuration"
+      "text": "Inspecting active firewall rules and drops"
+    },
+    {
+      "type": "code",
+      "text": "sudo nft list tables\nsudo nft list ruleset | less\nsystemctl status nftables.service app-veth.service --no-pager\njournalctl -k -b -g \"nftables drop\" -n 60 --no-pager"
     },
     {
       "type": "paragraph",
-      "text": "Use the existing managed firewall views and profile controls. Do not combine independent rule managers or edit generated tables while another writer owns them. Local package signing, content hashes and vendor signatures establish different trust claims."
+      "text": "You can also inspect status and events graphically from **Computer Management → Security & Accounts → Protection & Firewall**. All dropped packets are counted and rate-limited in kernel/rsyslog logs with `nftables drop` markers."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Troubleshooting"
+      "text": "How to change application firewall rules (`firewall.lua`)"
     },
     {
       "type": "paragraph",
-      "text": "Identify the exact application, destination type and operation. Compare ordinary connectivity with that application's intended isolation. Review sanitized status and the profile-selected services with an administrator."
+      "text": "Per-application traffic rules live exclusively in `/etc/labwc/managed-network/firewall.lua` (Schema 2 Lua). Default policy is deny-all; explicit denies always override allows. Rules compose cleanly from five building blocks:"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`zones`: destination/source classes (`service`, `loopback`, `host`, `lan`, `special`, `wan`).",
+        "`port_sets` and `address_sets`: reusable named lists of TCP/UDP ports or IPv4/IPv6 CIDR prefixes.",
+        "`rule_sets` and `global_rule_sets`: reusable allow/deny rule groups referencing zones, protocols, and port or address sets.",
+        "`policies` and `owner_policies`: named firewall policies referenced by profiles in `/etc/labwc/managed-network/profiles.lua`.",
+        "Per-app assignment: `/etc/labwc/managed-apps/applications.d/<app>.lua` picks `network.profile = \"<profile-name>\"` (for example `browser` vs `browser_lan`)."
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Validating and applying firewall edits safely"
+    },
+    {
+      "type": "code",
+      "text": "sudo nano /etc/labwc/managed-network/firewall.lua\nsudo /usr/local/libexec/managed-network-validate --check\nsudo /usr/local/libexec/managed-networkctl verify\nsudo /usr/local/libexec/managed-networkctl reload\nsudo /usr/local/libexec/managed-networkctl effective chromium"
+    },
+    {
+      "type": "paragraph",
+      "text": "If validation detects a syntax error, unknown zone/port set, or invalid rule reference, `managed-network-validate` fails closed and the active ruleset remains unchanged. Never edit generated files under `/run/labwc/managed-network` directly."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Host service firewall definitions"
+    },
+    {
+      "type": "paragraph",
+      "text": "Host-level nftables service policies are authored under `/etc/nftables/` (including desktop service definitions such as `podman.yml` and `qbittorrent.yml`). Always review both the host service definition and the application's Managed Network policy before opening any inbound or outbound port. See [Managed Network & Per-App Routing](help:network.managed) for full profile, DNS, and proxy administration."
     },
     {
       "type": "warning",
-      "text": "Flushing the ruleset, opening broad inbound ranges, or replacing routes can break unrelated services and leak traffic. Recovery must restore only policy owned by the responsible tool."
+      "text": "Never run `nft flush ruleset`, mix competing firewall daemons (`ufw`, `firewalld`), or open broad inbound ranges. Flushing tables breaks active `app-veth` leases and leaks isolated application traffic."
     }
   ]
 }

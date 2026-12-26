@@ -2,7 +2,7 @@
 Description=CrowdSec post-boot bootstrap and optional console enrollment
 Documentation=https://docs.crowdsec.net/
 Wants=network-online.target nss-lookup.target time-sync.target auditd.service
-After=network-online.target nss-lookup.target time-sync.target auditd.service
+After=network-online.target nss-lookup.target time-sync.target auditd.service nftables.service systemd-resolved.service app-veth.service
 ConditionPathExists=!__INSTALLER_PATH_FILE_CROWDSEC_COMPLETE__
 # Accepted console requests (pending approval) publish complete and exit 0.
 # Cleanup is gated by the helpers' markers, not propagated trigger status.

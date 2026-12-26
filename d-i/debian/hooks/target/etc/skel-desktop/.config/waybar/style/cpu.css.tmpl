@@ -29,3 +29,10 @@ window#waybar.external #cpu:hover, window#waybar.external #cpu:active, window#wa
   box-shadow: inset 0 0 0 1px __THEME_WAYBAR_BUTTON_CPU_HOVER_OUTLINE_COLOR__,
               inset 0 0 4px 0 __THEME_WAYBAR_BUTTON_CPU_HOVER_SHADOW_COLOR__;
 }
+
+#cpu:hover, #cpu:active {
+  animation-name: __THEME_WAYBAR_BUTTON_CPU_HOVER_ANIMATION__;
+  animation-duration: __THEME_WAYBAR_STATUS_OUTLINE_ANIMATION_DURATION_MS__ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}

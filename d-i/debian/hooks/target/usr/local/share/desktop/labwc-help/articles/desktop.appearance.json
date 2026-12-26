@@ -3,29 +3,51 @@
   "blocks": [
     {
       "type": "paragraph",
-      "text": "Open Desktop Appearance from Computer Management → Devices & Desktop or the system settings menu. The editor reads the current installed native configuration files and exposes supported fields. Search within the editor to locate settings."
+      "text": "**Desktop Appearance** is the native GTK4/Nim configuration editor for colors, palettes, themes, Waybar button hover and active animations, fonts, icon themes, and component presets across Labwc, Waybar, Crystal Dock, Fuzzel, Mako, Foot, Kitty, Satty, Tomat, Taskview, and GtkGreet."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Applying changes"
+      "text": "Opening Desktop Appearance & CLI usage"
     },
     {
-      "type": "paragraph",
-      "text": "Review your selected values before applying. User configuration changes and any greeter/system changes have separate authority requirements. Administrative operations require the existing authentication flow; Help never requests that authority."
+      "type": "code",
+      "text": "labwc-appearance --gtk\nlabwc-appearance\nlabwc-appearance --catalog\nlabwc-appearance theme <theme-id>\nlabwc-appearance reset all"
+    },
+    {
+      "type": "list",
+      "items": [
+        "`labwc-appearance --gtk`: opens the graphical GTK4 editor (also accessible from the Waybar System Settings menu and **Computer Management → Devices & Desktop**).",
+        "`labwc-appearance`: launches the Fuzzel quick theme/preset picker.",
+        "`labwc-appearance --catalog`: prints all installed themes, presets, and supported components as JSON.",
+        "`labwc-appearance apply <component> <preset>` or `labwc-appearance reset <component>`: applies a single component preset or restores installation defaults for one component."
+      ]
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Defaults and recovery"
+      "text": "Waybar hover & active outline animations"
     },
     {
       "type": "paragraph",
-      "text": "Field resets use the captured installation defaults; palette presets use the configured catalog. Taskview and Waybar have independent component presets and resets even though Waybar displays the Taskview button. Reset all restores both. User settings include ~/.config/labwc, waybar, fuzzel, mako and terminal configuration. If a component does not refresh immediately, save your work and follow its specific refresh/restart action."
+      "text": "Under **Waybar** in Desktop Appearance, every panel button has an independent **Hover Animation** toggle (`Off` for static hover highlight or `On` for a 4-color shifting outline). Interactive panel buttons with persistent open/active states (**Menu**, **Workspaces**, **Taskview**, **Apps Drawer**, and **Quick Settings**) also provide an **Active Animation** mode selector (`Off`, `Same as hover`, or `Custom active colors`)."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Authority, previews, and defaults"
+    },
+    {
+      "type": "paragraph",
+      "text": "User-owned configuration files live under `~/.config/` (`labwc`, `waybar`, `crystal-dock`, `fuzzel`, `mako`, `foot`, `kitty`, `satty`, `gtk-3.0`, `gtk-4.0`, `tomat`). Changes to login-screen (`GtkGreet`) settings require separate administrator authentication via Polkit; user themes never mutate system files without authorization."
+    },
+    {
+      "type": "paragraph",
+      "text": "Field resets restore the captured installation defaults, while component presets apply reviewed color palettes. Taskview and Waybar maintain independent presets and resets even though Waybar hosts the Taskview button; **Reset All** restores both."
     },
     {
       "type": "warning",
-      "text": "Do not delete your entire ~/.config directory to reset appearance. Preserve a backup of the affected file and restore only that component."
+      "text": "Do not delete your entire `~/.config` directory to reset appearance. Use **Reset** inside Desktop Appearance or `labwc-appearance reset <component>` so personal data and unrelated application settings remain intact."
     }
   ]
 }

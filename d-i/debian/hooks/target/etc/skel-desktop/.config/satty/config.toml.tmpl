@@ -1,9 +1,9 @@
 [general]
-# Keep annotation on the active output while still allowing Satty to request a
-# floating surface when the compositor supports it.
+# Keep annotation on the active output. Labwc is a stacking compositor, so
+# disable the tiling-compositor floating-hack to avoid initial configure stalls.
 fullscreen = true
 resize = { mode = "smart" }
-floating-hack = true
+floating-hack = false
 
 # Preserve work until the user explicitly saves, copies, or closes the editor.
 auto-copy = false

@@ -396,11 +396,10 @@ void *lc_gtk_window(void *app,int manager,lc_gtk_event_cb event,
         gtk_box_append(GTK_BOX(sources),v->source);
         v->source_description=label("Manage calendars in your configured Fruux account.","dim-label");
         gtk_label_set_wrap(GTK_LABEL(v->source_description),TRUE);
-        gtk_label_set_max_width_chars(GTK_LABEL(v->source_description),48);
         gtk_drop_down_set_enable_search(GTK_DROP_DOWN(v->source),FALSE);
         gtk_widget_set_hexpand(v->source_description,TRUE);
-        gtk_box_append(GTK_BOX(sources),v->source_description);
         gtk_box_append(GTK_BOX(page),sources);
+        gtk_box_append(GTK_BOX(page),v->source_description);
         g_signal_connect(v->source,"notify::selected",G_CALLBACK(source_changed),v);
     }
     gtk_box_append(GTK_BOX(root),page);
@@ -854,6 +853,11 @@ void lc_gtk_fields(void *view,const char *title,const char *description) {
     gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(v->description)),description,-1);
     v->syncing=0;
 }
+void lc_gtk_focus_title(void *view) {
+    struct view *v=view;
+    if (!v || !v->title || !gtk_editable_get_editable(GTK_EDITABLE(v->title))) return;
+    gtk_widget_grab_focus(v->title);
+}
 const char *lc_gtk_title(void *view) {
     struct view *v=view;
     return v ? gtk_editable_get_text(GTK_EDITABLE(v->title)) : "";
@@ -893,7 +897,9 @@ void lc_gtk_controls(void *view,int navigate,int refresh,int details,int edit,
     gtk_widget_set_sensitive(v->details,details);
     gtk_widget_set_sensitive(v->edit,edit);
     gtk_editable_set_editable(GTK_EDITABLE(v->title),fields);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(v->title),fields ? "Enter a title" : "Select an item or click New to create");
     gtk_text_view_set_editable(GTK_TEXT_VIEW(v->description),fields);
+    gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(v->description),fields);
     gtk_widget_set_sensitive(v->save,save);
     gtk_widget_set_sensitive(v->discard,discard);
     gtk_widget_set_sensitive(v->recover,recover);

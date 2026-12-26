@@ -56,7 +56,7 @@ class ThemeTests(unittest.TestCase):
     def test_catalog_covers_only_all_target_color_keys_once(self):
         with themes.Editor(self.root) as editor:
             keys = [key for section in editor.sections.values() for field in section.fields for key in field.keys]
-            self.assertEqual(len(keys), 346)
+            self.assertEqual(len(keys), 353)
             self.assertEqual(len(keys), len(set(keys)))
             self.assertTrue(all(key.endswith('_COLOR') or key.endswith('_ALPHA') for key in keys))
             self.assertFalse(any(key.endswith(('_ICON_GLYPH', '_ICON_NAME')) or 'FONT' in key for key in keys))

@@ -38,14 +38,6 @@ const
     ("tor-browser","__INSTALLER_PATH_DIR_OPT_TOR_BROWSER__/Browser/firefox.real"),
     ("spotify","__INSTALLER_PATH_DIR_USR_SHARE__/spotify/spotify"),
     ("qbittorrent","__INSTALLER_PATH_DIR_USR__/bin/qbittorrent")]
-  recoveryPaths = ["__INSTALLER_PATH_DIR_USR__/bin/foot","__INSTALLER_PATH_DIR_USR__/bin/footclient",
-    "__INSTALLER_PATH_DIR_USR__/bin/kitty","__INSTALLER_PATH_DIR_USR__/bin/terminal-emulator",
-    "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-terminal","__INSTALLER_PATH_DIR_USR__/bin/kleopatra",
-    "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/scrcpy","__INSTALLER_PATH_DIR_USR__/bin/kwalletmanager6",
-    "__INSTALLER_PATH_DIR_USR__/bin/pinentry-qt","__INSTALLER_PATH_DIR_USR__/bin/labwc-tweaks",
-    "__INSTALLER_PATH_DIR_USR__/bin/qt6ct","__INSTALLER_PATH_DIR_USR__/bin/pavucontrol",
-    "__INSTALLER_PATH_DIR_USR__/bin/wdisplays","__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/waypaper",
-    "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-desktop-appearance","__INSTALLER_PATH_DIR_USR__/bin/timeshift-launcher"]
   diagnosticContext = ["LABWC_DEBUG_PROFILE","LABWC_DEBUG_SESSION","LABWC_DEBUG_DESKTOP_ID","LABWC_DEBUG_EXECUTABLE"]
   credentialPaths* = CredentialPaths(manager:"__INSTALLER_PATH_DIR_USR__/bin/systemd-run",
     control:"__INSTALLER_PATH_DIR_USR__/bin/systemctl",proof:"__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-primary-gpg",
@@ -478,9 +470,9 @@ proc runGenericPreparation*(args:seq[string]) {.noreturn.} =
   if request.kind=="wayland" and executable=="__INSTALLER_PATH_DIR_USR__/bin/labwc-tweaks" and getEnv("LABWC_PID").len>0:
     fields["LABWC_PID"]=getEnv("LABWC_PID")
   disarmDispatch()
-  if named.len==0 and executable notin recoveryPaths:
-    let status=credentialTransaction(credentialPaths,uint32(getuid()),cancel)
-    if status!=0:reject()
+  # Generic desktop applications (e.g. Files/Thunar, viewers, utilities) launch
+  # without primary GPG unlock prompts; GPG gating is scoped strictly to
+  # explicit secret-vault profiles (bitwarden, keepassxc, ledger-live).
   if named.len==0 and admitted.mode=="temporary":
     quit(runTemporary(request,payload,fields,preferences,cancel))
   if pollUntil([cancel],0)!=0:reject()

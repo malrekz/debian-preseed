@@ -187,6 +187,9 @@ proc encodeGraphicsPolicy*(g: EffectiveGraphics): string =
     raise newException(ValueError, "invalid effective graphics policy")
   if g.vulkan and g.renderer != "vulkan":
     raise newException(ValueError, "inconsistent vulkan graphics policy")
+  let req = if g.requestedRenderer.len > 0: g.requestedRenderer else: g.renderer
+  if req notin ["auto", "opengl", "vulkan", "software", "cairo"]:
+    raise newException(ValueError, "invalid requested graphics renderer")
   (if g.acceleration: "1" else: "0") & ":" & g.renderer & ":" &
     (if g.opengl: "1" else: "0") & ":" &
     (if g.vulkan: "1" else: "0") & ":" &
@@ -194,18 +197,22 @@ proc encodeGraphicsPolicy*(g: EffectiveGraphics): string =
     (if g.videoEncode: "1" else: "0") & ":" &
     (if g.webgl: "1" else: "0") & ":" &
     (if g.webgpu: "1" else: "0") & ":" &
-    (if g.fallbackSoftware: "1" else: "0")
+    (if g.fallbackSoftware: "1" else: "0") & ":" &
+    req
 
 proc decodeGraphicsPolicy*(raw: string): EffectiveGraphics =
   let parts = raw.split(':')
-  if parts.len != 9 or parts[1] notin ["auto", "opengl", "vulkan", "software", "cairo"]:
+  if parts.len notin [9, 10] or parts[1] notin ["auto", "opengl", "vulkan", "software", "cairo"]:
     raise newException(ValueError, "invalid encoded graphics policy")
   for idx in [0, 2, 3, 4, 5, 6, 7, 8]:
     if parts[idx] notin ["0", "1"]:
       raise newException(ValueError, "invalid encoded graphics flag")
+  let req = if parts.len == 10: parts[9] else: parts[1]
+  if req notin ["auto", "opengl", "vulkan", "software", "cairo"]:
+    raise newException(ValueError, "invalid decoded requested graphics renderer")
   result.acceleration = parts[0] == "1"
   result.renderer = parts[1]
-  result.requestedRenderer = parts[1]
+  result.requestedRenderer = req
   result.opengl = parts[2] == "1"
   result.vulkan = parts[3] == "1"
   if result.vulkan and result.renderer != "vulkan":

@@ -7,7 +7,7 @@
     },
     {
       "type": "code",
-      "text": "journalctl --user -b -p warning -n 50 --no-pager"
+      "text": "journalctl --user -b -p warning -n 50 --no-pager\njournalctl -k -b -g apparmor -n 50 --no-pager\ndebugsys --help"
     },
     {
       "type": "heading",

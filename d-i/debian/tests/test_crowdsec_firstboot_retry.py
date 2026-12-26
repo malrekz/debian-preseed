@@ -56,6 +56,13 @@ def source_function(name: str, source: str = SOURCE) -> str:
 
 
 class CrowdSecFirstbootRetryTests(unittest.TestCase):
+    def test_crowdsec_firstboot_waits_for_managed_network_and_resolved(self):
+        self.assertIn(
+            'After=network-online.target nss-lookup.target time-sync.target auditd.service '
+            'nftables.service systemd-resolved.service app-veth.service',
+            UNIT,
+        )
+
     def test_rendered_detection_policy_options_propagate_each_failure(self):
         code = source_function('install_detection_policy') + r'''
 run_required_crowdsec_command() {

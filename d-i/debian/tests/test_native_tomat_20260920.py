@@ -153,8 +153,11 @@ class TomatControllerTests(unittest.TestCase):
     def test_defaults_and_hooks_are_valid(self):
         data = self.mod.validate_config(self.text)
         self.assertEqual(data['timer'], dict(work=45.0, long_break=15.0, sessions=3, auto_advance='to-break', **{'break': 5.0}))
-        self.assertEqual(set(data['hooks']), {'on_break_start', 'on_long_break_start'})
-        self.assertEqual(data['hooks']['on_break_start']['timeout'], 3)
+        self.assertEqual(set(data['hooks']), {
+            'on_break_start', 'on_long_break_start', 'on_break_end',
+            'on_long_break_end', 'on_stop', 'on_skip',
+        })
+        self.assertEqual(data['hooks']['on_break_start']['timeout'], 5)
         self.assertNotIn('timeout', data['notification'])
 
     def test_open_config_executes_l3afpad_with_native_wayland_environment(self):
@@ -169,9 +172,9 @@ class TomatControllerTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     self.mod.main(['config'])
             executable, arguments, environment = launch.call_args.args
-            self.assertEqual(executable, '/usr/bin/l3afpad')
-            self.assertEqual(arguments, ['/usr/bin/l3afpad', str(ctx.config)])
-            self.assertEqual(environment['GDK_BACKEND'], 'wayland')
+            self.assertEqual(executable, '/usr/local/bin/labwc-terminal')
+            self.assertEqual(arguments, ['/usr/local/bin/labwc-terminal', '--micro', str(ctx.config)])
+            self.assertEqual(environment['XDG_SESSION_TYPE'], 'wayland')
             self.assertEqual(environment['WAYLAND_DISPLAY'], 'wayland-1')
             self.assertNotIn('DISPLAY', environment)
             ctx.session_ready.assert_called_once_with()
@@ -181,7 +184,7 @@ class TomatControllerTests(unittest.TestCase):
         for old, new in [('work = 45.0', 'work = nan'), ('work = 45.0', 'work = true'),
                          ('work = 45.0', 'work = 601'), ('sessions = 3', 'sessions = 0'),
                          ('volume = 0.3', 'volume = 2.0'),
-                         ('timeout = 3', 'timeout = 0'), ('capture_output = true', 'capture_output = false'),
+                         ('timeout = 5', 'timeout = 0'), ('capture_output = true', 'capture_output = false'),
                          ('text_format = "{icon} {time}"', 'text_format = 7'),
                          ('cmd = "/usr/local/libexec/labwc-tomat-hook"', 'cmd = "/bin/sh"'),
                          ('args = ["break"]', 'args = ["break", "extra"]'),
@@ -525,6 +528,27 @@ print("GTK3 native menu builders: 5 passed")
         self.assertNotIn('set_markup(', source)
         self.assertIn('"dismiss", "--all", "--no-history"', source)
         self.assertIn('max_workers=1', source)
+
+    def test_tomat_hook_overlay_confinement_and_reload_contracts(self):
+        policy = render_theme_defaults(payload_read_text(TARGET / 'etc/apparmor.d/tomat'))
+        for name in ('tomat', 'labwc-tomat-overlay', 'labwc-tomat-dispatch'):
+            marker = f'profile {name} '
+            self.assertIn(marker, policy)
+            body = policy.split(marker, 1)[1].split('\n}\n', 1)[0]
+            self.assertIn('/run/systemd/system/ r,', body, name)
+        tomat_body = policy.split('profile tomat ', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('unix (bind) type=stream addr="@*/bus/systemctl/",', tomat_body)
+        self.assertIn('unix (bind) type=stream addr="@*/bus/systemd-run/",', tomat_body)
+        overlay_body = policy.split('profile labwc-tomat-overlay ', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('signal (send, receive) peer=labwc-tomat-overlay,', overlay_body)
+        hook_src = (FORKY / 'scripts/native/labwc-tomat-hook.nim').read_text(encoding='utf-8')
+        self.assertIn('readOwned(ctx.config,"config.toml",maxConfig,privateFile=false)', hook_src)
+        self.assertIn('readOwned(ctx.state,mediaLeaf,maxOutput,privateFile=true,optional=true)', hook_src)
+        overlay_src = (FORKY / 'scripts/native/labwc-tomat-overlay.nim').read_text(encoding='utf-8')
+        self.assertNotIn('--reconfigure', overlay_src)
+        self.assertIn('"kill","--kill-whom=main","--signal=SIGHUP",\n    compositorUnit', overlay_src)
+        wrapper_src = render_theme_defaults(payload_read_text(LIBEXEC / 'labwc-tomat'))
+        self.assertIn('daemon_env["WAYLAND_DISPLAY"] = display', wrapper_src)
 
     def test_apparmor_profiles_parse_offline_and_are_staged(self):
         parser=shutil.which('apparmor_parser')

@@ -81,6 +81,10 @@ function zsh_color(value) {
 }
 function valid(value, type,    copy,hexlen,n,i,parts) {
     if (type == "gtk3-color" || type == "gtk3-css-color") return css_color(value, 0)
+    if (type == "gtk3-status-animation") return value == "none" || value == "waybar-status-outline-cycle"
+    if (type == "gtk3-button-animation") return value == "none" || value == "waybar-button-outline-cycle"
+    if (type == "gtk3-clock-animation") return value == "none" || value == "waybar-clock-outline-cycle"
+    if (type == "gtk3-active-animation") return value == "none" || value == "waybar-button-outline-cycle" || value == "waybar-active-outline-cycle"
     if (type == "gtk4-color" || type == "gtk4-css-color" || type == "css-color") return css_color(value, 1)
     if (type == "gtk3-pango-color" || type == "pango-color") return pango_name(value) || hex_color(value, "3,6,9,12")
     if (type == "qt-color") return qt_color(value)

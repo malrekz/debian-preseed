@@ -3,59 +3,63 @@
   "blocks": [
     {
       "type": "paragraph",
-      "text": "Incus manages system containers and virtual machines through its configured local or remote endpoint. The incus client sends the requested operation to that endpoint; Help only documents commands and never contacts an Incus daemon."
+      "text": "Incus manages full **system containers** (running a complete Linux init system) and **KVM virtual machines** (`--vm`) through its local daemon or configured remote endpoints. Instances use dedicated storage pools, managed bridges, and reusable configuration profiles."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Launch a container"
+      "text": "Remotes, images, and launching instances"
     },
     {
       "type": "code",
-      "text": "incus remote list\nincus image list images: debian\nincus launch images:debian/13 dev-shell\nincus list"
+      "text": "incus remote list\nincus image list images: debian\nincus launch images:debian/13 dev-container\nincus launch images:debian/13 dev-vm --vm -c limits.cpu=4 -c limits.memory=4GiB\nincus list\nincus info dev-container"
     },
     {
       "type": "paragraph",
-      "text": "Check the remote and image alias before launching. A launch creates a named instance and may allocate storage and network resources. Use an image publisher and release that you trust."
+      "text": "Omit `--vm` for lightweight system containers or pass `--vm` for hardware-virtualized QEMU/KVM guests. Always verify the remote name and official image publisher before launching."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Work inside an instance"
+      "text": "Shell access, consoles, and file transfers"
     },
     {
       "type": "code",
-      "text": "incus exec dev-shell -- bash\nincus file push ./config.toml dev-shell/root/config.toml\nincus file pull dev-shell/root/report.txt ./report.txt"
+      "text": "incus exec dev-container -- bash\nincus console dev-vm\nincus file push ./config.toml dev-container/root/config.toml\nincus file pull dev-container/root/report.txt ./report.txt"
     },
     {
       "type": "paragraph",
-      "text": "incus exec runs the selected command in the instance. File transfers use explicit source and destination paths; check both sides before copying credentials or replacing a file."
+      "text": "`incus exec` runs commands directly inside a running container or VM (via the Incus agent). Use `incus console` to attach to early boot or serial consoles (`Ctrl+a q` detaches)."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Profiles and storage"
+      "text": "Profiles, storage pools, networks, and devices"
     },
     {
       "type": "code",
-      "text": "incus profile show default\nincus storage list\nincus config device add dev-shell data disk source=example-data path=__INSTALLER_PATH_DIR_SRV__/data"
+      "text": "incus profile list\nincus profile show default\nincus storage list\nincus network list\nincus config device add dev-container data disk source=example-data path=__INSTALLER_PATH_DIR_SRV__/data\nincus config set dev-container limits.memory 2GiB"
     },
     {
       "type": "paragraph",
-      "text": "Profiles provide reusable limits and devices. Adding a disk device changes the instance's storage view; verify the source and destination before applying it."
+      "text": "Profiles define reusable root disks, NICs, cloud-init snippets, and CPU/RAM ceilings. Adding a `disk` device exposes a managed volume or host directory inside the instance; verify read-only vs read-write permissions before attaching."
     },
     {
       "type": "heading",
       "level": 2,
-      "text": "Stop and remove"
+      "text": "Snapshots, rollback, and lifecycle"
     },
     {
       "type": "code",
-      "text": "incus stop dev-shell\nincus delete --force dev-shell"
+      "text": "incus snapshot create dev-container before-upgrade\nincus snapshot list dev-container\nincus snapshot restore dev-container before-upgrade\nincus stop dev-container\nincus start dev-container\nincus delete --force dev-container"
+    },
+    {
+      "type": "paragraph",
+      "text": "Take a snapshot before upgrading packages or changing services inside an instance so you can roll back cleanly in seconds. Inspect daemon status with `systemctl status incus.service --no-pager`."
     },
     {
       "type": "warning",
-      "text": "Remote selection, instance deletion, storage changes and network devices affect real resources. Confirm the target and preserve data before using destructive commands."
+      "text": "Verify the active Incus remote (`incus remote get-default`) before running destructive operations. `incus delete --force` and storage pool removal permanently erase instance data."
     }
   ]
 }
