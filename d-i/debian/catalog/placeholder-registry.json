@@ -25568,6 +25568,7 @@
           "scripts/desktop/waypaper.sh",
           "scripts/desktop/xwayland.sh",
           "scripts/firstboot/04-validation.sh.tmpl",
+          "scripts/firstboot/assets/etc/apparmor.d/firstboot.tmpl",
           "scripts/late/mullvad.sh",
           "scripts/late/security.sh",
           "scripts/late/software.sh.tmpl",
@@ -108836,7 +108837,7 @@
     }
   ],
   "format": 2,
-  "source_fingerprint": "3312759a7a84fa1cbdaa807674aaa6be9fac5daa77f580333d320385685026d2",
+  "source_fingerprint": "f85fbed5e72bd8c5a4dfbf72cd1cb9a193a5fbf1fe096f3afaff02a10005c951",
   "source_root": "d-i/debian",
   "token_grammar": "__[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*__ with exact closing delimiters",
   "version": "2026-11-17"
