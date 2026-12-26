@@ -83,6 +83,9 @@ static:doAssert sizeof(PrivateControlReceipt)==32
 #include <sys/socket.h>
 #include <time.h>
 #include <fcntl.h>
+#ifndef O_PATH
+#define O_PATH 010000000
+#endif
 #include <dirent.h>
 #include <linux/capability.h>
 #include <linux/audit.h>
@@ -989,11 +992,12 @@ static int ms_torrent_storage_lock(int fd,uint32_t uid) {
     int flags=fcntl(fd,F_GETFL);
     if(flags<0||(flags&O_ACCMODE)!=O_RDWR||fstat(fd,&s)||!S_ISREG(s.st_mode)||
        s.st_uid!=(uid_t)uid||s.st_nlink!=1||(s.st_mode&07777)!=0600)return 0;
-    struct open_how how={.flags=O_RDONLY|O_DIRECTORY|O_CLOEXEC,
+    struct open_how how={.flags=O_PATH|O_DIRECTORY|O_CLOEXEC,
         .resolve=RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS};
     int run=(int)syscall(SYS_openat2,AT_FDCWD,"__INSTALLER_PATH_DIR_RUN__",&how,sizeof how);
     int storage=-1,profile=-1,independent=-1,ok=0;
     if(run<0||fstat(run,&rootst))goto done;
+    how.flags=O_RDONLY|O_DIRECTORY|O_CLOEXEC;
     how.resolve|=RESOLVE_BENEATH;
     storage=(int)syscall(SYS_openat2,run,relative,&how,sizeof how);
     if(storage<0||fstat(storage,&mountst)||mountst.st_dev==rootst.st_dev)goto done;

@@ -53,6 +53,15 @@ profile firstboot __INSTALLER_PATH_FILE_FIRSTBOOT_HELPER__ flags=(attach_disconn
   # Root can query the fixed data-only --installer-contract mode; the
   # supervisor rejects every desktop lifecycle invocation as root.
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-session-supervisor mrix,
+  # Firstboot validates managed-network policy and live DNS readiness through
+  # the fixed administrative client without granting broker write authority.
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-networkctl mrix,
+  # Pure data-only --installer-self-test validation for native desktop helpers.
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/{labwc-mute-default-microphone,labwc-ai-copilots-action,labwc-ai-model-install-root,labwc-ai-llama-server,whisper-record-toggle,whisper-record-timed,whisper-record-transcribe,whisper-record-server,whisper-cli-default-model} mrix,
+  # Dynamic linker --list verification for the private Xwayland runtime tree.
+  __INSTALLER_PATH_DIR_USR_LIB__/x86_64-linux-gnu/ld-linux-x86-64.so.2 rix,
+  __INSTALLER_PATH_DIR_OPT__/xwayland/ r,
+  __INSTALLER_PATH_DIR_OPT__/xwayland/** mr,
   # awk resolves through Debian alternatives to mawk/gawk/nawk. Receipt and
   # package metadata readers must retain this confined firstboot domain.
   __INSTALLER_PATH_DIR_USR_BIN__/{awk,mawk,gawk,nawk} rix,
@@ -78,7 +87,7 @@ profile firstboot __INSTALLER_PATH_FILE_FIRSTBOOT_HELPER__ flags=(attach_disconn
   __INSTALLER_PATH_DIR_FIRSTBOOT_LIB__/import-initramfs.py r,
   __INSTALLER_PATH_DIR_FIRSTBOOT_LIB__/service-account-processes.py r,
   __INSTALLER_PATH_DIR_FIRSTBOOT_LIB__/{01-early,02-collect,03-network,04-validation,05-cleanup}.sh rix,
-  __INSTALLER_PATH_DIR_USR_BIN__/{cat,chmod,chown,cp,cut,date,dmesg,find,findmnt,getent,hostname,hostnamectl,journalctl,lsblk,mokutil,mv,networkctl,resolvectl,rm,sed,ss,systemctl,systemd-analyze,uname} rix,
+  __INSTALLER_PATH_DIR_USR_BIN__/{cat,chmod,chown,cp,cut,date,dmesg,find,findmnt,getent,hostname,hostnamectl,journalctl,lsblk,mokutil,mv,networkctl,resolvectl,rm,sed,ss,stat,systemctl,systemd-analyze,uname} rix,
   __INSTALLER_PATH_DIR_USR__/{bin,sbin}/ip rix,
   __INSTALLER_PATH_DIR_USR_BIN__/{eglinfo,es2_info,wlr-randr} rix,
   __INSTALLER_PATH_DIR_USR_BIN__/coredumpctl rix,
@@ -105,6 +114,7 @@ profile firstboot __INSTALLER_PATH_FILE_FIRSTBOOT_HELPER__ flags=(attach_disconn
   __INSTALLER_PATH_DIR_RUN_SYSTEMD__/private rw,
   __INSTALLER_PATH_DIR_RUN_DBUS__/system_bus_socket rw,
   __INSTALLER_PATH_DIR_RUN_SYSTEMD__/resolve/io.systemd.Resolve rw,
+  __INSTALLER_PATH_DIR_RUN__/labwc/managed-network/admin.sock rw,
   __INSTALLER_PATH_DIR_USR_LOCAL__/ r,
   __INSTALLER_PATH_DIR_USR_LOCAL__/** r,
   __INSTALLER_PATH_DIR_USR_BIN__/pwd r,
@@ -208,7 +218,7 @@ profile crowdsec-firstboot __INSTALLER_PATH_DIR_FIRSTBOOT_BIN__/crowdsec-firstbo
   __INSTALLER_PATH_DIR_FIRSTBOOT_BIN__/crowdsec-firstboot rix,
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/crowdsec-bouncer-verify rix,
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/ r,
-  __INSTALLER_PATH_DIR_USR_BIN__/{chmod,date,dirname,getent,grep,hostname,install,mkdir,mktemp,mv,rm,sha256sum,sleep,ss,find,systemctl,timeout} rix,
+  __INSTALLER_PATH_DIR_USR_BIN__/{cat,chmod,date,dirname,getent,grep,hostname,install,mkdir,mktemp,mv,rm,sha256sum,sleep,ss,find,systemctl,timeout} rix,
   __INSTALLER_PATH_DIR_USR__/{bin,sbin,local/bin,local/sbin}/cscli rix,
   __INSTALLER_PATH_DIR_USR_BIN__/crowdsec rix,
   __INSTALLER_PATH_DIR_USR_BIN__/cmp rix,

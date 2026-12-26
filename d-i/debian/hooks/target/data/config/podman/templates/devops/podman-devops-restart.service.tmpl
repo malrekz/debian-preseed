@@ -8,7 +8,8 @@ Wants=podman-devops-bootstrap.service podman-devops.service
 After=podman-devops-bootstrap.service podman-devops.service
 Before=shutdown.target
 Conflicts=shutdown.target
-StartLimitIntervalSec=0
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=oneshot

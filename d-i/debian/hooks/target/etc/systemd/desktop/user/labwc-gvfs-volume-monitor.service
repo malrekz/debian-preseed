@@ -7,6 +7,8 @@ PartOf=labwc-session.target
 ConditionEnvironment=LABWC_SESSION_OWNER=desktop
 ConditionEnvironment=WAYLAND_DISPLAY
 ConditionEnvironment=XDG_SESSION_TYPE=wayland
+StartLimitIntervalSec=60s
+StartLimitBurst=5
 
 [Service]
 Type=dbus

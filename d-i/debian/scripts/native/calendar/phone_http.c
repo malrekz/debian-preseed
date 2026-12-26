@@ -18,7 +18,7 @@ static int rootdir(int fd) {
 }
 static int open_root_path(const char *path) {
     if (!path || path[0]!='/' || strlen(path)>4095) return -1;
-    int fd=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    int fd=open("/",(path[1]?O_PATH:O_RDONLY)|O_DIRECTORY|O_CLOEXEC);
     if (fd<0) return -1;
     if (!rootdir(fd)) { close(fd); return -1; }
     const char *p=path+1;
@@ -28,7 +28,7 @@ static int open_root_path(const char *path) {
         if (!n || n>=sizeof(part) || (n==1 && *p=='.') ||
             (n==2 && !memcmp(p,"..",2))) { close(fd); return -1; }
         memcpy(part,p,n);part[n]=0;
-        int next=openat(fd,part,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        int next=openat(fd,part,((p[n] && p[n+1])?O_PATH:O_RDONLY)|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
         close(fd);
         if (next<0) return -1;
         if (!rootdir(next)) { close(next); return -1; }

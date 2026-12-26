@@ -8,6 +8,9 @@ import std/[monotimes, os, posix, strutils, unicode]
 {.emit: """
 #include <errno.h>
 #include <fcntl.h>
+#ifndef O_PATH
+#define O_PATH 010000000
+#endif
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
@@ -60,21 +63,33 @@ static int wall_state_dir(const char *home) {
     int n = snprintf(path, sizeof path, "%s/.local/state/labwc", home);
     if (n < 0 || (size_t)n >= sizeof path || home[0] != '/' || !home[1])
         return -1;
-    int fd = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open("/", O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return -1;
-    char *save = NULL;
     uid_t uid = getuid();
-    for (char *part = strtok_r(path, "/", &save); part; part = strtok_r(NULL, "/", &save)) {
+    const char *p = path + 1;
+    while (*p) {
+        while (*p == '/') ++p;
+        if (!*p) break;
+        const char *slash = strchr(p, '/');
+        size_t len = slash ? (size_t)(slash - p) : strlen(p);
+        if (!len || len > NAME_MAX) goto fail;
+        char part[NAME_MAX + 1];
+        memcpy(part, p, len);
+        part[len] = '\0';
         if (!strcmp(part, ".") || !strcmp(part, "..")) goto fail;
-        int next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        const char *rest = slash ? slash + 1 : "";
+        while (*rest == '/') ++rest;
+        int flags = (*rest ? O_PATH : O_RDONLY) | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+        int next = openat(fd, part, flags);
         if (next < 0 && errno == ENOENT) {
             if (mkdirat(fd, part, 0700) && errno != EEXIST) goto fail;
-            next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            next = openat(fd, part, flags);
         }
         if (next < 0) goto fail;
         close(fd);
         fd = next;
         if (!wall_private_dir(fd, uid, 1)) goto fail;
+        p = rest;
     }
     if (!wall_private_dir(fd, uid, 0) || fchmod(fd, 0700)) goto fail;
     return fd;

@@ -11,6 +11,8 @@ PartOf=nftables.service app-veth.service apparmor.service
 # until tailscaled has drained its own shutdown work queue.
 After=systemd-modules-load.service NetworkManager.service network.target network-online.target nss-lookup.target time-sync.target
 After=nftables.service app-veth.service apparmor.service systemd-sysctl.service
+StartLimitIntervalSec=5min
+StartLimitBurst=5
 
 [Service]
 ExecStart=

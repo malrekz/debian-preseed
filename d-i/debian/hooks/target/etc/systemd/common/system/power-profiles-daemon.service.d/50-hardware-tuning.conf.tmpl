@@ -6,6 +6,8 @@ Requires=hardware-tuning.socket hardware-tuning.service
 # the broker never starts or stops this unit itself.
 After=dbus.service hardware-tuning.socket hardware-tuning.service
 PartOf=hardware-tuning.service
+StartLimitIntervalSec=120s
+StartLimitBurst=5
 
 [Service]
 Type=dbus

@@ -513,7 +513,10 @@ static int same_identity(const struct stat *a,const struct stat *b) {
 }
 static int open_tree_directory(const char *path) {
     if (!path || path[0]!='/' || strlen(path)>4096) return -1;
-    int fd=open("/",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    /* Traverse intermediate ancestors with O_PATH|O_DIRECTORY so fstat()
+     * verifies every root-owned non-symlink directory without requesting
+     * directory listings on unrelated parents such as /etc/. */
+    int fd=open("/",(path[1]?O_PATH:O_RDONLY)|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     struct stat identity;
     if (!trusted_directory(fd,&identity)) { if(fd>=0)close(fd); return -1; }
     const char *part=path+1;
@@ -524,7 +527,7 @@ static int open_tree_directory(const char *path) {
         if (!length || length>=sizeof leaf || (length==1&&part[0]=='.') ||
             (length==2&&part[0]=='.'&&part[1]=='.')) { close(fd); return -1; }
         memcpy(leaf,part,length);leaf[length]='\0';
-        int next=openat(fd,leaf,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        int next=openat(fd,leaf,((slash&&slash[1])?O_PATH:O_RDONLY)|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
         close(fd);fd=next;
         if(!trusted_directory(fd,&identity)){if(fd>=0)close(fd);return -1;}
         part=slash?slash+1:part+length;

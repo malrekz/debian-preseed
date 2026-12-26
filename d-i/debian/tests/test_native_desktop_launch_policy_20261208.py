@@ -95,12 +95,24 @@ class DesktopLaunchPolicyTests(unittest.TestCase):
         ):
             body = profile((POLICY / file).read_text(), name)
             for operation in (
-                'interface=org.freedesktop.DBus.Properties member=Get',
-                'interface=org.freedesktop.portal.Settings member={Read,ReadAll}',
+                'interface=org.freedesktop.DBus.Properties member={Get,GetAll}',
+                'interface=org.freedesktop.host.portal.Registry member=Register',
+                'interface=org.freedesktop.portal.Settings member={Read,ReadAll,ReadOne}',
                 'interface=org.freedesktop.portal.Settings member=SettingChanged',
+                'interface=org.freedesktop.portal.Inhibit member={CreateMonitor,QueryEndResponse}',
+                'interface=org.freedesktop.portal.Inhibit member=StateChanged',
+                'interface=org.freedesktop.portal.Request member=Response',
+                'interface=org.freedesktop.portal.Session member=Close',
+                'interface=org.freedesktop.portal.Session member=Closed',
             ):
                 self.assertIn(operation + '\n    peer=(name=org.freedesktop.portal.Desktop),', body)
-            self.assertNotIn('interface=org.freedesktop.portal.Realtime', body)
+            for forbidden in (
+                'interface=org.freedesktop.portal.Realtime',
+                'interface=org.freedesktop.portal.FileChooser',
+                'interface=org.freedesktop.portal.OpenURI',
+                'interface=org.freedesktop.portal.Camera',
+            ):
+                self.assertNotIn(forbidden, body)
 
     def test_openssl_provider_reads_stay_in_relevant_domains(self):
         public_rules = (

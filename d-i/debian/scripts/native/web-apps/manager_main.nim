@@ -178,7 +178,10 @@ proc main(): int =
   var sockIno = 0'u64
   var controlFd = -1.cint
   block:
-    let lockFd = acquireToggleLock(managerDir(account.runtime), account.uid, 3000)
+    # Serialize socket probe/unlink/bind under manager-bind.lock rather than
+    # manager-toggle.lock, which the --toggle/--open caller holds across
+    # StartUnit() until this service emits READY=1.
+    let lockFd = acquireBindLock(managerDir(account.runtime), account.uid, 3000)
     if lockFd < 0: return 1
     defer: discard posix.close(lockFd)
     controlFd = bindManagerControlSocket(sockPath, account.uid, sockDev, sockIno)

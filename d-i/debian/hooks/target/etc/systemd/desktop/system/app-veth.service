@@ -5,6 +5,9 @@ BindsTo=systemd-resolved.service
 Wants=network-online.target
 After=apparmor.service nftables.service network-online.target systemd-resolved.service systemd-sysctl.service systemd-tmpfiles-setup.service
 Before=podman-devops-bootstrap.service greetd.service
+# Stop persistent configuration or confinement failures from causing an infinite 2s restart storm.
+StartLimitIntervalSec=5min
+StartLimitBurst=5
 
 [Service]
 Type=notify

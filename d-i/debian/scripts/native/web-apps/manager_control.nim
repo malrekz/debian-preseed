@@ -10,6 +10,8 @@ import control_ipc
 
 proc toggleLockRaw(dir: cstring; uid: uint32; timeoutMs: cint): cint
   {.importc: "webapp_mgr_toggle_lock", cdecl.}
+proc bindLockRaw(dir: cstring; uid: uint32; timeoutMs: cint): cint
+  {.importc: "webapp_mgr_bind_lock", cdecl.}
 proc writeHandoffRaw(dir, connector, sessionKey: cstring; uid: uint32): cint
   {.importc: "webapp_mgr_write_handoff", cdecl.}
 proc waitGoneRaw(dir, sockPath: cstring; timeoutMs: cint): cint
@@ -19,6 +21,9 @@ proc startUnitRaw(timeoutMs: cint): cint
 
 proc acquireToggleLock*(dir: string; uid: uint32; timeoutMs = 3000): cint =
   toggleLockRaw(dir.cstring, uid, cint(timeoutMs))
+
+proc acquireBindLock*(dir: string; uid: uint32; timeoutMs = 3000): cint =
+  bindLockRaw(dir.cstring, uid, cint(timeoutMs))
 
 proc validConnector*(s: string): bool =
   if s.len notin 1..128: return false

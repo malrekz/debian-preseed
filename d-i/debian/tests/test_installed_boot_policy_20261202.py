@@ -31,6 +31,7 @@ class InstalledBootPolicyTests(unittest.TestCase):
             ("session-controls", "labwc-session"),
             ("waypaper-swaybg", "desktop-wrappers.tmpl"),
             ("labwc-calendar-native-ui", "calendars"),
+            ("labwc-webapp-manager", "web-apps.tmpl"),
         ):
             parent = profile((desktop / file).read_text(), name)
             self.assertIn("rPx -> session-glycin-bwrap,", parent)

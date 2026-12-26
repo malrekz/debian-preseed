@@ -141,14 +141,18 @@ profile fruux-cleanup __INSTALLER_PATH_DIR_FIRSTBOOT__/bin/fruux-cleanup flags=(
 profile labwc-calendar-popup-control __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-popup-control flags=(attach_disconnected) {
   # Native controller. It can operate only the fixed popup unit.
   #include <abstractions/base>
+  include <abstractions/dbus-session-strict>
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-calendar-popup-control mr,
   __INSTALLER_PATH_DIR_USR__/bin/systemctl rix,
   signal (receive) set=(term kill) peer=waybar,
   signal (send) set=(chld) peer=waybar,
   __INSTALLER_PATH_DIR_USR__/lib/** mr,
   __INSTALLER_PATH_DIR_USR_SHARE__/{locale,dbus-1}/{,**} r,
-  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,bus,systemd/private,labwc-calendar-popup.env,labwc-calendar-popup.env.new} rwk,
+  __INSTALLER_PATH_DIR_ETC__/machine-id r,
+  __INSTALLER_PATH_DIR_RUN__/systemd/system/ r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,bus,systemd/private,labwc-calendar-popup.env,labwc-calendar-popup.env.[0-9a-f]*.new} rwk,
   unix,
+  dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
   signal (send, receive) peer=labwc-calendar-popup-control,
   signal (receive) peer=unconfined,
   deny network inet,
@@ -166,7 +170,8 @@ profile labwc-calendar-popup __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-cale
   __INSTALLER_PATH_DIR_USR_SHARE__/** r,
   owner @{HOME}/.config/labwc-calendar-popup/{,style.css} r,
   owner @{HOME}/.cache/{,fontconfig/,fontconfig/**,mesa_shader_cache/,mesa_shader_cache/**,mesa_shader_cache_db/,mesa_shader_cache_db/**} rwkl,
-  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,bus,wayland-[-A-Za-z0-9_]*,labwc-calendar-popup.env} r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,labwc-calendar-popup.env} r,
+  owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{bus,wayland-[-A-Za-z0-9_]*} rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-calendar-native.sock rw,
   unix (connect, send, receive) type=stream peer=(label=labwc-calendar-native-coordinator),
   __INSTALLER_PATH_DIR_ETC__/{localtime,timezone} r,
@@ -430,16 +435,35 @@ profile labwc-calendar-native-ui __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-
   dbus (send) bus=session path=/org/freedesktop/DBus
     interface=org.freedesktop.DBus member={RequestName,ReleaseName,ListActivatableNames}
     peer=(name=org.freedesktop.DBus),
-  # GTK4 discovers portal capabilities and observes desktop settings. This
-  # is not permission to open files, launch URIs or request realtime access.
+  # GTK4 discovers portal capabilities, registers its host app ID, observes
+  # desktop settings and monitors session inhibit state. This is not
+  # permission to open files, launch URIs or request realtime access.
   dbus (send) bus=session path=/org/freedesktop/portal/desktop
-    interface=org.freedesktop.DBus.Properties member=Get
+    interface=org.freedesktop.DBus.Properties member={Get,GetAll}
     peer=(name=org.freedesktop.portal.Desktop),
   dbus (send) bus=session path=/org/freedesktop/portal/desktop
-    interface=org.freedesktop.portal.Settings member={Read,ReadAll}
+    interface=org.freedesktop.host.portal.Registry member=Register
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (send) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.portal.Settings member={Read,ReadAll,ReadOne}
     peer=(name=org.freedesktop.portal.Desktop),
   dbus (receive) bus=session path=/org/freedesktop/portal/desktop
     interface=org.freedesktop.portal.Settings member=SettingChanged
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (send) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.portal.Inhibit member={CreateMonitor,QueryEndResponse}
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (receive) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.portal.Inhibit member=StateChanged
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (receive) bus=session path=/org/freedesktop/portal/desktop/request/**
+    interface=org.freedesktop.portal.Request member=Response
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (send) bus=session path=/org/freedesktop/portal/desktop/session/**
+    interface=org.freedesktop.portal.Session member=Close
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (receive) bus=session path=/org/freedesktop/portal/desktop/session/**
+    interface=org.freedesktop.portal.Session member=Closed
     peer=(name=org.freedesktop.portal.Desktop),
   dbus (send, receive) bus=session peer=(name=org.labwc.CalendarActions),
   dbus (send, receive) bus=session peer=(name=org.labwc.LocalReminders),

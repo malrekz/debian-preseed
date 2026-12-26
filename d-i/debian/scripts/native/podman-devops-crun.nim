@@ -24,6 +24,9 @@ const
 {.emit: """
 #include <errno.h>
 #include <fcntl.h>
+#ifndef O_PATH
+#define O_PATH 010000000
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,16 +38,24 @@ static struct stat oci_original;
 
 static int oci_directory(const char *path,int private) {
     if (path[0]!='/') return -1;
-    char *copy=strdup(path);
-    if (!copy) return -1;
-    int fd=open("/",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    char *save=NULL;
-    for (char *part=strtok_r(copy,"/",&save);fd>=0 && part;part=strtok_r(NULL,"/",&save)) {
-        if (!strcmp(part,".") || !strcmp(part,"..")) { close(fd);fd=-1;break; }
-        int next=openat(fd,part,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    const char *p=path+1;
+    while (*p=='/') ++p;
+    int fd=open("/",(*p?O_PATH:O_RDONLY)|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    while (fd>=0 && *p) {
+        while (*p=='/') ++p;
+        if (!*p) break;
+        const char *slash=strchr(p,'/');
+        size_t n=slash?(size_t)(slash-p):strlen(p);
+        char part[256];
+        if (!n || n>=sizeof part || (n==1 && p[0]=='.') ||
+            (n==2 && p[0]=='.' && p[1]=='.')) { close(fd);fd=-1;break; }
+        memcpy(part,p,n);part[n]=0;
+        const char *rest=slash?slash+1:"";
+        while (*rest=='/') ++rest;
+        int next=openat(fd,part,(*rest?O_PATH:O_RDONLY)|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
         close(fd);fd=next;
+        p=rest;
     }
-    free(copy);
     if (fd>=0) {
         struct stat st;
         if (fstat(fd,&st) || st.st_uid!=geteuid() || (private && (st.st_mode&0022))) {

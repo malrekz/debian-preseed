@@ -604,6 +604,137 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('let fixedRows=144+64*udp', pown)
         self.assertIn('div (5*(2*n+udp))', pown)
 
+    def test_installed_system_remediation_20261226(self):
+        # 1. Intermediate ancestor directory walks use O_PATH|O_DIRECTORY so
+        #    confined services never request directory listings on /etc/ or /run/.
+        for rel in (
+            'networking/managed_network_eval.c',
+            'networking/managed_network_service_owner.nim',
+            'application/preferences_eval.c',
+            'web-apps/registry_fs.c',
+            'calendar/phone_http.c',
+            'podman-devops-crun.nim',
+            'network-sharing-identity.nim',
+            'hardware/installer_main.nim',
+            'labwc-wallpaper-supervisor.nim',
+            'labwc-tomat-hook.nim',
+        ):
+            self.assertIn('O_PATH', (NATIVE / rel).read_text(encoding='utf-8'), rel)
+        wa_aa = (TARGET / 'etc/apparmor.d/desktop/web-apps.tmpl').read_text(encoding='utf-8')
+        self.assertGreaterEqual(wa_aa.count('owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/ r,'), 4)
+        wa_sup = wa_aa.split('profile labwc-webapp-supervisor ', 1)[1].split('\n}', 1)[0]
+        for token in (
+            'include <abstractions/dbus-session-strict>',
+            '__INSTALLER_PATH_DIR_ETC__/{alternatives,ca-certificates,fonts,glvnd,ld.so.conf.d,pipewire,ssl,vulkan}/ r,',
+            '__INSTALLER_PATH_DIR_USR__/bin/busctl rix,',
+            'unix (bind) type=stream addr="@*/bus/busctl/busctl",',
+            'member=GetMountPoint',
+        ):
+            self.assertIn(token, wa_sup)
+        for p_name in ('labwc-webapp-bwrap', 'labwc-webapp-runtime', 'labwc-webapp-wpe-aux'):
+            p_body = wa_aa.split(f'profile {p_name} ', 1)[1].split('\n}', 1)[0]
+            self.assertIn('wpe-webkit-2.0/{,**} mr,', p_body, p_name)
+            self.assertIn('owner __INSTALLER_PATH_DIR_TMP__/{,**} rwkl,', p_body, p_name)
+            self.assertIn('owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/doc/{,**} rw,', p_body, p_name)
+        wa_mgr = wa_aa.split('profile labwc-webapp-manager ', 1)[1].split('\n}', 1)[0]
+        for token in (
+            'owner @{PROC}/@{pid}/cmdline r,',
+            'owner __INSTALLER_PATH_DIR_DEV__/shm/** rwkl,',
+            '__INSTALLER_PATH_DIR_USR__/bin/bwrap rPx -> session-glycin-bwrap,',
+            '__INSTALLER_PATH_DIR_ETC__/machine-id r,',
+            '@{PROC}__INSTALLER_PATH_DIR_SYS__/kernel/random/boot_id r,',
+            'owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/doc/{,**} rw,',
+            'signal (send, receive) peer=labwc-webapp-manager,',
+            'signal (receive) set=(term,kill,int,hup) peer=unconfined,',
+            'signal (receive) set=(term,kill) peer=waybar,',
+            'signal (send) set=(chld) peer=waybar,',
+        ):
+            self.assertIn(token, wa_mgr)
+        session_aa = (TARGET / 'etc/apparmor.d/desktop/labwc-session').read_text(encoding='utf-8')
+        glycin_body = session_aa.split('profile session-glycin-bwrap ', 1)[1].split('\n}', 1)[0]
+        self.assertIn('peer=(label=labwc-webapp-manager, addr=none),', glycin_body)
+        self.assertIn('owner @{HOME}/.local/share/icons/hicolor/128x128/apps/local.webapp.* r,', glycin_body)
+
+        # 2. Web Apps Manager separates manager-toggle.lock from manager-bind.lock
+        #    so --toggle/--open holding the toggle lock across StartUnit() never
+        #    deadlocks against --service binding its control socket.
+        mc_c = (WEBAPPS / 'manager_control.c').read_text(encoding='utf-8')
+        self.assertIn('webapp_mgr_bind_lock', mc_c)
+        self.assertIn('"manager-bind.lock"', mc_c)
+        mc_nim = (WEBAPPS / 'manager_control.nim').read_text(encoding='utf-8')
+        self.assertIn('proc acquireBindLock*', mc_nim)
+        mm_nim = (WEBAPPS / 'manager_main.nim').read_text(encoding='utf-8')
+        self.assertIn('acquireBindLock(', mm_nim)
+        self.assertNotIn('acquireToggleLock(', mm_nim)
+
+        # 3. Calendar popup AppArmor allows randomized atomic handoff files,
+        #    session systemd1 D-Bus activation, and rw Wayland/bus sockets;
+        #    calendar GTK4 view avoids GTK_POLICY_NEVER height-for-width inversion.
+        cal_aa = (TARGET / 'etc/apparmor.d/desktop/calendars').read_text(encoding='utf-8')
+        popup_ctrl = cal_aa.split('profile labwc-calendar-popup-control ', 1)[1].split('\n}', 1)[0]
+        self.assertIn('include <abstractions/dbus-session-strict>', popup_ctrl)
+        self.assertIn('labwc-calendar-popup.env.[0-9a-f]*.new', popup_ctrl)
+        self.assertIn('__INSTALLER_PATH_DIR_ETC__/machine-id r,', popup_ctrl)
+        self.assertIn('__INSTALLER_PATH_DIR_RUN__/systemd/system/ r,', popup_ctrl)
+        self.assertIn('dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),', popup_ctrl)
+        notif_aa = (TARGET / 'etc/apparmor.d/desktop/waybar-menus').read_text(encoding='utf-8')
+        self.assertIn('owner @{PROC}/@{pid}/cmdline r,', notif_aa)
+        popup_ui = cal_aa.split('profile labwc-calendar-popup ', 1)[1].split('\n}', 1)[0]
+        self.assertIn('owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,labwc-calendar-popup.env} r,', popup_ui)
+        self.assertIn('owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{bus,wayland-[-A-Za-z0-9_]*} rw,', popup_ui)
+        gtk_view = (NATIVE / 'calendar/gtk_view.c').read_text(encoding='utf-8')
+        self.assertIn('GTK_SCROLLED_WINDOW(right_scroll),GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC', gtk_view)
+
+        # 4. Firstboot validation uses check_path (never undefined check_path_exists)
+        #    and firstboot AppArmor authorizes stat, private Xwayland loader list,
+        #    managed-networkctl + admin.sock, and the native --installer-self-test helpers.
+        fb = (SCRIPTS / 'firstboot/04-validation.sh.tmpl').read_text(encoding='utf-8')
+        self.assertNotIn('check_path_exists', fb)
+        fb_aa = (SCRIPTS / 'firstboot/assets/etc/apparmor.d/firstboot.tmpl').read_text(encoding='utf-8')
+        for token in (
+            ',stat,',
+            '__INSTALLER_PATH_DIR_USR_LIB__/x86_64-linux-gnu/ld-linux-x86-64.so.2 rix,',
+            '__INSTALLER_PATH_DIR_OPT__/xwayland/ r,',
+            '__INSTALLER_PATH_DIR_OPT__/xwayland/** mr,',
+            '__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-networkctl mrix,',
+            '__INSTALLER_PATH_DIR_RUN__/labwc/managed-network/admin.sock rw,',
+            'labwc-mute-default-microphone',
+            'labwc-ai-copilots-action',
+            'labwc-ai-model-install-root',
+            'labwc-ai-llama-server',
+            'whisper-record-toggle',
+            'whisper-record-timed',
+            'whisper-record-transcribe',
+            'whisper-record-server',
+            'whisper-cli-default-model',
+        ):
+            self.assertIn(token, fb_aa)
+        cs_aa = fb_aa.split('profile crowdsec-firstboot ', 1)[1].split('\n}', 1)[0]
+        self.assertIn('{cat,chmod,', cs_aa)
+
+        # 5. Bounded restart limits on Podman DevOps and core system/user units
+        #    prevent infinite restart storms; removed CPUAccounting= and deprecated disk path fixed.
+        for unit_rel in (
+            'data/config/podman/templates/devops/podman-devops-restart.service.tmpl',
+            'etc/systemd/desktop/system/podman-devops-bootstrap.service',
+            'etc/systemd/desktop/system/app-veth.service',
+            'etc/systemd/desktop/user/labwc-gvfs-volume-monitor.service',
+            'etc/systemd/common/system/power-profiles-daemon.service.d/50-hardware-tuning.conf.tmpl',
+            'etc/systemd/desktop/system/tailscaled.service.d/override.conf.tmpl',
+        ):
+            unit = (TARGET / unit_rel).read_text(encoding='utf-8')
+            self.assertNotIn('StartLimitIntervalSec=0', unit, unit_rel)
+            self.assertIn('StartLimitIntervalSec=', unit, unit_rel)
+            self.assertIn('StartLimitBurst=5', unit, unit_rel)
+        for slice_rel in (
+            'etc/systemd/desktop/user/build.slice.tmpl',
+            'etc/systemd/server/system/ci-workloads.slice.tmpl',
+        ):
+            self.assertNotIn('CPUAccounting=', (TARGET / slice_rel).read_text(encoding='utf-8'), slice_rel)
+        disk_mod = (TARGET / 'etc/skel-desktop/.config/waybar/modules/disk.tmpl').read_text(encoding='utf-8')
+        self.assertIn('"paths": ["/"]', disk_mod)
+        self.assertNotIn('"path": "/"', disk_mod)
+
 
 if __name__ == '__main__':
     unittest.main()

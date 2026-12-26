@@ -161,16 +161,35 @@ profile labwc-appearance-native-editor __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/
   dbus (send) bus=session path=/org/freedesktop/DBus
     interface=org.freedesktop.DBus member={RequestName,ReleaseName,ListActivatableNames}
     peer=(name=org.freedesktop.DBus),
-  # GTK4 discovers portal capabilities and observes desktop settings. This
-  # is not permission to open files, launch URIs or request realtime access.
+  # GTK4 discovers portal capabilities, registers its host app ID, observes
+  # desktop settings and monitors session inhibit state. This is not
+  # permission to open files, launch URIs or request realtime access.
   dbus (send) bus=session path=/org/freedesktop/portal/desktop
-    interface=org.freedesktop.DBus.Properties member=Get
+    interface=org.freedesktop.DBus.Properties member={Get,GetAll}
     peer=(name=org.freedesktop.portal.Desktop),
   dbus (send) bus=session path=/org/freedesktop/portal/desktop
-    interface=org.freedesktop.portal.Settings member={Read,ReadAll}
+    interface=org.freedesktop.host.portal.Registry member=Register
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (send) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.portal.Settings member={Read,ReadAll,ReadOne}
     peer=(name=org.freedesktop.portal.Desktop),
   dbus (receive) bus=session path=/org/freedesktop/portal/desktop
     interface=org.freedesktop.portal.Settings member=SettingChanged
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (send) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.portal.Inhibit member={CreateMonitor,QueryEndResponse}
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (receive) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.portal.Inhibit member=StateChanged
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (receive) bus=session path=/org/freedesktop/portal/desktop/request/**
+    interface=org.freedesktop.portal.Request member=Response
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (send) bus=session path=/org/freedesktop/portal/desktop/session/**
+    interface=org.freedesktop.portal.Session member=Close
+    peer=(name=org.freedesktop.portal.Desktop),
+  dbus (receive) bus=session path=/org/freedesktop/portal/desktop/session/**
+    interface=org.freedesktop.portal.Session member=Closed
     peer=(name=org.freedesktop.portal.Desktop),
   dbus (send, receive) bus=session peer=(name=org.labwc.DesktopAppearance),
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-appearance-editor-worker rPx -> labwc-desktop-appearance,

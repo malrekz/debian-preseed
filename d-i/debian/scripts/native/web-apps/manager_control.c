@@ -47,10 +47,15 @@ static int mc_connector_ok(const char *s) {
 static volatile sig_atomic_t mc_alarm_fired = 0;
 static void mc_alarm_handler(int sig) { (void)sig; mc_alarm_fired = 1; }
 
-/* Acquire exclusive cooperating toggle lock under $XDG_RUNTIME_DIR/labwc/web-apps/manager-toggle.lock.
- * Event/timer-bounded blocking flock on contention: zero sleep-polling. */
-int webapp_mgr_toggle_lock(const char *dir, uint32_t uid, int timeout_ms) {
-    if (!dir || uid == 0 || uid != getuid() || uid != geteuid()) return -1;
+/* Acquire exclusive cooperating lock under $XDG_RUNTIME_DIR/labwc/web-apps/<leaf>.
+ * Event/timer-bounded blocking flock on contention: zero sleep-polling.
+ * Toggle control holds manager-toggle.lock across StartUnit -> READY=1, while
+ * the service binds its control socket under a distinct manager-bind.lock so
+ * startup never deadlocks against its own caller. */
+static int webapp_mgr_named_lock(const char *dir, const char *leaf, uint32_t uid, int timeout_ms) {
+    if (!dir || !leaf ||
+        (strcmp(leaf, "manager-toggle.lock") != 0 && strcmp(leaf, "manager-bind.lock") != 0) ||
+        uid == 0 || uid != getuid() || uid != geteuid()) return -1;
     struct open_how dhow;
     memset(&dhow, 0, sizeof dhow);
     dhow.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
@@ -67,7 +72,7 @@ int webapp_mgr_toggle_lock(const char *dir, uint32_t uid, int timeout_ms) {
     fhow.flags = O_RDWR | O_CREAT | O_CLOEXEC;
     fhow.mode = 0600;
     fhow.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
-    int fd = (int)syscall(SYS_openat2, dfd, "manager-toggle.lock", &fhow, sizeof fhow);
+    int fd = (int)syscall(SYS_openat2, dfd, leaf, &fhow, sizeof fhow);
     close(dfd);
     if (fd < 0) return -1;
     struct stat fst;
@@ -136,6 +141,14 @@ int webapp_mgr_toggle_lock(const char *dir, uint32_t uid, int timeout_ms) {
     (void)pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
     if (!locked) { close(fd); return -1; }
     return fd;
+}
+
+int webapp_mgr_toggle_lock(const char *dir, uint32_t uid, int timeout_ms) {
+    return webapp_mgr_named_lock(dir, "manager-toggle.lock", uid, timeout_ms);
+}
+
+int webapp_mgr_bind_lock(const char *dir, uint32_t uid, int timeout_ms) {
+    return webapp_mgr_named_lock(dir, "manager-bind.lock", uid, timeout_ms);
 }
 
 /* Atomically write 0600 manager.env handoff file under verified $XDG_RUNTIME_DIR/labwc/web-apps. */

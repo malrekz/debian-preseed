@@ -9,7 +9,8 @@ Requires=app-veth.service
 Wants=podman-devops.socket
 After=systemd-tmpfiles-setup.service podman-devops.socket app-veth.service
 ConditionPathExists=__INSTALLER_PATH_DIR_ETC__/podman-devops/layout.json
-StartLimitIntervalSec=0
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=oneshot

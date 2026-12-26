@@ -1463,7 +1463,7 @@ int managed_preferences_directory(const char *path, uint32_t owner, int publicat
         (publication != 0 && publication != 1) ||
         (owner == (uint32_t)getuid() &&
          !(publication && owner == 0 && geteuid() == 0))) return -1;
-    int fd = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open("/", (path[1] ? O_PATH : O_RDONLY) | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return -1;
     struct stat s;
     const char *cursor = path + 1;
@@ -1479,7 +1479,7 @@ int managed_preferences_directory(const char *path, uint32_t owner, int publicat
         char leaf[NAME_MAX + 1];
         memcpy(leaf, cursor, length);
         leaf[length] = '\0';
-        int next = openat(fd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int next = openat(fd, leaf, ((slash && slash[1]) ? O_PATH : O_RDONLY) | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (next < 0) break;
         close(fd);
         fd = next;

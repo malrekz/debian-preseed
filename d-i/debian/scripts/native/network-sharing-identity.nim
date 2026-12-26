@@ -17,6 +17,9 @@ let childEnvironment = @["PATH=__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_
 {.emit: """
 #include <errno.h>
 #include <fcntl.h>
+#ifndef O_PATH
+#define O_PATH 010000000
+#endif
 #include <grp.h>
 #include <pwd.h>
 #include <stdint.h>
@@ -31,7 +34,7 @@ static int ni_read(const char *path, char *out, size_t cap) {
     if (!path || path[0]!='/' || strlen(path)>=4096) return -1;
     char copy[4096];
     strcpy(copy,path+1);
-    int dir=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    int dir=open("/",O_PATH|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(dir<0)return -1;
     int fd=-1, result=-1;
     struct stat s, before, after;
@@ -42,7 +45,7 @@ static int ni_read(const char *path, char *out, size_t cap) {
         if(slash)*slash=0;
         if(!*part||!strcmp(part,".")||!strcmp(part,".."))goto done;
         if(!slash)break;
-        int next=openat(dir,part,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+        int next=openat(dir,part,O_PATH|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
         if(next<0)goto done;
         close(dir);dir=next;
         if(fstat(dir,&s)||s.st_uid!=0||(s.st_mode&022))goto done;

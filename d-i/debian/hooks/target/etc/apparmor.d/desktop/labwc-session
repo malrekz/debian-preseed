@@ -528,16 +528,19 @@ profile session-glycin-bwrap flags=(attach_disconnected, mediate_deleted) {
   unix (send, receive) type=stream addr=none peer=(label=session-controls, addr=none),
   unix (send, receive) type=stream addr=none peer=(label=waypaper-swaybg, addr=none),
   unix (send, receive) type=stream addr=none peer=(label=labwc-calendar-native-ui, addr=none),
+  unix (send, receive) type=stream addr=none peer=(label=labwc-webapp-manager, addr=none),
   signal (send) set=(chld) peer=waybar,
   signal (send) set=(chld) peer=session-controls,
   signal (send) set=(chld) peer=waypaper-swaybg,
   signal (send) set=(chld) peer=labwc-calendar-native-ui,
+  signal (send) set=(chld) peer=labwc-webapp-manager,
 
   signal (receive) set=(kill term) peer=labwc-waybar-menu,
   signal (send) set=(chld) peer=labwc-waybar-menu,
 
   signal (receive) set=(kill, term) peer=waybar,
   signal (receive) set=(kill, term) peer=labwc-calendar-native-ui,
+  signal (receive) set=(kill, term) peer=labwc-webapp-manager,
   signal (receive) set=(kill, term) peer=session-controls,
   signal (receive) set=(kill, term) peer=waypaper-swaybg,
   __INSTALLER_PATH_DIR_DEV__/rfkill r,
@@ -554,6 +557,7 @@ profile session-glycin-bwrap flags=(attach_disconnected, mediate_deleted) {
   __INSTALLER_PATH_DIR_USR_SHARE_BACKGROUNDS__/ r,
   __INSTALLER_PATH_DIR_USR_SHARE_BACKGROUNDS__/** r,
   owner @{HOME}/Pictures/{,**} r,
+  owner @{HOME}/.local/share/icons/hicolor/128x128/apps/local.webapp.* r,
   # Preserve the same read bound when the icon is passed to an image loader.
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-{chromium,microsoft-edge,vivaldi}-tmp/.*.scoped_dir.*/icon.png r,
   owner __INSTALLER_PATH_DIR_TMP__/gdk-pixbuf-glycin-tmp.* rwk,

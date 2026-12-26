@@ -14,6 +14,9 @@ const
 {.emit: """
 #include <errno.h>
 #include <fcntl.h>
+#ifndef O_PATH
+#define O_PATH 010000000
+#endif
 #include <limits.h>
 #include <pwd.h>
 #include <stdint.h>
@@ -31,7 +34,7 @@ static int ht_plan_component(const char *name) {
 }
 static int ht_plan_dir(const char *path,const char *temporary) {
     if (path[0]!='/' || strlen(path)>=PATH_MAX) return -1;
-    int fd=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    int fd=open("/",(path[1]?O_PATH:O_RDONLY)|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(fd<0) return -1;
     struct stat st;
     if(fstat(fd,&st) || st.st_uid || st.st_gid || st.st_mode&0022) {close(fd);return -1;}
@@ -47,7 +50,7 @@ static int ht_plan_dir(const char *path,const char *temporary) {
         if(!ht_plan_component(leaf)){close(fd);return -1;}
         if(used>1)prefix[used++]='/';
         memcpy(prefix+used,leaf,n+1);used+=n;
-        int next=openat(fd,leaf,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        int next=openat(fd,leaf,((end&&end[1])?O_PATH:O_RDONLY)|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
         close(fd);
         if(next<0)return -1;
         fd=next;

@@ -59,7 +59,7 @@ static int directory_ok(int fd, uint32_t uid, int private_mode) {
 }
 int webapp_home(const char *home, uint32_t uid) {
     if (!user_ok(uid) || !home || home[0] != '/' || !home[1]) return -1;
-    int root = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    int root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (root < 0) return -1;
     /* The account home may itself be a mounted filesystem; registry children
      * may not silently cross to another mount. NSS admission is in account.nim. */
@@ -77,7 +77,9 @@ int webapp_home(const char *home, uint32_t uid) {
         char name[NAME_MAX + 1];
         memcpy(name, part, n); name[n] = 0;
         if (!leaf_ok(name)) { close(fd); return -1; }
-        int next = open_below(fd, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0);
+        uint64_t flags = ((slash && slash[1]) ? (uint64_t)O_PATH : (uint64_t)O_RDONLY) |
+                         O_DIRECTORY | O_CLOEXEC;
+        int next = open_below(fd, name, flags, 0, 0);
         int error = errno;
         close(fd);
         if (next < 0) return error == ENOENT ? WA_MISSING : -1;
@@ -177,7 +179,7 @@ int webapp_read_snapshot(int records, int config, const char *leaf, uint32_t uid
 }
 static int root_directory(const char *path) {
     if (!path || path[0] != '/' || !path[1]) return -1;
-    int fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    int fd = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return -1;
     const char *part = path + 1;
     while (*part) {
@@ -188,7 +190,9 @@ static int root_directory(const char *path) {
         char name[NAME_MAX + 1];
         memcpy(name, part, n); name[n] = 0;
         if (!leaf_ok(name)) { close(fd); return -1; }
-        int next = open_below(fd, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0);
+        uint64_t flags = ((slash && slash[1]) ? (uint64_t)O_PATH : (uint64_t)O_RDONLY) |
+                         O_DIRECTORY | O_CLOEXEC;
+        int next = open_below(fd, name, flags, 0, 0);
         int error = errno;
         close(fd);
         if (next < 0) return error == ENOENT ? WA_MISSING : -1;

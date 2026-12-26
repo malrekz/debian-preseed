@@ -49,13 +49,16 @@ static int th_open_dir(const char *path,uid_t uid,int private_dir) {
     }
     return fd;
 }
-static int th_dir_at(int parent,const char *leaf,uid_t uid,int private_dir) {
-    int fd=openat(parent,leaf,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+static int th_dir_at_flags(int parent,const char *leaf,uid_t uid,int private_dir,int flags) {
+    int fd=openat(parent,leaf,flags|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if (!th_owned_dir(fd,uid,private_dir)) {
         if (fd>=0) close(fd);
         return -1;
     }
     return fd;
+}
+static int th_dir_at(int parent,const char *leaf,uid_t uid,int private_dir) {
+    return th_dir_at_flags(parent,leaf,uid,private_dir,O_RDONLY);
 }
 static int th_bus(int fd) {
     struct stat s;
@@ -103,14 +106,17 @@ static int th_policy(const char *path,char *frame,size_t cap) {
     size_t size=strlen(path);
     if (cap!=65544 || path[0]!='/' || size>=sizeof copy) return -1;
     memcpy(copy,path,size+1);
-    int dir=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    int dir=open("/",O_PATH|O_DIRECTORY|O_CLOEXEC);
     if (!th_owned_dir(dir,0,0)) { if(dir>=0) close(dir); return -1; }
     char *save=NULL;
-    for (char *part=strtok_r(copy,"/",&save);part;part=strtok_r(NULL,"/",&save)) {
+    char *part=strtok_r(copy,"/",&save);
+    while (part) {
         if (!strcmp(part,".") || !strcmp(part,"..")) { close(dir); return -1; }
-        int next=th_dir_at(dir,part,0,0);
+        char *next_part=strtok_r(NULL,"/",&save);
+        int next=th_dir_at_flags(dir,part,0,0,next_part ? O_PATH : O_RDONLY);
         close(dir); dir=next;
         if (dir<0) return -1;
+        part=next_part;
     }
     struct stat a,b,current;
     int first=th_read_at(dir,"tomat.lua",0,-1,frame+8,32768,&a);
