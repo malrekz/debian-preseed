@@ -124,7 +124,7 @@
     "forky/hooks/target/etc/apt/server/preferences.d/pikaos.pref": "0a6c5d577b8645d5eee9cba7d732e12f27cab0da7afc0e6f8973cb6f44a2a861",
     "forky/hooks/target/etc/apt/server/preferences.d/x11.pref": "13cf24f9c16e6afa17a83c558b1b31ddd249d727519fdcfef57a5d5afbe132e1",
     "forky/hooks/target/etc/apt/server/sources.list.d/custom/pikaos-optional.sources": "a4350ba0dcbafff1144bc1ae1ea8e51b23cb76c3d94f710021256f13bf4ee778",
-    "forky/preseed.cfg": "a44c870543c7929a4c51e613106a96d7db6a18ad8d7eb5da6e03b4cae5c71da1",
+    "forky/preseed.cfg": "ebec34f9280108bf59924a06490066464583c40a6d8db58b5b0d0dd798569fc8",
     "trixie/classes/class-auto/arch/amd64.cfg": "ef281a7ab7e72279590ddc47ce2b7841520501e173b503297a810593471e0563",
     "trixie/classes/class-auto/cpu/amd.cfg": "a118fd164dafc9fc1b2c86d4f9f9ff369d2407e7a1f1ba1ea0768d24f0c624c6",
     "trixie/classes/class-auto/cpu/intel.cfg": "6e73a8f1097050e2f8dba37572eab0d583ba9f88791c626e7cbb26b44119a775",
@@ -243,7 +243,7 @@
     "trixie/hooks/target/etc/apt/server/preferences.d/pikaos.pref": "6471e94dce5e6b4d3217b581bcae7c0d77262852a1164d8e3ea5e3c3080a1c77",
     "trixie/hooks/target/etc/apt/server/preferences.d/x11.pref": "ee2e81656423a26d77f9fbfc4820237bef0897d8eea9be8ce2addf2099001bb9",
     "trixie/hooks/target/etc/apt/server/sources.list.d/custom/pikaos-optional.sources": "0b7372a8e6639a67adafb6155180b51362eb3609910ea7d42d9de5ad54a9b095",
-    "trixie/preseed.cfg": "893ac44498da41806c44df609b06cf834ca8e58e0cdc4d99e898d8bb16bc4dce"
+    "trixie/preseed.cfg": "6834adfc405bdd5897cade9cdbee6f1a94698e47c61d00f6feb5f52432b77ac6"
   },
   "members": 2920,
   "payload_source_inputs": {
@@ -2132,7 +2132,7 @@
     "hosts/profiles/desktop/btrfs-de-hp8570.env": "e9b9dc1fa7bd6b06b6b7cb76e773342cdd1fe8108d294a03925bf266752d9037",
     "hosts/profiles/desktop/btrfs-de-p15s-duo.env": "aada93210632acbaa9d3cbe9c63663546830fa2c85c196f49713bcad1e6322c8",
     "hosts/profiles/desktop/btrfs-de-p15s-trio.env": "991ef61c76c1e835113ee5e972fe81b6871552f3b1ab00d7fd321d9867fc2e23",
-    "hosts/profiles/desktop/btrfs-de-p15s.env": "ec313dc3f9823a1fa579872710af0231f5305f040efccc013b485e9065c876a1",
+    "hosts/profiles/desktop/btrfs-de-p15s.env": "2a8357ab84a0468bd0b72520b6ab10904731f5ca394fa69df1592ef004be57f5",
     "hosts/profiles/desktop/btrfs-de-trio.env": "d5affa288a33c60f578b6b61c435190e2de2c5fbf77b71666bffd4560c546a49",
     "hosts/profiles/desktop/btrfs-de.env": "64c5193c40746e2805e907e0b6b31d0d568cbb4706865176d4827f45acf52753",
     "hosts/profiles/desktop/f2fs-de-300e.env": "69438c3d714f86cec8178794ba7be8fe35378b96471269a04cc728495b9dd875",
@@ -2908,14 +2908,14 @@
     "suites/trixie/runtime.env": "fb13730a4373b22887f9dd3cfc6c12457b036baaa13a39359e624b1e36fb6a90"
   },
   "products": {
-    "payload.manifest": "838dea188f6cbed10abff8deb3d7623cdfade1629aaccff043243570f30916a9",
-    "payload.tar.gz": "f8fadc809c4fe7560fad76dce427a871fae2c2412765192bc0f565cceefe3bc7",
+    "payload.manifest": "dd8e069528ff3f3cc340abbfb2d70f82b1c5fdf68ab158c1f538dd16991ad1a7",
+    "payload.tar.gz": "f2ba7069423c1c591ee5bc8f644cbb469da899dc1808b4f6e832eac329da7ea2",
     "source.sh": "d17cc91679e3dfb40f32f889895bd811e2896a71246e1457d8c46d50dd31dd38",
     "support-matrix.json": "d328e8a1b482f4f07a8878786019f27abd57c75550b4cd172ce45f6bf7dbb1ef"
   },
-  "release": "5a754ab5c82c87f1698565339cde89e9f4c225995a86d96cdc9919ebed3a9095",
+  "release": "1d211576c0a63c2de08aafb7e6df9866dfba87335dd588e785260546eefe203b",
   "runtime_acceptance": "unverified; no installer, native checks or tests executed",
-  "source_fingerprint": "b6d1cfe097d9187704c4cfc1cb9a61648fd0b83699426ec923cec5431237b692",
+  "source_fingerprint": "a06987fda7e503fe6e5c42f475697dc666a45e17b0ea002fcce300f57f5b902a",
   "source_inputs": {
     "apt/llvm-closure.tsv": "cfef1e0c1c5d4c2f01aa51d574a74523609d777d1a6c99ad735a014eb53c3452",
     "catalog/placeholder-registry.tsv": "35da9281edda587c6e9a520aa9ba93ca24811015f9185f767563f03e1237e528",
@@ -4802,7 +4802,7 @@
     "hosts/profiles/desktop/btrfs-de-hp8570.env": "e9b9dc1fa7bd6b06b6b7cb76e773342cdd1fe8108d294a03925bf266752d9037",
     "hosts/profiles/desktop/btrfs-de-p15s-duo.env": "aada93210632acbaa9d3cbe9c63663546830fa2c85c196f49713bcad1e6322c8",
     "hosts/profiles/desktop/btrfs-de-p15s-trio.env": "991ef61c76c1e835113ee5e972fe81b6871552f3b1ab00d7fd321d9867fc2e23",
-    "hosts/profiles/desktop/btrfs-de-p15s.env": "ec313dc3f9823a1fa579872710af0231f5305f040efccc013b485e9065c876a1",
+    "hosts/profiles/desktop/btrfs-de-p15s.env": "2a8357ab84a0468bd0b72520b6ab10904731f5ca394fa69df1592ef004be57f5",
     "hosts/profiles/desktop/btrfs-de-trio.env": "d5affa288a33c60f578b6b61c435190e2de2c5fbf77b71666bffd4560c546a49",
     "hosts/profiles/desktop/btrfs-de.env": "64c5193c40746e2805e907e0b6b31d0d568cbb4706865176d4827f45acf52753",
     "hosts/profiles/desktop/f2fs-de-300e.env": "69438c3d714f86cec8178794ba7be8fe35378b96471269a04cc728495b9dd875",
