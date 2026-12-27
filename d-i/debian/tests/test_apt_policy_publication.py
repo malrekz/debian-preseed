@@ -61,10 +61,6 @@ installer_runtime_path_placeholder_map() {
 }
 sync() { :; } # No durability claim is made by this isolated functional fixture.
 TARGET_ROOT=$FIXTURE_ROOT/target
-if [ "${FIXTURE_CACHE_ACTIVE:-false}" = true ]; then
-  EXTERNAL_CACHE_APT=true
-  external_cache_mount_root() { printf '%s\n' "$FIXTURE_ROOT/cache"; }
-fi
 installer_apt_install_target_policy "$TARGET_ROOT" "${FIXTURE_PHASE:-install}"
 '''
 
@@ -137,29 +133,19 @@ installer_apt_install_target_policy "$TARGET_ROOT" final
                     self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
                     self.assertFalse(list(parts.parent.glob('.installer-apt-policy*')))
 
-    def test_archive_retention_is_temporary_and_never_backed_up(self) -> None:
+    def test_retired_external_cache_dropin_is_never_published(self) -> None:
         for suite in ('forky', 'trixie'):
-            with self.subTest(suite=suite), tempfile.TemporaryDirectory(prefix='apt-cache-') as temporary:
+            with self.subTest(suite=suite), tempfile.TemporaryDirectory(prefix='apt-online-') as temporary:
                 root = Path(temporary)
                 environment = self.prepare(root, suite, 'desktop')
-                environment['FIXTURE_CACHE_ACTIVE'] = 'true'
-                environment['FIXTURE_PHASE'] = 'bootstrap'
-                result = self.invoke(root, environment)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                parts = root / 'target/etc/apt/apt.conf.d'
-                leaf = '98installer-external-cache'
-                self.assertIn('APT::Keep-Downloaded-Packages "true";', (parts / leaf).read_text())
-                retention = (parts / leaf).read_text()
-                self.assertEqual(retention.count('DPkg::Pre-Install-Pkgs'), 1)
-                self.assertIn('/var/lib/installer-state/apt-archive-spool.pl', retention)
-                self.assertIn('/usr/bin/perl', retention)
-                self.assertNotIn('\\/apt-archive-spool.pl', retention)
-                self.assertIn('/var/cache/apt/.installer-archive-spool', (parts / leaf).read_text())
-                environment['FIXTURE_PHASE'] = 'final'
-                result = self.invoke(root, environment)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertFalse((parts / leaf).exists())
-                self.assertFalse((parts.with_name('apt.conf.d.bak') / leaf).exists())
+                for phase in ('bootstrap', 'final'):
+                    environment['FIXTURE_PHASE'] = phase
+                    result = self.invoke(root, environment)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    parts = root / 'target/etc/apt/apt.conf.d'
+                    leaf = '98installer-external-cache'
+                    self.assertFalse((parts / leaf).exists())
+                    self.assertFalse((parts.with_name('apt.conf.d.bak') / leaf).exists())
 
     def test_bootstrap_keeps_native_media_and_verification_until_late(self) -> None:
         for suite in ('forky', 'trixie'):

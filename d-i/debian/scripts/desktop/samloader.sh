@@ -90,11 +90,7 @@ desktop_install_samloader() {
   rm -rf -- "${TARGET_ROOT}${samloader_work_dir}" "$samloader_staged_host"
   install -d -m 0700 "$samloader_extract_host"
 
-  samloader_cache_hit=false
-  if command -v installer_artifact_restore_wait >/dev/null 2>&1 &&
-     installer_artifact_restore_wait "$SAMLOADER_SHA256" "$samloader_archive_host" 134217728; then
-    samloader_cache_hit=true
-  elif ! attempt_in_target "download pinned samloader-rs release" \
+  if ! attempt_in_target "download pinned samloader-rs release" \
     __INSTALLER_PATH_DIR_USR_BIN__/env -i \
       HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ \
       LC_ALL=C \
@@ -122,20 +118,15 @@ desktop_install_samloader() {
 
   [ -f "$samloader_archive_host" ] && [ ! -L "$samloader_archive_host" ] ||
     desktop_samloader_fail "downloaded archive is not a regular file"
-  if [ "$samloader_cache_hit" = false ]; then
-    samloader_archive_sha256=$(
-      capture_in_target \
-        "hash downloaded samloader-rs archive" \
-        __INSTALLER_PATH_DIR_USR_BIN__/sha256sum "$samloader_archive"
-    )
-    samloader_archive_sha256=${samloader_archive_sha256%% *}
-    [ "$samloader_archive_sha256" = "$SAMLOADER_SHA256" ] ||
-      desktop_samloader_fail \
-        "downloaded archive SHA-256 does not match the pinned release digest"
-    if command -v installer_artifact_publish_verified >/dev/null 2>&1; then
-      installer_artifact_publish_verified "$SAMLOADER_SHA256" "$samloader_archive_host" 134217728 || :
-    fi
-  fi
+  samloader_archive_sha256=$(
+    capture_in_target \
+      "hash downloaded samloader-rs archive" \
+      __INSTALLER_PATH_DIR_USR_BIN__/sha256sum "$samloader_archive"
+  )
+  samloader_archive_sha256=${samloader_archive_sha256%% *}
+  [ "$samloader_archive_sha256" = "$SAMLOADER_SHA256" ] ||
+    desktop_samloader_fail \
+      "downloaded archive SHA-256 does not match the pinned release digest"
 
   # Upstream ships one flat ZIP member. Extract only that authenticated regular
   # file, with exclusive creation and a streaming ceiling; never trust ZIP paths

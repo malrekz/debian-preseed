@@ -56,19 +56,9 @@ install_profile_filen() (
       unset filen_value
     done
   done
-  # Cache only the public pinned release, never account credentials or the
-  # complete private staging directory. A failed restore is a network miss.
-  filen_cache=false
-  if external_artifact_directory >/dev/null; then filen_cache=true; fi
-  if installer_artifact_directory >/dev/null; then
-    installer_external_prefetch_wait "$FILEN_CLI_SHA256" || :
-    if installer_artifact_restore "$FILEN_CLI_SHA256" "${TARGET_ROOT}${filen_stage}/release.input" 536870912; then
-      filen_cache=true
-    fi
-  fi
   run_in_target "install pinned Filen CLI and isolated sync services" \
     __INSTALLER_PATH_DIR_USR_BIN__/env -i HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C.UTF-8 PATH=__INSTALLER_PATH_DIR_USR_SBIN__:__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_SBIN__:__INSTALLER_PATH_DIR_BIN__ \
-    INSTALLER_ARTIFACT_CACHE="$filen_cache" \
+    INSTALLER_ARTIFACT_CACHE=false \
     FILEN_CLI_VERSION="$FILEN_CLI_VERSION" FILEN_CLI_URL="$FILEN_CLI_URL" \
     FILEN_CLI_SHA256="$FILEN_CLI_SHA256" FILEN_CLI_ARCHITECTURE="$FILEN_CLI_ARCHITECTURE" \
     FILEN_CLI_PRIV_ENABLE="$FILEN_CLI_PRIV_ENABLE" FILEN_CLI_OFFSEC_ENABLE="$FILEN_CLI_OFFSEC_ENABLE" \
@@ -81,8 +71,4 @@ install_profile_filen() (
     __INSTALLER_PATH_DIR_USR_BIN__/timeout --signal=TERM --kill-after=5s 420s \
     __INSTALLER_PATH_DIR_USR_BIN__/python3 -I -B "${filen_stage}/install.py" "$filen_stage" \
       "${DIR_INSTALLER_TARGET_DEFAULTS}/desktop"
-  if [ "$filen_cache" = true ] && [ -f "${TARGET_ROOT}${filen_stage}/release.output" ]; then
-    installer_artifact_publish_verified "$FILEN_CLI_SHA256" "${TARGET_ROOT}${filen_stage}/release.output" 536870912 ||
-      installer_warn 'optional Filen release cache publication failed'
-  fi
 )

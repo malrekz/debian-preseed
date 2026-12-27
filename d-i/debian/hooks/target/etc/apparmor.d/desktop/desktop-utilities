@@ -271,13 +271,21 @@ profile desktop-launcher __INSTALLER_PATH_DIR_USR__/bin/{fuzzel,xdg-terminal-exe
   # activation, radio changes and connection edits after its Polkit checks.
   # The same namespace includes nmtui's SecretAgent password callbacks.
   #include <abstractions/dbus-strict>
-  dbus (send, receive) bus=system path=/org/freedesktop/NetworkManager{,/**}
+  dbus (send) bus=system path=/org/freedesktop/NetworkManager{,/**}
     peer=(name=org.freedesktop.NetworkManager),
+  # Under dbus-broker, receive peer=(name=...) matches the sender's unique bus
+  # name rather than its well-known name; scope by path and peer label.
+  dbus (receive) bus=system path=/org/freedesktop/NetworkManager{,/**}
+    peer=(label=unconfined),
   # libnm 1.58 enumerates devices and subscribes to their changes at this root.
-  dbus (send, receive) bus=system path=/org/freedesktop
+  dbus (send) bus=system path=/org/freedesktop
     interface=org.freedesktop.DBus.ObjectManager
     member={GetManagedObjects,InterfacesAdded,InterfacesRemoved}
     peer=(name=org.freedesktop.NetworkManager),
+  dbus (receive) bus=system path=/org/freedesktop
+    interface=org.freedesktop.DBus.ObjectManager
+    member={GetManagedObjects,InterfacesAdded,InterfacesRemoved}
+    peer=(label=unconfined),
   # libnm verifies the daemon's uid before registering its password agent.
   dbus (send) bus=system path=/org/freedesktop/DBus
     interface=org.freedesktop.DBus member=GetConnectionUnixUser

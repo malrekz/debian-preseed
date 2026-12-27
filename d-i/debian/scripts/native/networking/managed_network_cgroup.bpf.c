@@ -226,6 +226,7 @@ static __always_inline int private_mapped_v4_proxy(const struct mn_owner *o)
 static __always_inline int private_socket_family_allowed(const struct mn_owner *o,
                                                          __u32 family,__u32 proto)
 {
+    if(!o)return 0;
     if(selected(o,family,proto))return 1;
     if(family!=MN_INET6||!(o->related_errors&MN_PRIVATE_MAPPED_V4_LOOPBACK)||
        !selected(o,MN_INET,proto))return 0;
@@ -377,8 +378,11 @@ static __always_inline int private_claim_live_relay(const struct mn_owner *engin
 static __always_inline int private_proxy_loopback_packet(struct __sk_buff *skb,
                            const struct mn_owner *o,__u32 proto,__be16 local,__be16 remote)
 {
-    int mapped = private_mapped_v4_proxy(o) && skb->family==MN_INET6 &&
-        private_loopback4_mapped6(skb->local_ip6);
+    int mapped = 0;
+    if(private_mapped_v4_proxy(o) && skb->family==MN_INET6) {
+        __u32 local6[4]={skb->local_ip6[0],skb->local_ip6[1],skb->local_ip6[2],skb->local_ip6[3]};
+        mapped = private_loopback4_mapped6(local6);
+    }
     if(!local||!remote||(!mapped &&
        (skb->family!=MN_INET||skb->local_ip4!=bpf_htonl(0x7f000001U)))||
        skb->local_port!=bpf_ntohs(local))return 0;
@@ -388,12 +392,17 @@ static __always_inline int private_proxy_loopback_packet(struct __sk_buff *skb,
     /* An accepted stream or connected relay must still identify its
      * actual loopback peer. Unconnected listener/relay packets require
      * the independent E owner/association fence. */
+    if(mapped) {
+        __u32 remote6[4]={skb->remote_ip6[0],skb->remote_ip6[1],skb->remote_ip6[2],skb->remote_ip6[3]};
+        if(skb->remote_port)
+            return private_loopback4_mapped6(remote6)&&
+                skb->remote_port==bpf_htonl((__u32)bpf_ntohs(remote));
+        return !(remote6[0]||remote6[1]||remote6[2]||remote6[3]);
+    }
     if(skb->remote_port)
-        return (mapped ? private_loopback4_mapped6(skb->remote_ip6) :
-                skb->remote_ip4==bpf_htonl(0x7f000001U))&&
+        return skb->remote_ip4==bpf_htonl(0x7f000001U)&&
             skb->remote_port==bpf_htonl((__u32)bpf_ntohs(remote));
-    return mapped ? (!skb->remote_ip6[0]&&!skb->remote_ip6[1]&&!skb->remote_ip6[2]&&!skb->remote_ip6[3]) :
-        skb->remote_ip4==0;
+    return skb->remote_ip4==0;
 }
 static __always_inline int dns_listener(const struct mn_owner *o,__u32 family,__u32 proto,
                                         const __u8 address[16],__be16 port)
@@ -538,21 +547,23 @@ static __always_inline int listener_udp_socket_peer(const struct mn_owner *o,
                                                      const __u8 remote[16],__be16 remote_port,
                                                      __u64 id,__u64 cookie)
 {
-    if(!sk||sk->family!=family||sk->protocol!=IPPROTO_UDP||
-       !sk->src_port||sk->src_port>65535||sk->dst_port)return 0;
-    __be16 local_port=bpf_htons((__u16)sk->src_port);
+    if(!sk)return 0;
+    __u32 src_port=sk->src_port;
+    if(sk->family!=family||sk->protocol!=IPPROTO_UDP||
+       !src_port||src_port>65535||sk->dst_port)return 0;
+    __be16 local_port=bpf_htons((__u16)src_port);
     if(family==MN_INET) {
         __u8 local[16]={};
         if(sk->dst_ip4)return 0;
         __u32 ip=sk->src_ip4;
         __builtin_memcpy(local,&ip,4);
-        return listener_cookie_port(o,id,cookie,family,sk->src_port,
+        return listener_cookie_port(o,id,cookie,family,src_port,
                    listener_ingress_ifindex(o,family,local,local_port),0)&&
             listener_udp_peer(o,family,local,remote,local_port,remote_port);
     }
     if(family!=MN_INET6||sk->dst_ip6[0]||sk->dst_ip6[1]||sk->dst_ip6[2]||sk->dst_ip6[3])return 0;
     __u32 local[4]={sk->src_ip6[0],sk->src_ip6[1],sk->src_ip6[2],sk->src_ip6[3]};
-    return listener_cookie_port(o,id,cookie,family,sk->src_port,
+    return listener_cookie_port(o,id,cookie,family,src_port,
                listener_ingress_ifindex(o,family,(const __u8*)local,local_port),0)&&
         listener_udp_peer(o,family,(const __u8*)local,remote,local_port,remote_port);
 }
@@ -585,14 +596,16 @@ static __always_inline int tune(struct bpf_sock_addr *ctx,const struct mn_owner 
      * leave TCP_CLOSE and be retried; never overwrite application tuning
      * on that retry. An incomplete helper sequence is terminal for this
      * cookie, not an authorization to connect with unknown settings. */
-    if(!ctx->sk||!o->socket_limit)return 0;
+    struct bpf_sock *sk=ctx->sk;
+    if(!sk||!o->socket_limit)return 0;
+    __u32 sk_state=sk->state;
     __u64 cookie=bpf_get_socket_cookie(ctx);
     if(!cookie)return 0;
     struct mn_socket_id *row=bpf_map_lookup_elem(&mn_socket_ids,&cookie);
     if(!row||row->cgroup!=id||!same_scope(row->scope,o->scope)||
        row->family!=ctx->family||row->protocol!=IPPROTO_TCP)return 0;
     if(*(const volatile __u32 *)&row->tune_state==MN_TUNE_APPLIED)return 1;
-    if(ctx->sk->state!=7)return 0;
+    if(sk_state!=7)return 0;
     if(o->tune_tcp!=1||o->nodelay>1||!o->notsent_lowat||
        o->notsent_lowat>0x7fffffffU)return 0;
     char cc[16]={};
@@ -649,28 +662,43 @@ static __always_inline int address_check(struct bpf_sock_addr *ctx,int v6,int co
             if(ctx->protocol==IPPROTO_UDP&&
                (role==MN_PRIVATE_PROXY||role==MN_PRIVATE_PROBE||
                 role==MN_PRIVATE_TPROXY||role==MN_PRIVATE_TUNNEL)) {
-                if(!private_channel(o,IPPROTO_UDP)||!ctx->sk)return 0;
+                struct bpf_sock *sk=ctx->sk;
+                if(!private_channel(o,IPPROTO_UDP)||!sk)return 0;
+                __u32 sk_family=sk->family;
+                __u32 sk_src_port=sk->src_port;
+                __u32 sk_dst_port=sk->dst_port;
+                __u32 sk_src_ip4=0,sk_dst_ip4=0;
+                __u32 sk_src_ip6[4]={},sk_dst_ip6[4]={};
+                if(sk_family==MN_INET) {
+                    sk_src_ip4=sk->src_ip4;
+                    sk_dst_ip4=sk->dst_ip4;
+                } else if(sk_family==MN_INET6) {
+                    sk_src_ip6[0]=sk->src_ip6[0];sk_src_ip6[1]=sk->src_ip6[1];
+                    sk_src_ip6[2]=sk->src_ip6[2];sk_src_ip6[3]=sk->src_ip6[3];
+                    sk_dst_ip6[0]=sk->dst_ip6[0];sk_dst_ip6[1]=sk->dst_ip6[1];
+                    sk_dst_ip6[2]=sk->dst_ip6[2];sk_dst_ip6[3]=sk->dst_ip6[3];
+                }
                 __u64 cookie=bpf_get_socket_cookie(ctx);
                 if(role==MN_PRIVATE_PROBE) {
-                    if(!connecting&&ctx->sk->family==MN_INET&&ctx->sk->src_port>0&&
-                       ctx->sk->src_port<=65535&&!ctx->sk->dst_port&&!ctx->sk->dst_ip4&&
-                       ctx->sk->src_ip4==bpf_htonl(0x7f000001U))
-                        return private_startup_relay(o,id,role,cookie,
-                            bpf_htons((__u16)ctx->sk->src_port),port);
+                    if(!connecting&&sk_family==MN_INET&&sk_src_port>0&&
+                       sk_src_port<=65535&&!sk_dst_port&&!sk_dst_ip4&&
+                       sk_src_ip4==bpf_htonl(0x7f000001U)) {
+                        __be16 lport=bpf_htons((__u16)sk_src_port);
+                        return private_startup_relay(o,id,role,cookie,lport,port);
+                    }
                     return 0;
                 }
                 if(role==MN_PRIVATE_PROXY) {
-                    if(connecting||ctx->sk->src_port==0||ctx->sk->src_port>65535||ctx->sk->dst_port)return 0;
+                    if(connecting||sk_src_port==0||sk_src_port>65535||sk_dst_port)return 0;
                     int sk_ok=0;
-                    if(ctx->sk->family==MN_INET)
-                        sk_ok=!ctx->sk->dst_ip4&&ctx->sk->src_ip4==bpf_htonl(0x7f000001U);
-                    else if(ctx->sk->family==MN_INET6&&private_mapped_v4_proxy(o)) {
-                        __u32 src6[4]={ctx->sk->src_ip6[0],ctx->sk->src_ip6[1],ctx->sk->src_ip6[2],ctx->sk->src_ip6[3]};
-                        sk_ok=private_loopback4_mapped6(src6)&&
-                            !(ctx->sk->dst_ip6[0]||ctx->sk->dst_ip6[1]||ctx->sk->dst_ip6[2]||ctx->sk->dst_ip6[3]);
+                    if(sk_family==MN_INET)
+                        sk_ok=!sk_dst_ip4&&sk_src_ip4==bpf_htonl(0x7f000001U);
+                    else if(sk_family==MN_INET6&&private_mapped_v4_proxy(o)) {
+                        sk_ok=private_loopback4_mapped6(sk_src_ip6)&&
+                            !(sk_dst_ip6[0]||sk_dst_ip6[1]||sk_dst_ip6[2]||sk_dst_ip6[3]);
                     }
                     if(!sk_ok)return 0;
-                    __be16 lport=bpf_htons((__u16)ctx->sk->src_port);
+                    __be16 lport=bpf_htons((__u16)sk_src_port);
                     if(private_startup_relay(o,id,role,cookie,lport,port))return 1;
                     return private_live_relay(o,id,role,cookie,lport,port);
                 }
@@ -679,27 +707,27 @@ static __always_inline int address_check(struct bpf_sock_addr *ctx,int v6,int co
                  * auto-bound sendto() while enforcing exact 1-to-1 cookie pairing.
                  * Reject transparent-bound non-loopback sockets from claiming a relay. */
                 int engine_sk_ok=0;
-                if(ctx->sk->family==MN_INET)
-                    engine_sk_ok=!ctx->sk->src_ip4||ctx->sk->src_ip4==bpf_htonl(0x7f000001U);
-                else if(ctx->sk->family==MN_INET6&&
+                if(sk_family==MN_INET)
+                    engine_sk_ok=!sk_src_ip4||sk_src_ip4==bpf_htonl(0x7f000001U);
+                else if(sk_family==MN_INET6&&
                         ((o->related_errors&MN_PRIVATE_MAPPED_V4_LOOPBACK)||(o->families&2))) {
-                    __u32 src6[4]={ctx->sk->src_ip6[0],ctx->sk->src_ip6[1],ctx->sk->src_ip6[2],ctx->sk->src_ip6[3]};
-                    engine_sk_ok=!(src6[0]||src6[1]||src6[2]||src6[3])||private_loopback4_mapped6(src6);
+                    engine_sk_ok=!(sk_src_ip6[0]||sk_src_ip6[1]||sk_src_ip6[2]||sk_src_ip6[3])||
+                        private_loopback4_mapped6(sk_src_ip6);
                 }
                 if(!engine_sk_ok)return 0;
                 if(connecting) {
-                    if(ctx->sk->src_port>0&&ctx->sk->src_port<=65535) {
-                        __be16 lport=bpf_htons((__u16)ctx->sk->src_port);
+                    if(sk_src_port>0&&sk_src_port<=65535) {
+                        __be16 lport=bpf_htons((__u16)sk_src_port);
                         return private_live_relay(o,id,role,cookie,lport,port)||
                             private_claim_live_relay(o,id,cookie,lport,port);
                     }
                     return private_has_pending_relay(o,port);
                 }
-                if(ctx->sk->src_port==0) {
-                    return !receiving&&!ctx->sk->dst_port&&private_has_pending_relay(o,port);
+                if(sk_src_port==0) {
+                    return !receiving&&!sk_dst_port&&private_has_pending_relay(o,port);
                 }
-                if(ctx->sk->src_port>65535)return 0;
-                __be16 lport=bpf_htons((__u16)ctx->sk->src_port);
+                if(sk_src_port>65535)return 0;
+                __be16 lport=bpf_htons((__u16)sk_src_port);
                 if(private_live_relay(o,id,role,cookie,lport,port))return 1;
                 if(!receiving)
                     return private_claim_live_relay(o,id,cookie,lport,port);
@@ -753,7 +781,7 @@ int mn_create(struct bpf_sock *sk)
 {
     __u64 id=bpf_get_current_cgroup_id();
     const struct mn_owner *o=owner(id);
-    if(!private_socket_family_allowed(o,sk->family,sk->protocol)||
+    if(!o||!private_socket_family_allowed(o,sk->family,sk->protocol)||
        !((sk->protocol==IPPROTO_TCP&&sk->type==MN_STREAM)||
          (sk->protocol==IPPROTO_UDP&&sk->type==MN_DGRAM)||
          ((o->related_errors&MN_GENERAL_ICMP)&&sk->type==MN_DGRAM&&
@@ -836,13 +864,14 @@ int mn_bind4(struct bpf_sock_addr *ctx)
 {
     __u64 id=bpf_get_current_cgroup_id();
     const struct mn_owner *o=owner(id);
-    if(!selected(o,MN_INET,ctx->protocol)||ctx->user_port>65535||
+    if(!o||!selected(o,MN_INET,ctx->protocol)||ctx->user_port>65535||
        (mn_socket_metered(o,ctx->protocol)&&!socket_owned(o,id,bpf_get_socket_cookie(ctx),ctx->family,ctx->protocol)))return 0;
-    if(!ctx->user_ip4&&!ctx->user_port)return 1;
+    __u32 ip=ctx->user_ip4;
+    if(!ip&&!ctx->user_port)return 1;
     __u32 role=private_role(o);
     if(role) {
         __be16 port=(__be16)ctx->user_port;
-        if(ctx->user_ip4==bpf_htonl(0x7f000001U)) {
+        if(ip==bpf_htonl(0x7f000001U)) {
             if(role==MN_PRIVATE_PROBE)
                 return ctx->protocol==IPPROTO_UDP&&mn_startup_probe_port(o,bpf_ntohs(port));
             if(ctx->protocol==IPPROTO_UDP&&private_channel(o,IPPROTO_UDP)&&!port)return 1;
@@ -851,15 +880,15 @@ int mn_bind4(struct bpf_sock_addr *ctx)
         }
         if(role!=MN_PRIVATE_TPROXY||o->listener_family!=MN_INET||
            !private_channel(o,ctx->protocol))return 0;
-        if(!ctx->user_ip4)
+        if(!ip)
             return !o->listener_extra6&&port==private_listener_port(o);
         __u8 address[16]={};
-        __builtin_memcpy(address,&ctx->user_ip4,4);
+        __builtin_memcpy(address,&ip,4);
         return ctx->protocol==IPPROTO_UDP&&port&&tuple(o,MN_INET,IPPROTO_UDP,address,port);
     }
     if(o->host_local||(o->related_errors&MN_ROUTED_LISTENERS)) {
         __u8 address[16]={};
-        __builtin_memcpy(address,&ctx->user_ip4,4);
+        __builtin_memcpy(address,&ip,4);
         return listener_bind(o,MN_INET,ctx->protocol,address,(__be16)ctx->user_port);
     }
     return dns_listener4(o,ctx->protocol,ctx->user_ip4,(__be16)ctx->user_port);
@@ -869,7 +898,7 @@ int mn_bind6(struct bpf_sock_addr *ctx)
 {
     __u64 id=bpf_get_current_cgroup_id();
     const struct mn_owner *o=owner(id);
-    if(!private_socket_family_allowed(o,MN_INET6,ctx->protocol)||
+    if(!o||!private_socket_family_allowed(o,MN_INET6,ctx->protocol)||
        ctx->user_port>65535||
        (mn_socket_metered(o,ctx->protocol)&&!socket_owned(o,id,bpf_get_socket_cookie(ctx),ctx->family,ctx->protocol)))return 0;
     if(!ctx->user_ip6[0]&&!ctx->user_ip6[1]&&!ctx->user_ip6[2]&&
@@ -910,17 +939,20 @@ int mn_post4(struct bpf_sock *sk)
 {
     __u64 id=bpf_get_current_cgroup_id();
     const struct mn_owner *o=owner(id);
-    if(!selected(o,MN_INET,sk->protocol)||!sk->src_port||sk->src_port>65535||
-       (mn_socket_metered(o,sk->protocol)&&!socket_owned(o,id,bpf_get_socket_cookie(sk),sk->family,sk->protocol)))return 0;
-    if(private_role(o)==MN_PRIVATE_PROXY&&sk->protocol==IPPROTO_UDP&&
-       sk->src_ip4==bpf_htonl(0x7f000001U)&&private_channel(o,IPPROTO_UDP)) {
+    __u32 proto=sk->protocol;
+    __u32 src_port=sk->src_port;
+    __u32 ip=sk->src_ip4;
+    if(!o||!selected(o,MN_INET,proto)||!src_port||src_port>65535||
+       (mn_socket_metered(o,proto)&&!socket_owned(o,id,bpf_get_socket_cookie(sk),sk->family,proto)))return 0;
+    if(private_role(o)==MN_PRIVATE_PROXY&&proto==IPPROTO_UDP&&
+       ip==bpf_htonl(0x7f000001U)&&private_channel(o,IPPROTO_UDP)) {
         __u64 cookie=bpf_get_socket_cookie(sk);
         struct mn_socket_id *row=bpf_map_lookup_elem(&mn_socket_ids,&cookie);
         if(!row||row->cgroup!=id||!same_scope(row->scope,o->scope)||
            row->protocol!=IPPROTO_UDP||(row->family!=MN_INET&&row->family!=MN_INET6))return 0;
-        __u64 pending=mn_live_relay_pending((__u16)sk->src_port);
+        __u64 pending=mn_live_relay_pending((__u16)src_port);
         if(!pending||__sync_val_compare_and_swap(&row->listener_receipt,0,pending)!=0)return 0;
-        __u64 port_key=mn_relay_port_key(id,(__u16)sk->src_port);
+        __u64 port_key=mn_relay_port_key(id,(__u16)src_port);
         struct mn_socket_id reg={.cgroup=id,.family=MN_INET,.protocol=MN_RELAY_PORT_PROTO,
                                  .listener_receipt=cookie};
         __builtin_memcpy(reg.scope,o->scope,8);
@@ -930,16 +962,16 @@ int mn_post4(struct bpf_sock *sk)
         }
         return 1;
     }
-    if((o->host_local||(o->related_errors&MN_ROUTED_LISTENERS))&&sk->src_ip4) {
+    if((o->host_local||(o->related_errors&MN_ROUTED_LISTENERS))&&ip) {
         __u8 address[16]={};
-        __builtin_memcpy(address,&sk->src_ip4,4);
-        if(!listener_bind(o,MN_INET,sk->protocol,address,bpf_htons((__u16)sk->src_port)))return 0;
-        if(sk->protocol==IPPROTO_UDP)
+        __builtin_memcpy(address,&ip,4);
+        __be16 lport=bpf_htons((__u16)src_port);
+        if(!listener_bind(o,MN_INET,proto,address,lport))return 0;
+        if(proto==IPPROTO_UDP)
             return listener_cookie_port(o,id,bpf_get_socket_cookie(sk),
-                MN_INET,sk->src_port,listener_ingress_ifindex(o,MN_INET,address,
-                    bpf_htons((__u16)sk->src_port)),1);
-        if(sk->protocol==IPPROTO_TCP)
-            return tcp_listener_cookie_port(o,id,bpf_get_socket_cookie(sk),MN_INET,sk->src_port);
+                MN_INET,src_port,listener_ingress_ifindex(o,MN_INET,address,lport),1);
+        if(proto==IPPROTO_TCP)
+            return tcp_listener_cookie_port(o,id,bpf_get_socket_cookie(sk),MN_INET,src_port);
         return 0;
     }
     return 1;
@@ -949,19 +981,21 @@ int mn_post6(struct bpf_sock *sk)
 {
     __u64 id=bpf_get_current_cgroup_id();
     const struct mn_owner *o=owner(id);
-    if(!private_socket_family_allowed(o,MN_INET6,sk->protocol)||
-       !sk->src_port||sk->src_port>65535||
-       (mn_socket_metered(o,sk->protocol)&&!socket_owned(o,id,bpf_get_socket_cookie(sk),sk->family,sk->protocol)))return 0;
+    __u32 proto=sk->protocol;
+    __u32 src_port=sk->src_port;
+    if(!o||!private_socket_family_allowed(o,MN_INET6,proto)||
+       !src_port||src_port>65535||
+       (mn_socket_metered(o,proto)&&!socket_owned(o,id,bpf_get_socket_cookie(sk),sk->family,proto)))return 0;
     __u32 ip[4]={sk->src_ip6[0],sk->src_ip6[1],sk->src_ip6[2],sk->src_ip6[3]};
-    if(private_role(o)==MN_PRIVATE_PROXY&&private_mapped_v4_proxy(o)&&sk->protocol==IPPROTO_UDP&&
+    if(private_role(o)==MN_PRIVATE_PROXY&&private_mapped_v4_proxy(o)&&proto==IPPROTO_UDP&&
        private_loopback4_mapped6(ip)&&private_channel(o,IPPROTO_UDP)) {
         __u64 cookie=bpf_get_socket_cookie(sk);
         struct mn_socket_id *row=bpf_map_lookup_elem(&mn_socket_ids,&cookie);
         if(!row||row->cgroup!=id||!same_scope(row->scope,o->scope)||
            row->protocol!=IPPROTO_UDP||row->family!=MN_INET6)return 0;
-        __u64 pending=mn_live_relay_pending((__u16)sk->src_port);
+        __u64 pending=mn_live_relay_pending((__u16)src_port);
         if(!pending||__sync_val_compare_and_swap(&row->listener_receipt,0,pending)!=0)return 0;
-        __u64 port_key=mn_relay_port_key(id,(__u16)sk->src_port);
+        __u64 port_key=mn_relay_port_key(id,(__u16)src_port);
         struct mn_socket_id reg={.cgroup=id,.family=MN_INET6,.protocol=MN_RELAY_PORT_PROTO,
                                  .listener_receipt=cookie};
         __builtin_memcpy(reg.scope,o->scope,8);
@@ -972,13 +1006,13 @@ int mn_post6(struct bpf_sock *sk)
         return 1;
     }
     if((o->host_local||(o->related_errors&MN_ROUTED_LISTENERS))&&(ip[0]||ip[1]||ip[2]||ip[3])) {
-        if(!listener_bind(o,MN_INET6,sk->protocol,(const __u8*)ip,bpf_htons((__u16)sk->src_port)))return 0;
-        if(sk->protocol==IPPROTO_UDP)
+        __be16 lport=bpf_htons((__u16)src_port);
+        if(!listener_bind(o,MN_INET6,proto,(const __u8*)ip,lport))return 0;
+        if(proto==IPPROTO_UDP)
             return listener_cookie_port(o,id,bpf_get_socket_cookie(sk),
-                MN_INET6,sk->src_port,listener_ingress_ifindex(o,MN_INET6,(const __u8*)ip,
-                    bpf_htons((__u16)sk->src_port)),1);
-        if(sk->protocol==IPPROTO_TCP)
-            return tcp_listener_cookie_port(o,id,bpf_get_socket_cookie(sk),MN_INET6,sk->src_port);
+                MN_INET6,src_port,listener_ingress_ifindex(o,MN_INET6,(const __u8*)ip,lport),1);
+        if(proto==IPPROTO_TCP)
+            return tcp_listener_cookie_port(o,id,bpf_get_socket_cookie(sk),MN_INET6,src_port);
         return 0;
     }
     return 1;
@@ -999,11 +1033,13 @@ int mn_recv6(struct bpf_sock_addr *ctx){return address_check(ctx,1,0,1);}
 SEC("cgroup/setsockopt")
 int mn_sockopt(struct bpf_sockopt *ctx)
 {
-    if(!ctx->sk)return 0;
-    __u32 family=ctx->sk->family;
+    struct bpf_sock *sk=ctx->sk;
+    if(!sk)return 0;
+    __u32 family=sk->family;
+    __u32 proto=sk->protocol;
     if(family!=MN_INET&&family!=MN_INET6)return 1; /* unrelated local IPC */
     const struct mn_owner *o=owner(bpf_get_current_cgroup_id());
-    if(!private_socket_family_allowed(o,family,ctx->sk->protocol)||o->host_local>1)return 0;
+    if(!o||!private_socket_family_allowed(o,family,proto)||o->host_local>1)return 0;
     if(ctx->optlen<0||ctx->optlen>256)return 0;
     __u32 role=private_role(o);
     if(ctx->level==SOL_SOCKET&&ctx->optname==SO_MARK) {
@@ -1242,13 +1278,15 @@ static __always_inline int private_packet_allowed(struct __sk_buff *skb,
                          skb->remote_ip4==bpf_htonl(0x7f000001U)):
                         !skb->remote_ip4;
                 } else if(mapped_sk) {
-                    int zero_local=!(skb->local_ip6[0]||skb->local_ip6[1]||skb->local_ip6[2]||skb->local_ip6[3]);
-                    int zero_remote=!(skb->remote_ip6[0]||skb->remote_ip6[1]||skb->remote_ip6[2]||skb->remote_ip6[3]);
-                    sk_local_ok=private_loopback4_mapped6(skb->local_ip6)||
+                    __u32 local6[4]={skb->local_ip6[0],skb->local_ip6[1],skb->local_ip6[2],skb->local_ip6[3]};
+                    __u32 remote6[4]={skb->remote_ip6[0],skb->remote_ip6[1],skb->remote_ip6[2],skb->remote_ip6[3]};
+                    int zero_local=!(local6[0]||local6[1]||local6[2]||local6[3]);
+                    int zero_remote=!(remote6[0]||remote6[1]||remote6[2]||remote6[3]);
+                    sk_local_ok=private_loopback4_mapped6(local6)||
                         ((role==MN_PRIVATE_TPROXY||role==MN_PRIVATE_TUNNEL)&&zero_local);
                     sk_remote_ok=skb->remote_port?
                         (skb->remote_port==bpf_htonl((__u32)bpf_ntohs(remote_port))&&
-                         private_loopback4_mapped6(skb->remote_ip6)):
+                         private_loopback4_mapped6(remote6)):
                         zero_remote;
                 }
                 if(!sk_local_ok||!sk_remote_ok)return 0;

@@ -71,7 +71,7 @@ class ReconcilerTests(unittest.TestCase):
         (self.m.PREFERENCES_ROOT / 'applications.lua').write_text('return {desktop_entries={}}\n')
         self.m.ACTION_POLICY_TOOL = self.root / 'native-policy-fixture'
         self.m.ACTION_POLICY_TOOL.write_text('fixture only\n')
-        self.visible = {app: {'Launch', *self.m.ACTION_SPECS}
+        self.visible = {app: {'Launch', 'Normal', *self.m.ACTION_SPECS}
                         for app in (*self.m.policy_applications(), *sorted(self.m.PINNED_WAYLAND_IDS))}
         self.package = self.enterContext(mock.patch.object(self.m, 'package_for', return_value='fixture'))
         self.electron = self.enterContext(mock.patch.object(self.m, 'is_electron', return_value=False))
@@ -118,10 +118,12 @@ class ReconcilerTests(unittest.TestCase):
         self.assertEqual(self.calls, []); self.assertEqual(self.log.getvalue(), '')
 
     def test_native_action_visibility_reconciles_on_overlay_change(self):
-        self.write('chromium.desktop')
+        self.write('chromium.desktop', exec_value='/usr/bin/chromium %U')
         self.run_hook()
         path = self.output / 'chromium.desktop'
         initial = payload_read_text(path)
+        self.assertIn('[Desktop Action Normal]', initial)
+        self.assertIn('Exec=/usr/bin/chromium %U\n', initial)
         self.assertIn('[Desktop Action IntelAccelerated]', initial)
         self.assertIn('[Desktop Action NvidiaAccelerated]', initial)
         self.visible['chromium'].remove('IntelAccelerated')
@@ -130,6 +132,8 @@ class ReconcilerTests(unittest.TestCase):
         self.run_hook()
         updated = payload_read_text(path)
         self.assertNotIn('IntelAccelerated', updated)
+        self.assertIn('[Desktop Action Normal]', updated)
+        self.assertIn('Exec=/usr/bin/chromium %U\n', updated)
         self.assertIn('[Desktop Action NvidiaAccelerated]', updated)
         self.assertIn('labwc-app %k -- %U', updated)
         self.visible['chromium'].add('IntelAccelerated')

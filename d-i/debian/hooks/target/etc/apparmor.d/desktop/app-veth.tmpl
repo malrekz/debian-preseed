@@ -28,7 +28,7 @@ profile app-veth-podman __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/app-veth-podman
 # service without changing the distribution's global dnsmasq attachment.
 profile app-veth-dns-cache flags=(attach_disconnected, mediate_deleted) {
   #include <abstractions/base>
-  __INSTALLER_PATH_DIR_USR__/sbin/dnsmasq rix,
+  __INSTALLER_PATH_DIR_USR__/sbin/dnsmasq mrix,
   owner "/memfd:managed-network-config{, (deleted)}" r,
   signal (receive) set=(term,kill) peer=app-veth-native,
   signal (send) set=(chld) peer=app-veth-native,
@@ -49,7 +49,7 @@ profile app-veth-dns-cache flags=(attach_disconnected, mediate_deleted) {
 
 profile app-veth-dns-tls flags=(attach_disconnected, mediate_deleted) {
   #include <abstractions/base>
-  __INSTALLER_PATH_DIR_USR__/bin/stubby rix,
+  __INSTALLER_PATH_DIR_USR__/bin/stubby mrix,
   __INSTALLER_PATH_DIR_ETC__/stubby/stubby.yml r,
   owner "/memfd:managed-network-config{, (deleted)}" r,
   owner __INSTALLER_PATH_DIR_RUN__/labwc/managed-network/stubby/{,**} rwk,
@@ -113,6 +113,12 @@ profile app-veth-native __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-veth-br
   __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-server rPx -> app-veth-hev-server,
   __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tproxy rPx -> app-veth-hev-tproxy,
   __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tunnel rPx -> app-veth-hev-tunnel,
+  change_profile -> app-veth-dns-tls,
+  change_profile -> app-veth-dns-cache,
+  change_profile -> app-veth-private-proxy,
+  change_profile -> app-veth-hev-server,
+  change_profile -> app-veth-hev-tproxy,
+  change_profile -> app-veth-hev-tunnel,
   __INSTALLER_PATH_DIR_USR__/lib/systemd/systemd-resolved r,
   change_profile -> app-veth-dns-probe,
   change_profile -> app-veth-proxy-probe,
@@ -244,6 +250,11 @@ profile app-veth-native __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-veth-br
     peer=(name=org.freedesktop.systemd1),
   dbus (send) bus=system interface=org.freedesktop.DBus.Properties member=Get
     peer=(name=org.freedesktop.resolve1),
+  # managed_network_resolved addresses systemd-resolved by its pinned unique
+  # bus name (:1.x) after verifying org.freedesktop.resolve1 ownership.
+  dbus (send) bus=system path=/org/freedesktop/resolve1
+    interface=org.freedesktop.DBus.Properties member=Get
+    peer=(label=unconfined),
   # Under dbus-broker, receive peer=(name=...) matches the sender's unique bus
   # name rather than its well-known name; scope resolved/systemd signals by
   # object path, interface, member, and peer label.
@@ -278,6 +289,7 @@ profile app-veth-dns-probe flags=(attach_disconnected, mediate_deleted) {
   network inet dgram,
   network inet6 stream,
   network inet6 dgram,
+  ptrace (readby) peer=app-veth-native,
   signal (receive) set=(term,kill) peer=app-veth-native,
   signal (send) set=(chld) peer=app-veth-native,
 }
@@ -287,7 +299,7 @@ profile app-veth-dns-probe flags=(attach_disconnected, mediate_deleted) {
 # the enforcing label before accepting exec. No shell, bus or host config.
 profile app-veth-private-proxy flags=(attach_disconnected, mediate_deleted) {
   #include <abstractions/base>
-  __INSTALLER_PATH_DIR_USR__/bin/3proxy mr,
+  __INSTALLER_PATH_DIR_USR__/bin/3proxy mrix,
   owner "/memfd:managed-network-config{, (deleted)}" r,
   owner @{PROC}/@{pid}/fd/3 r,
   __INSTALLER_PATH_DIR_DEV__/null rw,
@@ -305,7 +317,7 @@ profile app-veth-private-proxy flags=(attach_disconnected, mediate_deleted) {
 # the sealed ephemeral auth file on FD 4 (zero disk persistence).
 profile app-veth-hev-server flags=(attach_disconnected, mediate_deleted) {
   #include <abstractions/base>
-  __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-server mr,
+  __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-server mrix,
   owner "/memfd:managed-network-config{, (deleted)}" r,
   owner "/memfd:managed-network-auth{, (deleted)}" r,
   owner @{PROC}/@{pid}/fd/3 r,
@@ -322,7 +334,7 @@ profile app-veth-hev-server flags=(attach_disconnected, mediate_deleted) {
 
 profile app-veth-hev-tproxy flags=(attach_disconnected, mediate_deleted) {
   #include <abstractions/base>
-  __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tproxy mr,
+  __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tproxy mrix,
   owner "/memfd:managed-network-config{, (deleted)}" r,
   owner @{PROC}/@{pid}/fd/3 r,
   __INSTALLER_PATH_DIR_DEV__/null rw,
@@ -338,7 +350,7 @@ profile app-veth-hev-tproxy flags=(attach_disconnected, mediate_deleted) {
 
 profile app-veth-hev-tunnel flags=(attach_disconnected, mediate_deleted) {
   #include <abstractions/base>
-  __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tunnel mr,
+  __INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tunnel mrix,
   owner "/memfd:managed-network-config{, (deleted)}" r,
   owner @{PROC}/@{pid}/fd/3 r,
   __INSTALLER_PATH_DIR_DEV__/null rw,

@@ -1,7 +1,7 @@
 #!/bin/sh
-# Canonical initrd credential reader, imported by both common entrypoints
+# Canonical USB-staged credential reader, imported by both common entrypoints
 # from the protected installer payload through bootstrap_source_module.
-# /preseed.env is bounded assignment data. Quotes delimit literal values when
+# preseed.env is bounded assignment data. Quotes delimit literal values when
 # present; neither parameter expansion nor command substitution is evaluated.
 # Return codes: 0=value, 1=unmapped/missing/empty, 2=unsafe or unreadable file.
 
@@ -199,12 +199,12 @@ preseed_env_check_file() (
   fi
 )
 
-external_private_directory() (
+installer_private_directory() (
   [ -d "$1" ] && [ ! -L "$1" ] || exit 1
   [ "$(installer_metadata_value "$1" uid_gid_mode)" = 0:0:700 ]
 )
 
-external_private_file() (
+installer_private_file() (
   [ -f "$1" ] && [ ! -L "$1" ] || exit 1
   case "$(installer_metadata_value "$1" uid_gid_mode_links)" in
     0:0:400:1|0:0:600:1) ;;
@@ -212,8 +212,8 @@ external_private_file() (
   esac
 )
 
-# Resolve only private, profile-bound staged inputs. Return the original
-# initrd path for absent assets; unsafe staged inputs are fatal, not fallback.
+# Resolve only private, profile-bound staged USB secret inputs.
+# There is no initrd root (/) fallback; absent assets return 1, unsafe inputs return 2.
 installer_secret_staged_root() (
   # Storage-family runtime/common.sh also imports this reader, but not the
   # complete installer console module. Both use the authenticated di.env path.
@@ -224,25 +224,29 @@ installer_secret_staged_root() (
     [ -n "$state" ] || exit 1
   fi
   case "$state" in /*) ;; *) exit 2 ;; esac
-  root=$state/external-secrets
+  root=$state/usb-secrets
   if [ ! -e "$root" ] && [ ! -L "$root" ]; then exit 1; fi
-  external_private_directory "$state" && external_private_directory "$root" &&
-    external_private_file "$root/.profile" || exit 2
+  installer_private_directory "$state" && installer_private_directory "$root" &&
+    installer_private_file "$root/.profile" &&
+    installer_private_file "$root/.ready" || exit 2
   [ -n "${INSTALLER_HOST_PROFILE_ENV_NAME:-}" ] &&
     [ "$(cat "$root/.profile")" = "$INSTALLER_HOST_PROFILE_ENV_NAME" ] || exit 2
   printf '%s\n' "$root"
 )
 
 installer_secret_asset_path() (
-  case "$1" in preseed.env|git_ed25519|git_ed25519.pub|lan_ed25519.pub|native-cache.key) ;; *) exit 2 ;; esac
+  case "$1" in
+    preseed.env|git_ed25519|git_ed25519.pub|lan_ed25519.pub|aptly-jcramer.xyz-gpg.asc) ;;
+    *) exit 2 ;;
+  esac
   name=$1
   if root=$(installer_secret_staged_root); then
     if [ -e "$root/$name" ] || [ -L "$root/$name" ]; then
-      external_private_file "$root/$name" || exit 2
+      installer_private_file "$root/$name" || exit 2
       case "$name" in
         git_ed25519|git_ed25519.pub)
-          external_private_file "$root/git_ed25519" &&
-            external_private_file "$root/git_ed25519.pub" || exit 2 ;;
+          installer_private_file "$root/git_ed25519" &&
+            installer_private_file "$root/git_ed25519.pub" || exit 2 ;;
       esac
       printf '%s/%s\n' "$root" "$name"
       exit 0
@@ -252,17 +256,19 @@ installer_secret_asset_path() (
         if [ -e "$root/git_ed25519" ] || [ -L "$root/git_ed25519" ] ||
            [ -e "$root/git_ed25519.pub" ] || [ -L "$root/git_ed25519.pub" ]; then exit 2; fi ;;
     esac
+    exit 1
   else
-    [ "$?" -eq 1 ] || exit 2
+    status=$?
+    [ "$status" -eq 1 ] && exit 1
+    exit 2
   fi
-  printf '/%s\n' "$name"
 )
 
 installer_secret_ca_name_valid() (
   case "$1" in [A-Za-z0-9]*.*) ;; *) exit 2 ;; esac
   case "$1" in *[!A-Za-z0-9._-]*|*.) exit 2 ;; esac
   [ "${#1}" -le 128 ] || exit 2
-  case "$1" in preseed.env|git_ed25519.pub|lan_ed25519.pub|native-cache.key) exit 2 ;; esac
+  case "$1" in preseed.env|git_ed25519.pub|lan_ed25519.pub|aptly-jcramer.xyz-gpg.asc) exit 2 ;; esac
 )
 
 installer_secret_ca_path() (
@@ -271,16 +277,18 @@ installer_secret_ca_path() (
   if root=$(installer_secret_staged_root); then
     if [ -e "$root/dns-upstream-ca" ] || [ -L "$root/dns-upstream-ca" ] ||
        [ -e "$root/dns-upstream-ca.name" ] || [ -L "$root/dns-upstream-ca.name" ]; then
-      external_private_file "$root/dns-upstream-ca" &&
-        external_private_file "$root/dns-upstream-ca.name" &&
+      installer_private_file "$root/dns-upstream-ca" &&
+        installer_private_file "$root/dns-upstream-ca.name" &&
         [ "$(cat "$root/dns-upstream-ca.name")" = "$name" ] || exit 2
       printf '%s/dns-upstream-ca\n' "$root"
       exit 0
     fi
+    exit 1
   else
-    [ "$?" -eq 1 ] || exit 2
+    status=$?
+    [ "$status" -eq 1 ] && exit 1
+    exit 2
   fi
-  printf '/%s\n' "$name"
 )
 
 preseed_env_read_value() (
@@ -291,14 +299,18 @@ preseed_env_read_value() (
 '
   umask 077
   preseed_read_name=$(preseed_env_variable_name "${1:-}") || return 1
-  preseed_read_file=${INSTALLER_PRESEED_ENV_FILE:-/preseed.env}
+  preseed_read_file=${INSTALLER_PRESEED_ENV_FILE:-}
   # Explicit fixture/tool paths keep their original meaning. Normal lookups
-  # resolve the frozen profile directory before falling back to the initrd.
-  if [ -z "${INSTALLER_PRESEED_ENV_FILE:-}" ]; then
-    preseed_read_file=$(installer_secret_asset_path preseed.env) || return 2
+  # resolve strictly from staged USB partition secrets with zero initrd fallback.
+  if [ -z "$preseed_read_file" ]; then
+    if preseed_read_file=$(installer_secret_asset_path preseed.env); then
+      :
+    else
+      preseed_asset_status=$?
+      [ "$preseed_asset_status" -eq 1 ] && return 1
+      return 2
+    fi
   fi
-  # The initrd credential input has no chmod requirement. Keep the regular
-  # file, owner, link-count and parent checks, but do not mutate its mode.
   preseed_env_check_file "$preseed_read_file" input || return $?
 
   # Normalize only line terminators and an initial UTF-8 BOM. A private copy

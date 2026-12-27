@@ -358,7 +358,9 @@ class AppArmorCoverageTests(unittest.TestCase):
         self.assertNotRegex(helper, r'network\s+inet')
         self.assertNotRegex(helper, r'capability\s')
         self.assertNotIn('PUx', helper)
-        self.assertNotIn('unconfined)', helper)
+        self.assertNotRegex(helper, r'flags=\([^)]*unconfined')
+        self.assertNotIn('-> unconfined', helper)
+        self.assertIn('dbus (receive) bus=session path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),', helper)
         self.assertNotIn('*.gpg rw', helper)
 
     def test_git_helper_shutdown_permissions_cover_both_sides_without_global_attachment(self):

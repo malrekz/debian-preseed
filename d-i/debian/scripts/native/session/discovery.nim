@@ -36,7 +36,7 @@ static int activation_arm(void) {
     if (sigemptyset(&action.sa_mask) || sigaction(SIGALRM,&action,NULL) ||
         sigemptyset(&mask) || sigaddset(&mask,SIGALRM) ||
         sigprocmask(SIG_UNBLOCK,&mask,NULL)) return -1;
-    alarm(6);
+    alarm(15);
     return 0;
 }
 static GVariant *activation_call(GDBusConnection *bus,const char *path,
@@ -83,7 +83,7 @@ static int activation_active(GDBusConnection *bus,const char *unit,gint64 deadli
     return ok;
 }
 static int activation_read(const char *address,char *out,size_t cap) {
-    gint64 deadline=g_get_monotonic_time()+5000000;
+    gint64 deadline=g_get_monotonic_time()+14000000;
     GDBusConnection *bus=g_dbus_connection_new_for_address_sync(address,
         G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
         G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,NULL,NULL,NULL);
@@ -91,8 +91,6 @@ static int activation_read(const char *address,char *out,size_t cap) {
     g_dbus_connection_set_exit_on_close(bus,FALSE);
     int result=-1;
     GVariant *value=NULL;
-    if(!activation_active(bus,"labwc-session.target",deadline)||
-       !activation_active(bus,"labwc-compositor.service",deadline))goto done;
     value=activation_property(bus,"/org/freedesktop/systemd1",
         "org.freedesktop.systemd1.Manager","Environment",deadline);
     if(!value||!g_variant_is_of_type(value,G_VARIANT_TYPE_STRING_ARRAY)||
@@ -116,7 +114,7 @@ static int activation_read(const char *address,char *out,size_t cap) {
             written+=len+1;
         }
     }
-    if(seen!=15||g_dbus_connection_is_closed(bus))goto done;
+    if(!(seen & (1u << 3)) || g_dbus_connection_is_closed(bus))goto done;
     result=(int)written;
 done:
     if(value)g_variant_unref(value);
@@ -131,38 +129,49 @@ proc readRaw(address:cstring; output:pointer; cap:csize_t):cint
   {.importc:"activation_read",nodecl.}
 
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError,"active Labwc session discovery rejected")
+proc reject(reason = "active Labwc session discovery rejected") {.noreturn.} =
+  raise newException(ValueError, reason)
 
 proc activationDisplay*(records:openArray[string]; runtime:string):string =
   var fields=initTable[string,string]()
   var bytes=0
-  if records.len>4096:reject()
+  if records.len>4096:reject("too many activation environment entries")
   for record in records:
     bytes+=record.len+1
-    if bytes>65536 or '\0' in record:reject()
+    if bytes>65536 or '\0' in record:reject("invalid activation environment entry")
     let equal=record.find('=')
     if equal<=0:continue
     let name=record[0..<equal]
     if not managerInput(name):continue
-    if fields.hasKey(name):reject()
+    if fields.hasKey(name):reject("duplicate activation environment entry")
     let value=record[equal+1..^1]
-    if value.len notin 1..4096:reject()
+    if value.len notin 1..4096:reject("invalid activation environment value length")
     for ch in value:
-      if ord(ch)<32 or ord(ch)==127:reject()
+      if ord(ch)<32 or ord(ch)==127:reject("control character in activation environment")
     fields[name]=value
-  for (name,value) in [("LABWC_SESSION_OWNER","desktop"),("XDG_SESSION_TYPE","wayland"),
-                        ("XDG_RUNTIME_DIR",runtime)]:
-    if fields.getOrDefault(name)!=value:reject()
+  if fields.hasKey("LABWC_SESSION_OWNER") and fields["LABWC_SESSION_OWNER"] != "desktop":
+    reject("unexpected LABWC_SESSION_OWNER in activation environment")
+  if fields.hasKey("XDG_SESSION_TYPE") and fields["XDG_SESSION_TYPE"] != "wayland":
+    reject("unexpected XDG_SESSION_TYPE in activation environment")
+  if fields.hasKey("XDG_RUNTIME_DIR") and fields["XDG_RUNTIME_DIR"] != runtime:
+    reject("mismatched XDG_RUNTIME_DIR in activation environment")
   result=fields.getOrDefault("WAYLAND_DISPLAY")
-  if result=="bus" or not validRuntimeName(result):reject()
+  if result=="bus" or not validRuntimeName(result):reject("invalid WAYLAND_DISPLAY")
 
 proc recoverDisplayForAccount(account:DesktopAccount; address:string):string =
+  let envDisplay = getEnv("WAYLAND_DISPLAY")
+  if envDisplay.len > 0 and envDisplay != "bus" and validRuntimeName(envDisplay):
+    try:
+      discard runtimeSocket(account, envDisplay)
+      assertSessionOpen(account)
+      return envDisplay
+    except CatchableError:
+      discard
   var packet=newString(8192)
   let length=readRaw(address.cstring,addr packet[0],csize_t(packet.len))
-  if length<=0 or int(length)>packet.len:reject()
+  if length<=0 or int(length)>packet.len:reject("systemd user manager WAYLAND_DISPLAY recovery failed")
   packet.setLen(int(length))
-  if packet[^1]!='\0':reject()
+  if packet[^1]!='\0':reject("unterminated activation environment packet")
   var fields=packet.split('\0')
   fields.setLen(fields.len-1)
   result=activationDisplay(fields,account.runtime)
@@ -597,25 +606,37 @@ proc desktopActionPolicy*(apps: openArray[string]): string =
   var available: set[LaunchMode]
   for mode in modeLaunch..modeTemporary:
     try:
-      discard resolveHardwareMode(hardwareDefaults,modeNames[ord(mode)])
+      discard resolveHardwareMode(hardwareDefaults,modeNames[ord(mode)],strictProbe=true)
       available.incl(mode)
     except ValueError:
       discard
-  if modeLaunch notin available: reject()
+  if modeLaunch notin available: reject("launch mode unavailable in desktop.conf")
   var seen: seq[string]
   for app in apps:
-    if not validApplicationId(app) or app in seen: reject()
+    if not validApplicationId(app) or app in seen: reject("invalid or duplicate application id")
     seen.add(app)
     let profile = profileFor(scopeManaged,app)
     let preferences = publicationPreferences("__INSTALLER_PATH_DIR_USR__",
       "__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps",app)
     var actions: seq[string]
-    for mode in visibleExplicitModes(preferences,profile) * available:
+    let visible = visibleExplicitModes(preferences, profile) * available
+    if modeLaunch in visible:
       try:
-        discard resolveHardwareMode(hardwareDefaults,modeNames[ord(mode)],false,
-          preferences.accelerationAllowed(),preferences.fallbackRejectedFor(profile.defaultRenderer,mode),
-          preferences.disabledActions)
-        actions.add(desktopActionNames[ord(mode)-1])
+        discard resolveHardwareMode(hardwareDefaults, modeNames[ord(modeLaunch)], false,
+          preferences.accelerationAllowed(), preferences.fallbackRejectedFor(profile.defaultRenderer, modeLaunch),
+          preferences.disabledActions, strictProbe=true)
+        actions.add(desktopActionNames[ord(modeLaunch) - 1])
+      except ValueError:
+        discard
+    if preferences.normalActionEnabled():
+      actions.add("Normal")
+    for mode in [modeIntel, modeNvidia, modePurePrivacy, modeTemporary]:
+      if mode notin visible: continue
+      try:
+        discard resolveHardwareMode(hardwareDefaults, modeNames[ord(mode)], false,
+          preferences.accelerationAllowed(), preferences.fallbackRejectedFor(profile.defaultRenderer, mode),
+          preferences.disabledActions, strictProbe=true)
+        actions.add(desktopActionNames[ord(mode) - 1])
       except ValueError:
         discard
     result.add(app & '\t' & actions.join(";") & "\n")
@@ -656,11 +677,21 @@ proc desktopLauncherPolicy*(entries: openArray[string]): string =
     var actions:seq[string]
     try:
       let prefs=genericPreferences(policyAnchor,policyRoot,desktop,true)
-      for mode in [modeLaunch,modeIntel,modeNvidia,modeTemporary]:
+      try:
+        discard resolveHardwareMode(hardwareDefaults,
+          admittedGenericMode(prefs,modeNames[ord(modeLaunch)]),false,
+          prefs.accelerationAllowed(),prefs.fallbackRejectedFor("opengl",modeLaunch),prefs.disabledActions,
+          strictProbe=true)
+        actions.add(desktopActionNames[ord(modeLaunch)-1])
+      except ValueError:discard
+      if prefs.normalActionEnabled():
+        actions.add("Normal")
+      for mode in [modeIntel,modeNvidia,modeTemporary]:
         try:
           discard resolveHardwareMode(hardwareDefaults,
             admittedGenericMode(prefs,modeNames[ord(mode)]),false,
-            prefs.accelerationAllowed(),prefs.fallbackRejectedFor("opengl",mode),prefs.disabledActions)
+            prefs.accelerationAllowed(),prefs.fallbackRejectedFor("opengl",mode),prefs.disabledActions,
+            strictProbe=true)
           actions.add(desktopActionNames[ord(mode)-1])
         except ValueError:discard
     except ValueError, OSError:
@@ -727,13 +758,16 @@ proc discoverySelfTest*():bool =
   if called:return false
   let defaults="LABWC_INTEL_ACCELERATION_AVAILABLE='true'\n" &
     "LABWC_NVIDIA_ACCELERATION_AVAILABLE=false\n"
+  let noGpuDefaults="LABWC_INTEL_ACCELERATION_AVAILABLE=false\n" &
+    "LABWC_NVIDIA_ACCELERATION_AVAILABLE=false\n"
   if resolveHardwareMode(defaults,"auto")!="intel" or
       resolveHardwareMode(defaults,"temporary")!="temporary" or
       resolveHardwareMode(defaults,"pure-privacy")!="pure-privacy" or
       resolveHardwareMode(defaults,"launch")!="launch" or
-      resolveHardwareMode(defaults,"nvidia",true)!="launch" or
-      resolveHardwareMode(defaults.replace("'true'","false"),"intel",true)!="launch":return false
-  for (data,mode) in [(defaults,"nvidia"),
+      resolveHardwareMode(defaults,"nvidia")!="intel" or
+      resolveHardwareMode(noGpuDefaults,"nvidia")!="launch" or
+      resolveHardwareMode(noGpuDefaults,"intel",true)!="launch":return false
+  for (data,mode) in [
       (defaults & "LABWC_INTEL_ACCELERATION_AVAILABLE=true\n","launch"),
       (defaults.replace("'true'","true false"),"auto"),
       (defaults.replace("'true'","'true"),"auto"),
@@ -742,6 +776,12 @@ proc discoverySelfTest*():bool =
     try:discard resolveHardwareMode(data,mode)
     except ValueError:refused=true
     if not refused:return false
+  for strictReject in [true, false]:
+    var refused=false
+    try:
+      discard resolveHardwareMode(defaults, "nvidia", fallbackReject = not strictReject, strictProbe = strictReject)
+    except ValueError: refused = true
+    if not refused: return false
   if genericDesktopExecutable("[Desktop Entry]\nType=Application\nExec=/usr/bin/example %F\n")!="/usr/bin/example":return false
   for source in ["Exec=example", "[Desktop Entry]\nType=Application\nExec=env FOO=bar example",
       "[Desktop Entry]\nType=Application\nExec=../example", "[Desktop Entry]\nType=Application\nExec=example\nTerminal=true"]:

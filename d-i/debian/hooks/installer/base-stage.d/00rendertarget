@@ -26,30 +26,6 @@ install -d -m 0700 "$TMP_ENV_DIR"
 host_env=$TMP_ENV_DIR/host.env
 installer_fetch_host_env "$seed_base" "$(installer_resolve_host_profile "")" "$host_env" 0600
 installer_load_data_env "$host_env"
-exact_recovery=false
-# The separate owner publishes this marker only after the pinned image is
-# activated and independently verified. Ordinary restore behavior is unchanged.
-if [ -e "$DIR_INSTALLER_RUNTIME_STATE/deployment-personal.exact" ] ||
-   [ -L "$DIR_INSTALLER_RUNTIME_STATE/deployment-personal.exact" ]; then
-  deployment_personal_verify_exact || installer_fatal 'invalid exact recovery input'
-  exact_recovery=true
-fi
-# Start public transfers as soon as the target exists. Bootstrap capture,
-# rendering and later APT work retain their single phase owners.
-if [ "$exact_recovery" = false ]; then
-  installer_external_prefetch_start || installer_warn 'external artifact prefetch unavailable; downloading on demand'
-  # Reconciliation includes the source delta: do not hash and parse the same
-  # previous inventory twice in the base stage.
-  installer_deployment_reconciliation_prepare || installer_warn 'optional deployment reconciliation plan unavailable'
-fi
-# The final personal package database is not a debootstrap package cohort.
-# Preserve the prior native bootstrap acquisition evidence on a personal hit.
-if ! external_private_file "$DIR_INSTALLER_RUNTIME_STATE/deployment-personal.restored"; then
-  installer_external_debootstrap_checkpoint "$TARGET_ROOT" capture "${INSTALLER_SUITE:-}" ||
-    installer_warn 'optional external bootstrap cache capture failed'
-  installer_offline_capture_target_packages "$TARGET_ROOT" bootstrap ||
-    installer_warn 'optional native bootstrap package inventory capture failed'
-fi
 prepare_context 29 prepare_account_snapshot
 installer_prepare_late_account_env "$seed_base" "$TMP_ENV_DIR/account.env"
 installer_load_data_env "$TMP_ENV_DIR/account.env"
@@ -84,37 +60,6 @@ for snapshot in host account layout; do
 done
 cp "$runtime/bootstrap/payload.ready" "$work/identity"
 cp "$runtime/bootstrap/payload.manifest" "$work/inputs/payload.manifest"
-# Only a real, completed restored base is eligible for namespace reuse.
-# The receipt is private current-install evidence, never imported from
-# external media or inferred from a historical package inventory.
-if [ "$exact_recovery" = false ] &&
-   deployment_root=$(external_cache_mount_root) &&
-   deployment_key=$(deployment_compatibility_key) &&
-   external_private_file "$DIR_INSTALLER_RUNTIME_STATE/deployment-base.complete" &&
-   external_private_file "$DIR_INSTALLER_RUNTIME_STATE/deployment-base.restored" &&
-   [ "$(cat "$DIR_INSTALLER_RUNTIME_STATE/deployment-base.complete")" = "$INSTALLER_RELEASE_ID" ] &&
-   [ "$(cat "$DIR_INSTALLER_RUNTIME_STATE/deployment-base.restored")" = "$INSTALLER_RELEASE_ID" ] &&
-   [ ! -e "$DIR_INSTALLER_RUNTIME_STATE/deployment-base.running" ] &&
-   [ ! -L "$DIR_INSTALLER_RUNTIME_STATE/deployment-base.running" ] &&
-   deployment_previous=$(deployment_reconciliation_reference "$deployment_root" "$deployment_key"); then
-  deployment_previous_digest=${deployment_previous##*/}
-  external_digest_valid "$deployment_previous_digest" ||
-    installer_fatal 'invalid restored deployment inventory identity'
-  printf 'deployment-restored-v1 %s %s\n' "$INSTALLER_RELEASE_ID" "$deployment_previous_digest" \
-    >"$work/inputs/deployment-restored"
-  if external_private_file "$DIR_INSTALLER_RUNTIME_STATE/deployment-personal.restored"; then
-    printf 'deployment-personal-v1 %s %s\n' "$INSTALLER_RELEASE_ID" "$deployment_previous_digest" \
-      >"$work/inputs/deployment-personal"
-  fi
-fi
-# Restore only authenticated, unchanged public objects into private inputs.
-# A missing pack is optional; uncertain helper termination is not.
-if [ "$exact_recovery" = true ] || installer_deployment_assets_restore "$work"; then :; else
-  deployment_assets_status=$?
-  [ "$deployment_assets_status" -ne 76 ] ||
-    installer_fatal_status "$deployment_assets_status" 'public asset restore outcome unknown'
-  installer_warn 'optional public deployment asset restoration unavailable'
-fi
 cp "$source_root/$(installer_repo_file_value scripts/common/render.pl)" "$work/render.pl"
 # Keep the selected placeholder ownership index in installer-only
 # bootstrap state.  finish-install uses it for exact owner/source/phase
@@ -248,16 +193,14 @@ prepare_run_logged 'payload copied; rendering target assets with base-system Per
   --perl-assets "$(installer_repo_file_value catalog/compiled/shared-perl-assets.tsv)" \
   --profile-assets "$(installer_repo_file_value catalog/compiled/profile-assets.tsv)" \
   --perl-root "$DIR_PERL5_SITE_PERL" --family "$INSTALLER_HOST_VARIANT" --snapshots "$snapshots" \
-  --recovery "$exact_recovery"
+  --recovery false
 LC_ALL=C awk -F '\t' -v phase="${INSTALLER_PHASE:-base-stage}" '
   NF != 3 { exit 1 }
   { printf "%s\t%s\tplain\t%s\t%s\n", $2, $1, phase, $3 }
 ' "$work/inputs/published-assets.tsv" >"$work/inputs/published-ownership.tsv"
 chmod 0600 "$work/inputs/published-ownership.tsv"
 prepare_context 208 commit_target_ownership
-if [ "$exact_recovery" = false ]; then
-  installer_target_ownership_import "$work/inputs/published-ownership.tsv"
-fi
+installer_target_ownership_import "$work/inputs/published-ownership.tsv"
 prepare_context 210 publish_target_render_ready
 mv -T -- "$work" "$stage"
 cp "$stage/identity" "${FILE_INSTALLER_TARGET_RENDER_READY}.tmp"

@@ -44,7 +44,8 @@ export PATH
 INSTALLER_RUNTIME_DIR=/runtime
 INSTALLER_SOURCE_ROOT=/seed
 INSTALLER_CMDLINE=
-export INSTALLER_RUNTIME_DIR INSTALLER_SOURCE_ROOT INSTALLER_CMDLINE
+INSTALLER_HOST_PROFILE_ENV_NAME=btrfs-de-p15s
+export INSTALLER_RUNTIME_DIR INSTALLER_SOURCE_ROOT INSTALLER_CMDLINE INSTALLER_HOST_PROFILE_ENV_NAME
 . /seed/scripts/common/bootstrap.sh
 bootstrap_source_common_lib /seed
 bootstrap_source_common_support_libs /seed /support target fetch ssh
@@ -57,7 +58,7 @@ ACCOUNT_HOME=/home/desktop
 case "${FETCH_OVERRIDE:-}" in
   fail) fetch_hook_file() { return 37; } ;;
   empty) fetch_hook_file() { : > "$2"; } ;;
-  symlink) fetch_hook_file() { ln -s /git_ed25519 "$2"; } ;;
+  symlink) fetch_hook_file() { ln -s /runtime/state/usb-secrets/git_ed25519 "$2"; } ;;
   directory) fetch_hook_file() { mkdir "$2"; } ;;
 esac
 mount() {
@@ -139,12 +140,22 @@ class InstallerSSHBoundaryTests(unittest.TestCase):
         for source in (SEED / "scripts/late/ssh").iterdir():
             if source.is_file():
                 shutil.copy2(source, cls.base / "seed/scripts/late/ssh" / source.name)
-        (cls.base / "preseed.env").write_text("PRESEED_GIT_SSH_PASSPHRASE='Fixture-Only-Secret!42'\n")
-        (cls.base / "preseed.env").chmod(0o600)
+        state_dir = cls.base / "runtime/state"
+        state_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        state_dir.chmod(0o700)
+        usb_secrets = state_dir / "usb-secrets"
+        usb_secrets.mkdir(mode=0o700)
+        usb_secrets.chmod(0o700)
+        (usb_secrets / ".profile").write_text("btrfs-de-p15s\n")
+        (usb_secrets / ".profile").chmod(0o600)
+        (usb_secrets / ".ready").write_text("ready\n")
+        (usb_secrets / ".ready").chmod(0o600)
+        (usb_secrets / "preseed.env").write_text("PRESEED_GIT_SSH_PASSPHRASE='Fixture-Only-Secret!42'\n")
+        (usb_secrets / "preseed.env").chmod(0o600)
         for name, text in (("git_ed25519", "encrypted-key-fixture\n"),
                            ("git_ed25519.pub", "ssh-ed25519 Zml4dHVyZQ== fixture\n")):
-            (cls.base / name).write_text(text)
-            (cls.base / name).chmod(0o600)
+            (usb_secrets / name).write_text(text)
+            (usb_secrets / name).chmod(0o600)
         target = cls.base / "target"
         make_chroot(target)
         copy_binary(target, "/usr/bin/env")
@@ -225,7 +236,7 @@ class InstallerSSHBoundaryTests(unittest.TestCase):
                 source = self.root / "seed/scripts/late/ssh" / name
                 original = source.read_bytes()
                 source.unlink()
-                shutil.rmtree(self.root / "runtime", ignore_errors=True)
+                shutil.rmtree(self.root / "runtime/bootstrap", ignore_errors=True)
                 result = self.call()
                 source.write_bytes(original)
                 self.assertNotEqual(result.returncode, 0)

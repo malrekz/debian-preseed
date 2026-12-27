@@ -3,8 +3,8 @@
   "execution": "UNEXECUTED source/failure-injection cases; static inspection only",
   "cases": [
     {
-      "id": "private-initrd-enrollment",
-      "given": "Provider token in actual installer /preseed.env",
+      "id": "private-usb-secrets-enrollment",
+      "given": "Provider token in staged USB artifact partition preseed.env",
       "expect": "Restricted reader and private temporary stdin/file transport; initial registration belongs only to installer setup; no token in argv, logs, receipt, catalog or target controller."
     },
     {

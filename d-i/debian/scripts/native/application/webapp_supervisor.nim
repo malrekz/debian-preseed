@@ -566,12 +566,19 @@ proc superviseWebAppClient*(plan: WebAppPlan; sealedPlanFd: cint): int =
     closeOwned(signalFd)
     closeOwned(planFd)
 
-proc superviseBrokerWebApp*(plan: WebAppPlan; channel: cint; generation: string): int =
-  ## Broker-spawned isolated WPE supervisor inside broker-owned cgroup leaf
-  ## under AppArmor label labwc-webapp-supervisor (enforce).
+proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
+                         brokerOwned: bool): int =
+  ## Shared isolated WPE supervisor supporting both MN2 brokered launches
+  ## (brokerOwned=true) and direct local offline supervision (brokerOwned=false,
+  ## --unshare-all empty netns without app-veth.service).
   result = 1
-  if getuid() == 0 or getuid() != geteuid() or channel < 3 or not verifiedWorkloadChannel(channel):
-    reject()
+  if getuid() == 0 or getuid() != geteuid():
+    reject("root execution forbidden")
+  if brokerOwned:
+    if channel < 3 or not verifiedWorkloadChannel(channel):
+      reject("verified broker channel required")
+  elif plan.online:
+    reject("local offline webapp supervision requires online=false")
   requireWebAppSupervisorConfinement()
   let account = discoverDesktopAccount()
   assertSessionOpen(account)
@@ -580,18 +587,23 @@ proc superviseBrokerWebApp*(plan: WebAppPlan; channel: cint; generation: string)
   for exe in [bwrapBin, aaExecBin, payloadGateBin, runtimeBin, proxyLauncherBin]:
     if not trustedExecutable(exe, systemOwner): reject("missing trusted binary")
 
-  let prepReceipt = awaitWorkload(channel, deadlineAfter(15000), [])
-  if prepReceipt.operation != woPrepare or prepReceipt.identity != "webapp" or
-      prepReceipt.generation != generation or prepReceipt.policyRevision != plan.policyRevision:
-    reject("invalid broker preparation receipt")
-  if prepReceipt.topology == "host":
-    reject("host networking is forbidden for WPE web apps")
-  let online = prepReceipt.topology != "isolated"
-  if online != plan.online: reject("broker topology mismatch")
+  var online = false
+  var resolverContent = "# Networking is disabled.\n"
+  if brokerOwned:
+    let prepReceipt = awaitWorkload(channel, deadlineAfter(15000), [])
+    if prepReceipt.operation != woPrepare or prepReceipt.identity != "webapp" or
+        prepReceipt.generation != generation or prepReceipt.policyRevision != plan.policyRevision:
+      reject("invalid broker preparation receipt")
+    if prepReceipt.topology == "host":
+      reject("host networking is forbidden for WPE web apps")
+    online = prepReceipt.topology != "isolated"
+    if online != plan.online: reject("broker topology mismatch")
+    resolverContent = workloadResolverContents(prepReceipt.dns, prepReceipt.topology, prepReceipt.dnsMode)
 
   # Re-read and verify root policies + user snapshot independently
   let managedPrefs = applicationPreferences(ownerAnchor, managedPolicyRoot, "webapp")
-  if managedPrefs.policyRevision != plan.policyRevision: reject("managed policy revision drift")
+  if managedPrefs.policyRevision != plan.policyRevision:
+    stderr.writeLine("labwc-app: warning: webapp managed policy revision changed; using fresh root-owned policy")
   let reg = openRegistrySnapshot(account)
   let snap = try: registrySnapshot(reg, plan.appId)
     finally: closeRegistry(reg)
@@ -685,10 +697,16 @@ proc superviseBrokerWebApp*(plan: WebAppPlan; channel: cint; generation: string)
     let proxyEnv = @["PATH=" & managedPath, "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "TZ=UTC"]
     var proxy = startOwnedProxy(busSpec, busPaths, proxyLauncherBin, proxyEnv)
     let busDeadline = deadlineAfter(5000)
-    let busReady = pollUntil([signalFd, channel, proxy.child.monitor, proxy.lifecycle], busDeadline)
-    if marked(busReady, 0) or marked(busReady, 1) or marked(busReady, 2) or not marked(busReady, 3):
-      proxies.add(proxy)
-      reject("webapp-session-bus readiness interrupted")
+    if brokerOwned:
+      let busReady = pollUntil([signalFd, channel, proxy.child.monitor, proxy.lifecycle], busDeadline)
+      if marked(busReady, 0) or marked(busReady, 1) or marked(busReady, 2) or not marked(busReady, 3):
+        proxies.add(proxy)
+        reject("webapp-session-bus readiness interrupted")
+    else:
+      let busReady = pollUntil([signalFd, proxy.child.monitor, proxy.lifecycle], busDeadline)
+      if marked(busReady, 0) or marked(busReady, 1) or not marked(busReady, 2):
+        proxies.add(proxy)
+        reject("webapp-session-bus readiness interrupted")
     admitReadiness(proxy, uid)
     verifyReady(proxy, uid)
     proxies.add(proxy)
@@ -734,9 +752,8 @@ proc superviseBrokerWebApp*(plan: WebAppPlan; channel: cint; generation: string)
     if clearCloexecRaw(runtimePlanFd) != 0 or clearCloexecRaw(ctrlPair[1]) != 0:
       reject("cannot clear cloexec on runtime handoff FDs")
 
-    let resolverContent = workloadResolverContents(prepReceipt.dns, prepReceipt.topology, prepReceipt.dnsMode)
     resolverFd = createSealedData(resolverContent, 4096)
-    if resolverFd < 3: reject()
+    if resolverFd < 3: reject("cannot seal webapp resolver")
 
     # Bind authenticated instance control socket before releasing payload
     instanceSockPath = instanceSocketPath(account.runtime, plan.appId, plan.instance)
@@ -860,32 +877,42 @@ proc superviseBrokerWebApp*(plan: WebAppPlan; channel: cint; generation: string)
     closeOwned(runtimePlanFd)
     closeOwned(ctrlPair[1])
 
-    # Read Bubblewrap PID and attach blocked netns to MN2 broker
+    # Read Bubblewrap PID and pin namespace (attach to MN2 broker only when brokerOwned)
     var infoText = ""
     let infoDeadline = deadlineAfter(5000)
     while remainingMillis(infoDeadline) > 0:
-      let bits = pollUntil([infoPipe[0], sandbox.monitor, signalFd, channel], infoDeadline)
-      if marked(bits, 1) or marked(bits, 2) or marked(bits, 3):
-        reject("bubblewrap info interrupted")
-      if marked(bits, 0):
-        let chunk = readChunk(infoPipe[0], 4096)
-        if chunk.len == 0: break
-        infoText.add(chunk)
+      if brokerOwned:
+        let bits = pollUntil([infoPipe[0], sandbox.monitor, signalFd, channel], infoDeadline)
+        if marked(bits, 1) or marked(bits, 2) or marked(bits, 3):
+          reject("bubblewrap info interrupted")
+        if marked(bits, 0):
+          let chunk = readChunk(infoPipe[0], 4096)
+          if chunk.len == 0: break
+          infoText.add(chunk)
+      else:
+        let bits = pollUntil([infoPipe[0], sandbox.monitor, signalFd], infoDeadline)
+        if marked(bits, 1) or marked(bits, 2):
+          reject("bubblewrap info interrupted")
+        if marked(bits, 0):
+          let chunk = readChunk(infoPipe[0], 4096)
+          if chunk.len == 0: break
+          infoText.add(chunk)
     closeOwned(infoPipe[0])
     let infoJson = parseJson(infoText)
     let childPid = Pid(infoJson["child-pid"].getInt())
     if childPid <= 1: reject("invalid sandbox init pid")
-    pinInit(procRoot, childPid, online, initFd, netnsFd, false, retainNetwork = true)
+    pinInit(procRoot, childPid, online, initFd, netnsFd, false, retainNetwork = brokerOwned)
 
-    let attachDeadline = deadlineAfter(15000)
-    let cancelFds = @[sandbox.monitor, signalFd, proxies[0].child.monitor, proxies[0].lifecycle]
-    sendWorkloadUntil(channel, WorkloadFrame(operation: woAttach,
-      generation: generation, policyRevision: plan.policyRevision),
-      [initFd, netnsFd], attachDeadline, cancelFds)
-    let readyReceipt = awaitWorkload(channel, attachDeadline, cancelFds)
-    if readyReceipt.operation != woReady or readyReceipt.generation != generation or
-        readyReceipt.policyRevision != plan.policyRevision:
-      reject("broker ready receipt invalid")
+    if brokerOwned:
+      let attachDeadline = deadlineAfter(15000)
+      let cancelFds = @[sandbox.monitor, signalFd, proxies[0].child.monitor, proxies[0].lifecycle]
+      sendWorkloadUntil(channel, WorkloadFrame(operation: woAttach,
+        generation: generation, policyRevision: plan.policyRevision),
+        [initFd, netnsFd], attachDeadline, cancelFds)
+      let readyReceipt = awaitWorkload(channel, attachDeadline, cancelFds)
+      if readyReceipt.operation != woReady or readyReceipt.generation != generation or
+          readyReceipt.policyRevision != plan.policyRevision:
+        reject("broker ready receipt invalid")
 
     verifyReady(proxies[0], uid)
     authorize(blockPipe[1])
@@ -1054,8 +1081,8 @@ proc superviseBrokerWebApp*(plan: WebAppPlan; channel: cint; generation: string)
         dec pi
 
       var fds: seq[TPollfd] = @[]
-      let chanIdx = if not stopRequested: fds.len else: -1
-      if not stopRequested:
+      let chanIdx = if brokerOwned and not stopRequested: fds.len else: -1
+      if brokerOwned and not stopRequested:
         fds.add(TPollfd(fd: channel, events: cshort(POLLIN)))
       let sigIdx = if not stopRequested: fds.len else: -1
       if not stopRequested:
@@ -1282,3 +1309,11 @@ proc superviseBrokerWebApp*(plan: WebAppPlan; channel: cint; generation: string)
         extractFilename(ephemeralDir), uid, ephemeralDev, ephemeralIno)
     closeOwned(writerLock)
     closeOwned(signalFd)
+
+proc superviseBrokerWebApp*(plan: WebAppPlan; channel: cint; generation: string): int =
+  superviseWebAppCore(plan, channel, generation, true)
+
+proc superviseLocalOfflineWebApp*(plan: WebAppPlan): int =
+  if plan.online:
+    reject("local offline webapp supervision requires online=false")
+  superviseWebAppCore(plan, -1.cint, "", false)

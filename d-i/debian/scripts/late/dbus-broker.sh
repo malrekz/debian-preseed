@@ -139,9 +139,6 @@ render_dbus_target_asset() {
 
 repair_target_dbus_broker_packages() {
   require_in_target "dbus-broker package repair"
-  if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
-    installer_deployment_late_requests_record dbus-broker dbus-broker dbus-user-session dbus-bin dbus-system-bus-common dbus-session-bus-common || exit 1
-  fi
 
   prepare_target_volatile_dirs_for_apt
   run_in_target "install dbus-broker target packages" \
@@ -385,9 +382,6 @@ stage_target_atomic_unit_symlink() (
   link_destination=$2
   [ ! -d "$link_destination" ] || { installer_fatal "systemd link is a directory: $link_destination"; exit 1; }
   if [ -L "$link_destination" ] && [ "$(readlink "$link_destination")" = "$link_source" ]; then
-    if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
-      installer_target_ownership_record "$link_source" "${link_destination#"$TARGET_ROOT"}" unit-link 0777 || exit 1
-    fi
     exit 0
   fi
   link_work=$(mktemp -d "$(dirname "$link_destination")/.installer-link.XXXXXX") || exit 1
@@ -397,9 +391,6 @@ stage_target_atomic_unit_symlink() (
   trap 'exit 143' TERM
   ln -s "$link_source" "$link_work/link" || exit 1
   mv -fT -- "$link_work/link" "$link_destination" || exit 1
-  if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
-    installer_target_ownership_record "$link_source" "${link_destination#"$TARGET_ROOT"}" unit-link 0777 || exit 1
-  fi
 )
 
 stage_target_systemd_unit_enabled() (

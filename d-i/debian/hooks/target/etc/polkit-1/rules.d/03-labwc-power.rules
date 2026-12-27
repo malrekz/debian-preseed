@@ -22,6 +22,17 @@
         if (action.id === "org.scx.loader.manage-schedulers") {
             return isRoot(subject) ? polkit.Result.YES : polkit.Result.NO;
         }
+        // Timeshift GTK runs from a transient systemd user service; require
+        // interactive sudo authentication regardless of active-seat tagging.
+        if (action.id === "org.labwc.timeshift-gtk") {
+            if (isRoot(subject)) {
+                return polkit.Result.YES;
+            }
+            if (!subject.isInGroup(ADMIN_GROUP)) {
+                return polkit.Result.NO;
+            }
+            return polkit.Result.AUTH_ADMIN;
+        }
         if (action.id !== "org.freedesktop.policykit.exec") {
             return polkit.Result.NOT_HANDLED;
         }

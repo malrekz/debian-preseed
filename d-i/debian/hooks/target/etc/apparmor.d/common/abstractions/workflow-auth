@@ -45,6 +45,7 @@ __INSTALLER_PATH_DIR_ROOT_HOME__/ r,
 
 # The daemon performs authentication; the broker can only request its declared
 # action and relay the agent conversation over the system bus.
-dbus (send, receive) bus=system peer=(name=org.freedesktop.PolicyKit1),
+dbus (send) bus=system peer=(name=org.freedesktop.PolicyKit1),
+dbus (receive) bus=system path=/org/freedesktop/PolicyKit1{,/**} peer=(label=unconfined),
 dbus (send, receive) bus=system peer=(name=org.freedesktop.DBus),
 dbus (receive) bus=system interface=org.freedesktop.PolicyKit1.AuthenticationAgent,

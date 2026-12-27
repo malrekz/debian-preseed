@@ -237,6 +237,10 @@ profile labwc-tomat-dispatch flags=(attach_disconnected, mediate_deleted) {
   __INSTALLER_PATH_DIR_USR_SHARE__/applications/*.desktop r,
   __INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/applications/ r,
   __INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/applications/*.desktop r,
+  # tomatPreferences verifies installed managed break-app executables with stat().
+  __INSTALLER_PATH_DIR_USR__/bin/{,**} r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/{,**} r,
+  __INSTALLER_PATH_DIR_OPT__/{,**} r,
   owner @{HOME}/ r,
   __INSTALLER_PATH_DIR_RUN__/ r,
   __INSTALLER_PATH_DIR_RUN_USER__/ r,
@@ -263,7 +267,10 @@ profile labwc-tomat-dispatch flags=(attach_disconnected, mediate_deleted) {
 profile labwc-tomat-surface __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-tomat-surface flags=(attach_disconnected, mediate_deleted) {
   # Read-only GTK4 settings; the separately supplied overlay CSS is still
   # the only overlay-specific theme input. No launcher or write authority.
+  / r,
+  __INSTALLER_PATH_DIR_ETC__/ssl/openssl.cnf.d/{,*.cnf} r,
   __INSTALLER_PATH_DIR_ETC__/xdg/gtk-4.0/{,settings.ini} r,
+  owner @{HOME}/.config/ r,
   owner @{HOME}/.config/gtk-4.0/{,settings.ini} r,
   owner @{PROC}/@{pid}/cmdline r,
   #include <abstractions/base>
@@ -277,6 +284,7 @@ profile labwc-tomat-surface __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-tomat
   owner __INSTALLER_PATH_DIR_DEV__/shm/** rwkl,
   unix (create, connect, send, receive, shutdown, getattr, getopt, setopt) type=stream,
   dbus (send, receive) bus=session,
+  signal (send, receive) peer=labwc-tomat-surface,
   signal (receive) peer={unconfined,labwc-tomat-overlay},
   signal (send) set=(chld) peer=labwc-tomat-overlay,
   deny network inet,

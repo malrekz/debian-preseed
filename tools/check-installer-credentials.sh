@@ -1,26 +1,26 @@
 #!/bin/sh
 # Check trusted installer credentials without printing any values.
-# Usage: sh tools/check-installer-credentials.sh [env-file [cmdline-file]]
+# Usage: sh tools/check-installer-credentials.sh <preseed.env-path> [cmdline-file]
 # Unexecuted diagnostic source; the isolation guard prohibits execution. The
-# preseed credential input has no chmod requirement; private asset checks retain
-# their own mode policy. Never run on the development host or with -x.
+# preseed credential input comes from the USB artifact partition secrets folder;
+# private asset checks retain their own mode policy. Never run on the development host or with -x.
 set +x
 set +v
 set -eu
 umask 077
 /usr/bin/python3 -I -B /workspace/repository/tools/isolation.py
-if [ "$#" -gt 2 ]; then
-  printf 'usage: %s [env-file [cmdline-file]]\n' "${0##*/}" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+  printf 'usage: %s <preseed.env-path> [cmdline-file]\n' "${0##*/}" >&2
   exit 2
 fi
 check_repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-# Load only the shared definitions this offline diagnostic needs. It does not
+# Load only the shared definitions this diagnostic needs. It does not
 # initialize installer bootstrap or download a payload.
 # shellcheck disable=SC1091
 . "$check_repo/d-i/debian/scripts/common/credentials.sh"
 # shellcheck disable=SC1091
 . "$check_repo/d-i/debian/scripts/common/modules/credentials-probes.sh"
-INSTALLER_PRESEED_ENV_FILE=${1:-/preseed.env}
+INSTALLER_PRESEED_ENV_FILE=$1
 INSTALLER_CMDLINE_FILE=${2:-/proc/cmdline}
 unset INSTALLER_CMDLINE INSTALLER_CMDLINE_CACHE INSTALLER_CMDLINE_CACHE_READY
 if [ ! -r "$INSTALLER_CMDLINE_FILE" ]; then
@@ -53,7 +53,7 @@ for check_key in root_password primary_user primary_password primary_gpg_passphr
   netcfg/wireless_wpa fruux_username fruux_password crowdsec_token tailscale_authkey \
   telegram_chat_id telegram_api_key ntfy_topic ntfy_access_token cf_r2_access_key cf_r2_secret_key obs_username obs_password
 do
-  check_source=initrd-env
+  check_source=usb-secrets-env
   if preseed_env_cmdline_secret_allowed "$check_key" && check_cmdline_value "$check_key"; then
     check_source=kernel-cmdline
     check_value=$check_cmdline_value

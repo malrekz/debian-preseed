@@ -313,14 +313,6 @@ disk_mmcblk() {
   [ "$MMC_BASE_CACHE" = true ]
 }
 
-is_reserved_partname() {
-  upper=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
-  case "$upper" in
-    DEBIAN_CACHE|DEBIAN_CACHE_*|DEBIAN_SECRETS|DEBIAN_SECRETS_*) return 0 ;;
-  esac
-  return 1
-}
-
 sysfs_is_external_bus() (
   current=$(readlink -f "$1" 2>/dev/null || printf '%s' "$1")
   depth=0
@@ -357,63 +349,15 @@ sysfs_is_external_bus() (
   exit 1
 )
 
-uevent_has_reserved_partname() {
-  [ -r "$1" ] || return 1
-  while IFS= read -r entry; do
-    case "$entry" in
-      PARTNAME=*)
-        if is_reserved_partname "${entry#PARTNAME=}"; then
-          return 0
-        fi
-        ;;
-    esac
-  done <"$1"
-  return 1
-}
-
-blkid_has_reserved_label() {
-  command -v blkid >/dev/null 2>&1 || return 1
-  blkid_dev=/dev/${1##*/}
-  [ -b "$blkid_dev" ] || return 1
-  blkid_raw=$(blkid "$blkid_dev" 2>/dev/null || true)
-  [ -n "$blkid_raw" ] || return 1
-  blkid_labels=$(printf '%s\n' "$blkid_raw" | LC_ALL=C awk '
-    {
-      line=$0
-      sub(/^[^:]*:[ \t]*/, "", line)
-      while (match(line, /(LABEL|PARTLABEL)="[^"]*"/)) {
-        token=substr(line, RSTART, RLENGTH)
-        eq=index(token, "=")
-        print substr(token, eq+2, length(token)-eq-2)
-        line=substr(line, RSTART+RLENGTH)
-      }
-    }
-  ' 2>/dev/null || true)
-  while IFS= read -r blkid_label; do
-    [ -n "$blkid_label" ] || continue
-    if is_reserved_partname "$blkid_label"; then
-      return 0
-    fi
-  done <<EOF
-$blkid_labels
-EOF
-  return 1
-}
-
-disk_is_external_or_reserved() {
+disk_is_external_media() {
   base=$(readlink -f "$1" 2>/dev/null || printf '%s' "$1")
   if sysfs_is_external_bus "$base"; then
     return 0
   fi
-  if uevent_has_reserved_partname "$base/uevent" || blkid_has_reserved_label "$base"; then
+  removable=$(read_first_line "$base/removable" 2>/dev/null || printf '')
+  if [ "$removable" = 1 ]; then
     return 0
   fi
-  for child in "$base/"*; do
-    [ -f "$child/partition" ] || continue
-    if uevent_has_reserved_partname "$child/uevent" || blkid_has_reserved_label "$child"; then
-      return 0
-    fi
-  done
   return 1
 }
 
@@ -428,7 +372,7 @@ disk_nvme() {
   for dev_path in "$(block_sys_root)"/nvme*n*; do
     [ -d "$dev_path" ] || continue
     is_nvme_base "${dev_path##*/}" || continue
-    disk_is_external_or_reserved "$dev_path" && continue
+    disk_is_external_media "$dev_path" && continue
     NVME_BASE_CACHE=true
     break
   done
@@ -445,15 +389,15 @@ disk_nvme_controller() {
         pci_ctrl_path="$(pci_devices_root)/$pci_name"
         sysfs_is_external_bus "$pci_ctrl_path" && continue
         # If namespaces are already enumerated under this NVMe controller and
-        # every namespace belongs to reserved DEBIAN_CACHE/DEBIAN_SECRETS media,
-        # do not treat the controller as an internal installation target.
+        # every namespace belongs to external removable media, do not treat
+        # the controller as an internal installation target.
         ctrl_has_ns=false
         ctrl_has_internal_ns=false
         for ns_path in "$pci_ctrl_path"/nvme/nvme*/nvme*n*; do
           [ -d "$ns_path" ] || continue
           is_nvme_base "${ns_path##*/}" || continue
           ctrl_has_ns=true
-          if ! disk_is_external_or_reserved "$ns_path"; then
+          if ! disk_is_external_media "$ns_path"; then
             ctrl_has_internal_ns=true
             break
           fi
@@ -492,7 +436,7 @@ disk_fixed_baremetal() {
     case "$removable" in
       1) continue ;;
     esac
-    disk_is_external_or_reserved "$dev_path" && continue
+    disk_is_external_media "$dev_path" && continue
     return 0
   done
   return 1

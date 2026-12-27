@@ -1240,20 +1240,11 @@ prepare_install_volatile_dirs
 
 write_target_fstab
 write_partman_fstab_cache
-# Discover a deployment only against the exact persistent role set. This
-# must not mutate the freshly formatted target or block a cache miss.
-if command -v installer_deployment_layout_preflight >/dev/null 2>&1; then
-  (
-    set -- root:btrfs root-home:btrfs srv:btrfs usr-local:btrfs var-spool:btrfs \
-      home:btrfs home-documents:btrfs home-downloads:btrfs home-public:btrfs \
-      home-pictures:btrfs home-workspace:btrfs opt:btrfs data:xfs pool:xfs boot:ext4
-    if layout_syncthing_home_enabled; then set -- "$@" home-syncthing:btrfs; fi
-    installer_deployment_layout_preflight "$@"
-  ) || {
-    layout_status=$?
-    [ "$layout_status" -ne 76 ] || fatal 'mounted deployment roles differ from the frozen recovery layout'
-    log_warn 'optional deployment layout discovery unavailable'
-  }
+# Optional immediate post-partitioning restore from USB artifact snapshot.
+# A missing snapshot logs info and seamlessly continues normal online install.
+if command -v installer_usb_snapshot_try_restore >/dev/null 2>&1; then
+  installer_usb_snapshot_try_restore btrfs ||
+    fatal 'USB snapshot restore failed after partitioning'
 fi
 : >"$LAYOUT_DONE_STAMP"
 log_info "Wrote storage layout completion stamp at ${LAYOUT_DONE_STAMP}"
@@ -1651,21 +1642,9 @@ f2fs_prepare_volatile_dirs
 
 f2fs_write_target_fstab
 f2fs_write_partman_fstab_cache
-if command -v installer_deployment_layout_preflight >/dev/null 2>&1; then
-  (
-    set -- root:f2fs boot:ext4
-    if [ -n "${DEV_PART_HOME:-}" ] && [ "${DEV_PART_HOME_MB:-0}" -gt 0 ]; then
-      set -- "$@" home:f2fs
-    fi
-    if [ -n "${DEV_PART_POOL:-}" ] && [ "$DEV_PART_POOL_MB" -gt 0 ]; then
-      set -- "$@" pool:ext4
-    fi
-    installer_deployment_layout_preflight "$@"
-  ) || {
-    layout_status=$?
-    [ "$layout_status" -ne 76 ] || fatal 'mounted deployment roles differ from the frozen recovery layout'
-    log_warn 'optional deployment layout discovery unavailable'
-  }
+if command -v installer_usb_snapshot_try_restore >/dev/null 2>&1; then
+  installer_usb_snapshot_try_restore f2fs ||
+    fatal 'USB snapshot restore failed after partitioning'
 fi
 : >"$LAYOUT_DONE_STAMP"
 log_info "Wrote storage layout completion stamp at ${LAYOUT_DONE_STAMP}"

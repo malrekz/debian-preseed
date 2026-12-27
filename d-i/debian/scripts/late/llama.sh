@@ -409,63 +409,37 @@ llama_target_model_is_valid() {
   return 0
 }
 
-llama_target_copy_cached() (
-  expected=$1; destination=$2; maximum=$3
-  stage=${AI_CACHE_STAGE:-}
-  [ -n "$stage" ] || exit 1
-  [ -f "$stage/objects/$expected" ] && [ ! -L "$stage/objects/$expected" ] || exit 1
-  python3 "$target_archive_helper_path" --restore-cached "$stage/objects/$expected" \
-    "$expected" "$destination" "$maximum"
-)
-
 llama_target_download_model() {
   final_model=$1
   model_tmp="${LLAMA_MODEL_DIR}/.${LLAMA_DEFAULT_MODEL}.tmp.$$"
 
   rm -f -- "$model_tmp"
-  model_cache_hit=false
-  if llama_target_copy_cached "$LLAMA_MODEL_SHA256" "$model_tmp" 17179869184; then
-    model_cache_hit=true
-  else
-    [ "${AI_CACHE_MODE:-online}" != offline ] ||
-      llama_fatal "required verified offline model unavailable"
-    curl --disable \
-      --fail \
-      --location \
-      --silent \
-      --show-error \
-      --proto '=https' \
-      --proto-redir '=https' \
-      --retry "$LLAMA_DOWNLOAD_RETRIES" \
-      --retry-all-errors \
-      --retry-max-time "$LLAMA_DOWNLOAD_MAX_TIME_SECONDS" \
-      --connect-timeout "$LLAMA_DOWNLOAD_CONNECT_TIMEOUT_SECONDS" \
-      --max-time "$LLAMA_DOWNLOAD_MAX_TIME_SECONDS" \
-      --max-filesize 17179869184 --output "$model_tmp" \
-      "$LLAMA_DOWNLOAD_URL" ||
-      llama_fatal "failed to download configured GGUF model: $LLAMA_DOWNLOAD_URL"
-  
-  fi
+  curl --disable \
+    --fail \
+    --location \
+    --silent \
+    --show-error \
+    --proto '=https' \
+    --proto-redir '=https' \
+    --retry "$LLAMA_DOWNLOAD_RETRIES" \
+    --retry-all-errors \
+    --retry-max-time "$LLAMA_DOWNLOAD_MAX_TIME_SECONDS" \
+    --connect-timeout "$LLAMA_DOWNLOAD_CONNECT_TIMEOUT_SECONDS" \
+    --max-time "$LLAMA_DOWNLOAD_MAX_TIME_SECONDS" \
+    --max-filesize 17179869184 --output "$model_tmp" \
+    "$LLAMA_DOWNLOAD_URL" ||
+    llama_fatal "failed to download configured GGUF model: $LLAMA_DOWNLOAD_URL"
 
   if ! llama_target_model_is_valid "$model_tmp"; then
     llama_fatal \
       "downloaded model is invalid: ${LLAMA_DEFAULT_MODEL} (bytes=${model_validation_bytes}, magic=${model_validation_magic}, reason=${model_validation_failure})"
   fi
-  if [ "$model_cache_hit" = false ]; then
-    actual_sha256=$(sha256sum "$model_tmp") || llama_fatal 'cannot checksum the downloaded GGUF model'
-    [ "${actual_sha256%% *}" = "$LLAMA_MODEL_SHA256" ] || llama_fatal 'downloaded GGUF model SHA-256 mismatch'
-  fi
+  actual_sha256=$(sha256sum "$model_tmp") || llama_fatal 'cannot checksum the downloaded GGUF model'
+  [ "${actual_sha256%% *}" = "$LLAMA_MODEL_SHA256" ] || llama_fatal 'downloaded GGUF model SHA-256 mismatch'
   chown "0:${llama_model_gid}" "$model_tmp"
   chmod 0640 "$model_tmp"
   mv -f "$model_tmp" "$final_model"
   model_tmp=
-  if [ -n "${AI_CACHE_STAGE:-}" ] &&
-     [ -f "$AI_CACHE_STAGE/.publish" ]; then
-    marker=model-verified
-    [ "$model_cache_hit" != true ] || marker=model-reused
-    (umask 077; printf '%s\n' "$LLAMA_MODEL_SHA256" >"$AI_CACHE_STAGE/$marker") || :
-    unset marker
-  fi
 }
 
 llama_target_prepare_model() {
@@ -477,9 +451,6 @@ llama_target_prepare_model() {
   if [ "$LLAMA_FORCE_DOWNLOAD" = 0 ] && llama_target_model_is_valid "$final_model" &&
      { reused_digest=$(sha256sum <"$final_model") && [ "${reused_digest%% *}" = "$LLAMA_MODEL_SHA256" ]; }; then
     # Existing installed models also have to match the selected pin.
-    if [ -n "${AI_CACHE_STAGE:-}" ] && [ -f "$AI_CACHE_STAGE/.publish" ]; then
-      (umask 077; printf '%s\n' "$LLAMA_MODEL_SHA256" >"$AI_CACHE_STAGE/model-verified") || :
-    fi
     chown "0:${llama_model_gid}" "$final_model"
     chmod 0640 "$final_model"
     llama_info "reusing installed model ${LLAMA_DEFAULT_MODEL} from the existing target model path"
@@ -568,44 +539,27 @@ llama_target_download_and_install_release() {
   archive_path="${llama_release_staging}/llama.tar.gz"
   extract_dir="${llama_release_staging}/extract"
 
-  release_cache_hit=false
-  if llama_target_copy_cached "$LLAMA_RELEASE_SHA256" "$archive_path" 4294967296; then
-    release_cache_hit=true
-  else
-    [ "${AI_CACHE_MODE:-online}" != offline ] ||
-      llama_fatal "required verified offline runtime archive unavailable"
-    curl --disable \
-      --fail \
-      --location \
-      --silent \
-      --show-error \
-      --proto '=https' \
-      --proto-redir '=https' \
-      --tlsv1.2 \
-      --retry "$LLAMA_DOWNLOAD_RETRIES" \
-      --retry-all-errors \
-      --retry-max-time "$LLAMA_DOWNLOAD_MAX_TIME_SECONDS" \
-      --connect-timeout "$LLAMA_DOWNLOAD_CONNECT_TIMEOUT_SECONDS" \
-      --max-time "$LLAMA_DOWNLOAD_MAX_TIME_SECONDS" \
-      --max-filesize 4294967296 --output "$archive_path" \
-      "$LLAMA_RELEASE_URL" ||
-      llama_fatal "failed to download pinned llama runtime: $LLAMA_RELEASE_URL"
-  
-    archive_sha256=$(sha256sum "$archive_path" | awk '{print $1}')
-    [ "$archive_sha256" = "$LLAMA_RELEASE_SHA256" ] ||
-      llama_fatal "downloaded llama runtime SHA-256 does not match profile policy"
-  fi
+  curl --disable \
+    --fail \
+    --location \
+    --silent \
+    --show-error \
+    --proto '=https' \
+    --proto-redir '=https' \
+    --tlsv1.2 \
+    --retry "$LLAMA_DOWNLOAD_RETRIES" \
+    --retry-all-errors \
+    --retry-max-time "$LLAMA_DOWNLOAD_MAX_TIME_SECONDS" \
+    --connect-timeout "$LLAMA_DOWNLOAD_CONNECT_TIMEOUT_SECONDS" \
+    --max-time "$LLAMA_DOWNLOAD_MAX_TIME_SECONDS" \
+    --max-filesize 4294967296 --output "$archive_path" \
+    "$LLAMA_RELEASE_URL" ||
+    llama_fatal "failed to download pinned llama runtime: $LLAMA_RELEASE_URL"
 
-  # The archive has already passed its pinned digest gate. Retain it
-  # independently of extraction and subsequent runtime installation.
-  if [ -n "${AI_CACHE_STAGE:-}" ] && [ -f "$AI_CACHE_STAGE/.publish" ]; then
-    if [ "$release_cache_hit" = true ]; then
-      (umask 077; printf '%s\n' "$LLAMA_RELEASE_SHA256" >"$AI_CACHE_STAGE/release-reused") || :
-    else
-      (install -m 0600 "$archive_path" "$AI_CACHE_STAGE/.release-partial" &&
-       mv -f "$AI_CACHE_STAGE/.release-partial" "$AI_CACHE_STAGE/release-verified") || :
-    fi
-  fi
+  archive_sha256=$(sha256sum "$archive_path" | awk '{print $1}')
+  [ "$archive_sha256" = "$LLAMA_RELEASE_SHA256" ] ||
+    llama_fatal "downloaded llama runtime SHA-256 does not match profile policy"
+
   install -d -m 0700 "$extract_dir"
   python3 "$target_archive_helper_path" \
     --archive "$archive_path" \
@@ -841,8 +795,7 @@ umask 077
 chmod 0600 "$target_profile_host"
 chown 0:0 "$target_profile_host"
 
-installer_ai_cache_run llama "$LLAMA_RELEASE_SHA256" "$LLAMA_MODEL_SHA256" \
-  "$LLAMA_MODEL_DIR/$LLAMA_DEFAULT_MODEL" true "acquire and install selected llama.cpp runtime" \
+run_in_target "acquire and install selected llama.cpp runtime" \
   "$target_helper" --target-install "$target_profile"
 
 # The archive transaction owns vendor files; the authenticated native publisher

@@ -52,33 +52,11 @@ devops_install_pinned_codex() (
     installer_error 'failed to clone codex-home over the private installer SSH identity'
     exit "$clone_status"
   fi
-  # Only the public release archive may cross the cache boundary. The
-  # private checkout and its credentials are never cache objects.
-  codex_cache_publish=false
-  if command -v installer_artifact_stage_candidate >/dev/null 2>&1; then
-    installer_external_prefetch_wait "${DEVOPS_CODEX_SHA256}" || :
-    installer_artifact_stage_candidate "$DEVOPS_CODEX_SHA256" "$clone_parent/release.input" 1073741824 || :
-    if external_artifact_directory >/dev/null; then codex_cache_publish=true; fi
-  fi
-  clone_status=0
-  (devops_install_codex_from_clone "${clone_parent#"$target_root"}/repository" "$codex_cache_publish") || clone_status=$?
-  case "$clone_status" in 76|124|125|129|130|137|143) exit "$clone_status" ;; esac
-  if [ "$codex_cache_publish" = true ]; then
-    if external_private_file "$clone_parent/release.output"; then
-      installer_artifact_publish_verified "$DEVOPS_CODEX_SHA256" "$clone_parent/release.output" 1073741824 ||
-        installer_warn 'optional Codex archive cache publication failed'
-    elif external_private_file "$clone_parent/release.reused" &&
-         [ "$(cat "$clone_parent/release.reused")" = "$DEVOPS_CODEX_SHA256" ]; then
-      installer_ai_retain_used "$DEVOPS_CODEX_SHA256" 1073741824 || :
-    fi
-  fi
-  exit "$clone_status"
+  devops_install_codex_from_clone "${clone_parent#"$target_root"}/repository"
 )
 
 devops_install_codex_from_clone() {
   devops_codex_clone_source=$1
-  devops_codex_cache_publish=${2:-false}
-  devops_codex_mode=$(source_installation_mode_effective) || devops_fatal "invalid Codex installation mode"
   # Build and validate every release component in private staging first. Final
   # paths are published only after the pinned archive and branch checkout both pass.
   # shellcheck disable=SC2016
@@ -216,10 +194,6 @@ archive_helper_path=$1
 shift
 account_user=$1
 shift
-cache_publish=${1:-false}
-installation_mode=${2:-online}
-case "$installation_mode" in online|prefer-offline|offline) ;; *) codex_fatal "invalid installation mode" ;; esac
-case "$cache_publish" in true|false) ;; *) codex_fatal "invalid release cache policy" ;; esac
 
 case "$codex_version" in
   ""|*[!A-Za-z0-9._+-]*)
@@ -404,19 +378,6 @@ handoff="${repository_clone_source%/repository}"
 [ -d "$handoff" ] && [ ! -L "$handoff" ] &&
   [ "$(find -P "$handoff" -maxdepth 0 -printf "%U:%m")" = 0:700 ] ||
   codex_fatal "unsafe Codex release handoff parent"
-cache_hit=false
-candidate="$handoff/release.input"
-if [ -f "$candidate" ] && [ ! -L "$candidate" ] &&
-   [ "$(find -P "$candidate" -maxdepth 0 -printf "%U:%m:%n")" = 0:600:1 ] &&
-   [ -n "$(find -P "$candidate" -maxdepth 0 -size +0c -size -1073741825c -print)" ]; then
-  if candidate_sum=$(sha256sum "$candidate") &&
-     [ "${candidate_sum%% *}" = "$expected_sha256" ] &&
-     mv -- "$candidate" "$archive_path"; then
-    cache_hit=true
-  fi
-fi
-if [ "$cache_hit" = false ]; then
-[ "$installation_mode" != offline ] || codex_fatal "required offline Codex archive missing or corrupt"
 # The shared downloader validates every redirect before following it and keeps
 # retries, streaming and final wait inside one deadline. These modules were
 # staged by os.shared in the root-owned canonical Perl tree.
@@ -432,16 +393,13 @@ perl -I"__INSTALLER_PATH_DIR_PERL5_SITE_PERL__/apt-repo-local" \
     );
   '"'"' "$archive_url" "$archive_path" ||
   codex_fatal "failed to download pinned managed Codex release"
-fi
 
 [ -f "$archive_path" ] && [ ! -L "$archive_path" ] ||
   codex_fatal "downloaded Codex archive is not a regular file"
 
-if [ "$cache_hit" = false ]; then
-  actual_sha256=$(sha256sum "$archive_path" | awk "{print \$1}")
-  [ "$actual_sha256" = "$expected_sha256" ] ||
-    codex_fatal "managed Codex SHA-256 mismatch for ${archive_url}"
-fi
+actual_sha256=$(sha256sum "$archive_path" | awk "{print \$1}")
+[ "$actual_sha256" = "$expected_sha256" ] ||
+  codex_fatal "managed Codex SHA-256 mismatch for ${archive_url}"
 
 extract_dir="${staging_dir}/extract"
 install -d -m 0700 "$extract_dir"
@@ -493,19 +451,6 @@ extracted_schema_path="$extract_dir/$archive_schema_member"
 chown root:root "$extracted_schema_path"
 codex_chmod_without_special_bits 0644 "$extracted_schema_path"
 unset first_extracted_binary hidden_extracted_binary unsafe_extracted_binary
-
-# Public release verification is complete. A later checkout/configuration
-# failure must not discard this reusable archive. Move rather than copy
-# because extraction has finished and no later step reads archive_path.
-if [ "$cache_publish" = true ] && [ "$installation_mode" != offline ]; then
-  if [ "$cache_hit" = true ]; then
-    (umask 077; printf "%s\n" "$expected_sha256" >"$handoff/release.reused") || :
-  elif [ -n "$(find -P "$archive_path" -maxdepth 0 -size +0c -size -1073741825c -print)" ]; then
-    if chown root:root "$archive_path" && chmod 0600 "$archive_path"; then
-      mv -- "$archive_path" "$handoff/release.output" || :
-    fi
-  fi
-fi
 
 repository_staging="${staging_dir}/repository"
 case "$repository_clone_source" in
@@ -764,7 +709,5 @@ printf "installed managed Codex %s at %s with wrapper %s\n" \
     "$DEVOPS_CODEX_HOME" \
     "$DEVOPS_CODEX_SKILLS" \
     "$devops_codex_archive_helper_path" \
-    "$ACCOUNT_USERNAME" \
-    "$devops_codex_cache_publish" \
-    "$devops_codex_mode"
+    "$ACCOUNT_USERNAME"
 }

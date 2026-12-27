@@ -3,19 +3,9 @@
 # Sourced installer module; edit this file directly.
 
 devops_import_aptly_signing_key() (
-  signing_primary_key=$DEVOPS_APTLY_SIGNING_KEY_FILE_DI_PATH
-  signing_fallback_partition=$DEVOPS_APTLY_SIGNING_KEY_FILE_FALLBACK_PARTITION
-  signing_fallback_path=$DEVOPS_APTLY_SIGNING_KEY_FILE_FALLBACK_PATH
-  signing_fallback_directory=${signing_fallback_path%/*}
-  if [ -z "$signing_fallback_directory" ] || [ "$signing_fallback_directory" = / ]; then
-    signing_fallback_directory_suffix=
-  else
-    signing_fallback_directory_suffix=$signing_fallback_directory
-  fi
-  signing_key_name=${signing_fallback_path##*/}
+  signing_key_name=${DEVOPS_APTLY_SIGNING_KEY_FILE_NAME:-aptly-jcramer.xyz-gpg.asc}
   signing_maximum_bytes=1048576
   signing_copy_block_bytes=4096
-  signing_mountpoint=
   signing_source_key=
   staged_host_key=
 
@@ -30,22 +20,6 @@ devops_import_aptly_signing_key() (
       fi
     fi
 
-    if [ -n "$signing_mountpoint" ] &&
-       installer_mounts_has_mountpoint "$signing_mountpoint"
-    then
-      if ! umount "$signing_mountpoint"; then
-        printf 'fatal: unable to unmount the Aptly signing-key medium\n' >&2
-        [ "$cleanup_status" -ne 0 ] || cleanup_status=1
-      fi
-    fi
-
-    if [ -n "$signing_mountpoint" ] && [ -d "$signing_mountpoint" ]; then
-      if ! rmdir "$signing_mountpoint"; then
-        printf 'fatal: unable to remove the Aptly signing-key mountpoint\n' >&2
-        [ "$cleanup_status" -ne 0 ] || cleanup_status=1
-      fi
-    fi
-
     exit "$cleanup_status"
   }
 
@@ -54,86 +28,17 @@ devops_import_aptly_signing_key() (
   trap 'devops_cleanup_aptly_signing_key 130' INT
   trap 'devops_cleanup_aptly_signing_key 143' TERM
 
-  for required_command in chown cmp dd mktemp mount readlink tr umount wc; do
+  for required_command in chown cmp dd mktemp readlink tr wc; do
     command -v "$required_command" >__INSTALLER_PATH_DIR_DEV__/null 2>&1 ||
       devops_fatal "required Aptly signing-key import command is unavailable: $required_command"
   done
 
-  if [ -e "$signing_primary_key" ] || [ -L "$signing_primary_key" ]; then
-    [ -f "$signing_primary_key" ] &&
-      [ ! -L "$signing_primary_key" ] &&
-      [ -r "$signing_primary_key" ] ||
-      devops_fatal "primary Aptly signing-key source must be a readable regular non-symlink file: $signing_primary_key"
-    signing_primary_key_real=$(readlink -f -- "$signing_primary_key") ||
-      devops_fatal "unable to resolve the primary Aptly signing-key source"
-    [ "$signing_primary_key_real" = "$signing_primary_key" ] ||
-      devops_fatal "primary Aptly signing-key source escaped the d-i root"
-    signing_source_key=$signing_primary_key
-  fi
-
-  if [ -z "$signing_source_key" ] && [ -b "$signing_fallback_partition" ]; then
-    signing_mountpoint=$(mktemp -d "${tmp_env_dir}/aptly-signing-media.XXXXXX") ||
-      devops_fatal "unable to allocate the Aptly signing-key mountpoint"
-    chmod 0700 "$signing_mountpoint"
-    installer_mounts_has_mountpoint "$signing_mountpoint" &&
-      devops_fatal "new Aptly signing-key mountpoint is unexpectedly already mounted"
-
-    if ! mount -o ro,nosuid,nodev,noexec "$signing_fallback_partition" "$signing_mountpoint"; then
-      devops_fatal "unable to mount the fallback Aptly signing-key partition read-only: $signing_fallback_partition"
-    fi
-    installer_mounts_find_record "$signing_mountpoint" ||
-      devops_fatal "Aptly signing-key mount is absent after mount completed"
-    same_device_path "$INSTALLER_MOUNT_SOURCE" "$signing_fallback_partition" ||
-      devops_fatal "Aptly signing-key mount source does not match $signing_fallback_partition"
-    for required_option in ro nosuid nodev noexec; do
-      case ",$INSTALLER_MOUNT_OPTIONS," in
-        *",${required_option},"*) ;;
-        *)
-          devops_fatal "Aptly signing-key mount is missing required option: $required_option"
-          ;;
-      esac
-    done
-
-    signing_directory="${signing_mountpoint}${signing_fallback_directory_suffix}"
-    signing_media_key="${signing_mountpoint}${signing_fallback_path}"
-    if [ -e "$signing_directory" ] || [ -L "$signing_directory" ]; then
-      [ -d "$signing_directory" ] && [ ! -L "$signing_directory" ] ||
-        devops_fatal "fallback Aptly signing-key directory on $signing_fallback_partition is not a regular directory"
-    fi
-    if [ -e "$signing_media_key" ] || [ -L "$signing_media_key" ]; then
-      [ -d "$signing_directory" ] && [ ! -L "$signing_directory" ] ||
-        devops_fatal "fallback Aptly signing-key directory on $signing_fallback_partition is missing or unsafe"
-      [ -f "$signing_media_key" ] &&
-        [ ! -L "$signing_media_key" ] &&
-        [ -r "$signing_media_key" ] ||
-        devops_fatal "fallback Aptly signing-key source on $signing_fallback_partition must be a readable regular non-symlink file"
-
-      signing_mountpoint_real=$(readlink -f -- "$signing_mountpoint") ||
-        devops_fatal "unable to resolve the Aptly signing-key mountpoint"
-      signing_directory_real=$(readlink -f -- "$signing_directory") ||
-        devops_fatal "unable to resolve the Aptly signing-key directory"
-      signing_media_key_real=$(readlink -f -- "$signing_media_key") ||
-        devops_fatal "unable to resolve the fallback Aptly signing-key source on $signing_fallback_partition"
-      [ "$signing_directory_real" = "${signing_mountpoint_real}${signing_fallback_directory_suffix}" ] &&
-        [ "$signing_media_key_real" = "${signing_directory_real}/${signing_key_name}" ] ||
-        devops_fatal "fallback Aptly signing-key source escaped its configured directory"
-      signing_source_key=$signing_media_key
-    else
-      if ! umount "$signing_mountpoint"; then
-        devops_fatal "unable to unmount the fallback Aptly signing-key partition"
-      fi
-      installer_mounts_has_mountpoint "$signing_mountpoint" &&
-        devops_fatal "fallback Aptly signing-key partition remains mounted after lookup"
-      rmdir "$signing_mountpoint" ||
-        devops_fatal "unable to remove the fallback Aptly signing-key mountpoint"
-      signing_mountpoint=
-    fi
-  fi
-
-  if [ -z "$signing_source_key" ]; then
-    devops_fatal \
-      "Aptly signing key is absent from the d-i source ${signing_primary_key} and fallback partition ${signing_fallback_partition} path ${signing_fallback_path}"
-  fi
+  signing_source_key=$(installer_secret_asset_path "$signing_key_name") ||
+    devops_fatal "Aptly signing key is absent from staged USB secrets (${USB_ARTIFACT_SECRETS_PATH:-unset}/${signing_key_name})"
+  [ -f "$signing_source_key" ] &&
+    [ ! -L "$signing_source_key" ] &&
+    [ -r "$signing_source_key" ] ||
+    devops_fatal "staged Aptly signing-key source must be a readable regular non-symlink file: $signing_source_key"
 
   umask 077
   staged_host_key=$(mktemp "${target_root}${APTLY_ROOT_DIR}/.aptly-signing-key.XXXXXX") ||
@@ -176,17 +81,6 @@ devops_import_aptly_signing_key() (
   chown "$account_ids" "$staged_host_key"
   cmp "$signing_source_key" "$staged_host_key" >__INSTALLER_PATH_DIR_DEV__/null 2>&1 ||
     devops_fatal "transient Aptly signing-key copy does not match its source"
-
-  if [ -n "$signing_mountpoint" ]; then
-    if ! umount "$signing_mountpoint"; then
-      devops_fatal "unable to unmount the Aptly signing-key medium before import"
-    fi
-    installer_mounts_has_mountpoint "$signing_mountpoint" &&
-      devops_fatal "Aptly signing-key medium remains mounted after unmount"
-    rmdir "$signing_mountpoint" ||
-      devops_fatal "unable to remove the Aptly signing-key mountpoint after unmount"
-    signing_mountpoint=
-  fi
 
   # BEGIN: managed Aptly signing-key target import
   # shellcheck disable=SC2016

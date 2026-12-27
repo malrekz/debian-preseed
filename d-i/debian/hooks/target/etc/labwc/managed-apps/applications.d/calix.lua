@@ -6,6 +6,7 @@ return {
   mode = "launch", -- auto | launch | intel | nvidia | temporary
   actions = {
     Launch = true,
+    Normal = true,
     IntelAccelerated = true,
     NvidiaAccelerated = true,
     PurePrivacy = false, -- direct owner has no pure-privacy backend

@@ -225,35 +225,25 @@ class RepositoryTests(unittest.TestCase):
                 self.repository.rewrite_cached(self.package, second, fields, ['libexample'], policy, {}, digest)
             self.assertEqual(first.read_bytes(), second.read_bytes())
 
-    def test_external_repack_hit_avoids_local_rewrite_and_external_export(self):
+    def test_local_repack_hit_avoids_rewrite_and_redundant_retention(self):
         fields = repo.inspect_deb(self.package, self.repository.architectures)
         digest = repo.digest_file(self.package)
         policy = {'remove_depends': ['libexample'], 'local_revision': 1}
-        transport = self.directory / '.repack-cache.fixture'
-        transport.mkdir(mode=0o700)
-        for directory in ('incoming', 'outgoing'):
-            (transport / directory).mkdir(mode=0o700)
-        (transport / 'export').touch(mode=0o600)
-        self.repository._repack_transport = transport
-        self.repository._repack_secret = b'x' * 32
         with self.repository.locked(), mock.patch.object(repo, 'repack_recipe', return_value='test-recipe-v1'):
             first = self.repository.inbox / '.first.part'
             second = self.repository.inbox / '.second.part'
             self.repository.rewrite_cached(self.package, first, fields, ['libexample'], policy, {}, digest)
             key = repo.repack_identity(fields, digest, policy, ['libexample'], {})
             local = self.repository.root / 'state/repack-cache-v1' / key
-            repo.retain_repack(transport / 'incoming', first, digest, key, b'x' * 32)
             before = local.stat()
             with mock.patch.object(repo, 'rewrite_depends', side_effect=AssertionError('unexpected cache miss')), \
                     mock.patch.object(repo, 'retain_repack', wraps=repo.retain_repack) as retain:
-                self.repository.rewrite_cached(self.package, second, fields, ['libexample'], policy, {}, digest,
-                                               external=True)
+                self.repository.rewrite_cached(self.package, second, fields, ['libexample'], policy, {}, digest)
                 retain.assert_not_called()
             self.assertEqual(second.read_bytes(), first.read_bytes())
             self.assertEqual(local.stat().st_ino, before.st_ino)
-            self.assertEqual(local.stat().st_mtime_ns, before.st_mtime_ns)
-            self.assertEqual((transport / 'outgoing' / (digest + '.hit')).read_text(), digest + '\n')
-            self.assertFalse((transport / 'outgoing' / digest).exists())
+        self.assertFalse(hasattr(self.repository, 'set_repack_transport'))
+        self.assertFalse(hasattr(self.repository, 'vendor_cache_keys'))
 
     def test_ingest_signed_indexes_and_no_nested_apt(self):
         with self.repository.locked():

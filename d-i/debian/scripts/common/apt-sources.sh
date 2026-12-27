@@ -163,51 +163,6 @@ installer_apt_install_target_policy() (
     fi
     chmod 0644 "$apt_policy_work/new/$apt_policy_leaf" || exit "$?"
   done <"$apt_policy_work/catalog"
-  # Retain native APT downloads for authenticated checkpoint capture. The
-  # temporary leaf belongs to this transaction, never to the final policy
-  # or the backup of package-owned defaults.
-  apt_policy_replay_leaf=97installer-offline-replay
-  apt_policy_mode=$(source_installation_mode_effective) || exit 1
-  if [ "$apt_policy_mode" = offline ] && [ "$apt_policy_phase" != final ]; then
-    # The first base hook establishes bootstrap replay. Later publishers
-    # preserve the phase selected by the supervised component owner.
-    apt_policy_state=$(installer_runtime_state_dir) || exit 1
-    if [ ! -e "$apt_policy_state/offline-apt-active" ]; then
-      installer_offline_apt_stage_phase "$apt_policy_target" bootstrap || exit "$?"
-    fi
-    installer_offline_apt_render_config "$apt_policy_target" >"$apt_policy_work/new/$apt_policy_replay_leaf" || exit "$?"
-    chmod 0644 "$apt_policy_work/new/$apt_policy_replay_leaf" || exit "$?"
-  fi
-  apt_policy_cache_leaf=98installer-external-cache
-  cat >"$apt_policy_work/cache-retention" <<'APT_CACHE_POLICY'
- // Installer-owned temporary archive retention
-APT::Keep-Downloaded-Packages "true";
-Binary::apt::APT::Keep-Downloaded-Packages "true";
-Binary::apt-get::APT::Keep-Downloaded-Packages "true";
-APT_CACHE_POLICY
-  # The stable temporary command is regenerated for every publication so
-  # ownership comparison and final removal still use the same exact bytes.
-  # Drain the v1 filename protocol even when the optional hook is unavailable.
-  if [ -n "${DIR_INSTALLER_STATE:-}" ] && [ -n "${DIR_VAR_CACHE:-}" ]; then
-    printf 'DPkg::Pre-Install-Pkgs { "if test -f %s/apt-archive-spool.pl; then %s/perl %s/apt-archive-spool.pl %s/apt/archives %s/apt/.installer-archive-spool %s/df; fi; %s/cat >/dev/null || true"; };\n' \
-      "$DIR_INSTALLER_STATE" "$DIR_USR_BIN" "$DIR_INSTALLER_STATE" "$DIR_VAR_CACHE" "$DIR_VAR_CACHE" "$DIR_USR_BIN" "$DIR_USR_BIN" \
-      >>"$apt_policy_work/cache-retention" || exit "$?"
-  fi
-  if [ -e "$apt_policy_active/$apt_policy_cache_leaf" ] ||
-     [ -L "$apt_policy_active/$apt_policy_cache_leaf" ]; then
-    [ -f "$apt_policy_active/$apt_policy_cache_leaf" ] &&
-      [ ! -L "$apt_policy_active/$apt_policy_cache_leaf" ] &&
-      cmp -s "$apt_policy_work/cache-retention" "$apt_policy_active/$apt_policy_cache_leaf" ||
-      installer_fatal 'unrecognized temporary archive retention policy'
-  fi
-  if [ "$apt_policy_phase" != final ] &&
-     [ "${EXTERNAL_CACHE_APT:-false}" = true ] &&
-     command -v external_cache_mount_root >/dev/null 2>&1 &&
-     external_cache_mount_root >/dev/null; then
-    [ ! -e "$apt_policy_work/new/$apt_policy_cache_leaf" ] ||
-      installer_fatal 'temporary archive retention leaf conflicts with catalog'
-    install -m 0644 "$apt_policy_work/cache-retention" "$apt_policy_work/new/$apt_policy_cache_leaf"
-  fi
   apt_policy_required_files='25no-pdiffs 99noinstall-recommends'
   if [ "$apt_policy_phase" != bootstrap ]; then
     apt_policy_required_files="00CDMountPoint 00installer-policy 00trustcdrom 01autoremove 20auto-upgrades 52unattended-upgrades $apt_policy_required_files"
@@ -238,8 +193,6 @@ APT_CACHE_POLICY
     # and modes, not a hard-coded media type or files recovered from the backup.
     for apt_policy_old in "$apt_policy_active/"* "$apt_policy_active/".[!.]* "$apt_policy_active/"..?*; do
       [ -e "$apt_policy_old" ] || continue
-      [ "${apt_policy_old##*/}" != "$apt_policy_cache_leaf" ] || continue
-      [ "${apt_policy_old##*/}" != "$apt_policy_replay_leaf" ] || continue
       [ ! -e "$apt_policy_work/new/${apt_policy_old##*/}" ] || continue
       cp -p "$apt_policy_old" "$apt_policy_work/new/${apt_policy_old##*/}" || exit "$?"
     done
@@ -263,15 +216,11 @@ APT_CACHE_POLICY
     fi
     if [ "$apt_policy_same" = true ]; then
       installer_info "APT policy already current phase=$apt_policy_phase family=$INSTALLER_HOST_VARIANT"
-      if [ "$apt_policy_phase" = final ] && [ "$apt_policy_mode" = offline ]; then
-        installer_offline_apt_cleanup_methods "$apt_policy_target" || exit "$?"
-      fi
       exit 0
     fi
   else
     if [ -d "$apt_policy_active" ]; then
       cp -a "$apt_policy_active" "$apt_policy_work/backup" || exit "$?"
-      rm -f "$apt_policy_work/backup/$apt_policy_cache_leaf" "$apt_policy_work/backup/$apt_policy_replay_leaf" || exit "$?"
     else
       mkdir -m 0700 "$apt_policy_work/backup" || exit "$?"
     fi
@@ -284,8 +233,6 @@ APT_CACHE_POLICY
   if [ -d "$apt_policy_active" ]; then
     for apt_policy_old in "$apt_policy_active/"* "$apt_policy_active/".[!.]* "$apt_policy_active/"..?*; do
       [ -e "$apt_policy_old" ] || continue
-      [ "${apt_policy_old##*/}" != "$apt_policy_cache_leaf" ] || continue
-      [ "${apt_policy_old##*/}" != "$apt_policy_replay_leaf" ] || continue
       apt_policy_saved="$apt_policy_backup/${apt_policy_old##*/}"
       if [ -e "$apt_policy_saved" ] || [ -L "$apt_policy_saved" ]; then continue; fi
       cp -p "$apt_policy_old" "$apt_policy_work/saved" || exit "$?"
@@ -303,9 +250,6 @@ APT_CACHE_POLICY
   # A failed final sync retains both directories as recovery evidence.
   if ! sync; then apt_policy_keep=true; apt_policy_moved=false; exit 125; fi
   apt_policy_moved=false
-  if [ "$apt_policy_phase" = final ] && [ "$apt_policy_mode" = offline ]; then
-    installer_offline_apt_cleanup_methods "$apt_policy_target" || exit "$?"
-  fi
   installer_info "published APT policy phase=$apt_policy_phase family=$INSTALLER_HOST_VARIANT backup=$DIR_APT_CONF_D_BACKUP"
 )
 

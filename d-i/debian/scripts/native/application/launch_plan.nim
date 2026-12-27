@@ -25,8 +25,8 @@ type
     needs: set[ResourceNeed]
     policyRevision: string
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError, "application capability plan rejected")
+proc reject(reason = "application capability plan rejected") {.noreturn.} =
+  raise newException(ValueError, reason)
 
 func desktopDefaultKey(key: string): bool =
   case key
@@ -82,31 +82,46 @@ proc desktopDefaults*(data:string):Table[string,string] =
 
 proc resolveHardwareMode*(data, selected: string; implicitDefault = false;
                           accelerationAllowed = true; fallbackReject = false;
-                          disabledActions: set[LaunchMode] = {}): string =
-  ## Hardware facts are independent of Lua policy. Never silently substitute
-  ## another accelerator for an explicitly selected desktop action.
-  if selected notin ["auto", "launch", "intel", "nvidia", "pure-privacy", "temporary"]: reject()
+                          disabledActions: set[LaunchMode] = {};
+                          strictProbe = false): string =
+  ## Hardware facts are independent of Lua policy. Fall back gracefully to
+  ## another available GPU or software unless fallbackReject or strictProbe is set.
+  if selected notin ["auto", "launch", "intel", "nvidia", "pure-privacy", "temporary"]:
+    reject("unsupported hardware launch mode")
   let fields = desktopDefaults(data)
   let intel = fields.getOrDefault("LABWC_INTEL_ACCELERATION_AVAILABLE")
   let nvidia = fields.getOrDefault("LABWC_NVIDIA_ACCELERATION_AVAILABLE")
-  if intel notin ["true", "false"] or nvidia notin ["true", "false"]: reject()
+  if intel notin ["true", "false"] or nvidia notin ["true", "false"]:
+    reject("invalid GPU availability metadata in desktop.conf")
   if selected == "auto":
     if accelerationAllowed and intel == "true" and modeIntel notin disabledActions:
       result = "intel"
+    elif accelerationAllowed and nvidia == "true" and modeNvidia notin disabledActions:
+      result = "nvidia"
     elif not fallbackReject and modeLaunch notin disabledActions:
       result = "launch"
     else:
-      reject()
+      reject("no admissible GPU or software launch mode")
   else:
     result = selected
   if (result == "intel" and (intel != "true" or not accelerationAllowed)) or
       (result == "nvidia" and (nvidia != "true" or not accelerationAllowed)):
-    if implicitDefault and not fallbackReject and modeLaunch notin disabledActions:
+    if strictProbe or fallbackReject:
+      reject("requested GPU unavailable: " & result)
+    let requested = result
+    if requested == "intel" and accelerationAllowed and nvidia == "true" and modeNvidia notin disabledActions:
+      stderr.writeLine("labwc-app: notice: intel GPU unavailable; falling back to nvidia")
+      result = "nvidia"
+    elif requested == "nvidia" and accelerationAllowed and intel == "true" and modeIntel notin disabledActions:
+      stderr.writeLine("labwc-app: notice: nvidia GPU unavailable; falling back to intel")
+      result = "intel"
+    elif modeLaunch notin disabledActions:
+      stderr.writeLine("labwc-app: notice: " & requested & " GPU unavailable; falling back to software")
       result = "launch"
     else:
-      reject()
+      reject("requested GPU unavailable and fallback action disabled: " & requested)
   if result == "temporary" and accelerationAllowed and intel != "true":
-    if fallbackReject: reject()
+    if fallbackReject: reject("temporary intel GPU unavailable and fallback rejected")
 
 proc admitConfiguredAcceleration*(data,mode:string) =
   if (mode != "launch" and mode != "intel" and mode != "nvidia"):reject()
@@ -185,8 +200,16 @@ proc buildLaunchPlan*(scope: EntrypointScope; id: string; requested: LaunchMode;
   if mode == modeTemporary:
     effectiveMode = if context.temporaryAcceleration == modeAuto: modeIntel else: context.temporaryAcceleration
   if mode == modeTemporary and effectiveMode notin {modeLaunch, modeIntel, modeNvidia}: reject()
-  if effectiveMode == modeIntel and not context.intelAvailable: reject()
-  if effectiveMode == modeNvidia and not context.nvidiaAvailable: reject()
+  if effectiveMode == modeIntel and not context.intelAvailable:
+    if hasGraphicsPolicy and not graphicsPolicy.fallbackSoftware:
+      reject("intel GPU unavailable and software fallback rejected")
+    stderr.writeLine("labwc-app: notice: intel GPU unavailable for " & profile.id & "; falling back")
+    effectiveMode = if context.nvidiaAvailable: modeNvidia else: modeLaunch
+  elif effectiveMode == modeNvidia and not context.nvidiaAvailable:
+    if hasGraphicsPolicy and not graphicsPolicy.fallbackSoftware:
+      reject("nvidia GPU unavailable and software fallback rejected")
+    stderr.writeLine("labwc-app: notice: nvidia GPU unavailable for " & profile.id & "; falling back")
+    effectiveMode = if context.intelAvailable: modeIntel else: modeLaunch
   result.app = profile.id
   result.scope = scope
   result.family = profile.family
@@ -255,6 +278,9 @@ proc buildLaunchPlan*(scope: EntrypointScope; id: string; requested: LaunchMode;
       result.network = networkOffline
   else:
     if needWorkspace in profile.needs: result.needs.incl(needWorkspace)
+    if not context.networkPolicyEnabled:
+      result.network = networkOffline
+      result.networkId = ""
   if privateDisplay and not privateDisplayEligible(profile,
       ["auto", "launch", "intel", "nvidia", "pure-privacy", "temporary"][ord(mode)]):
     reject()

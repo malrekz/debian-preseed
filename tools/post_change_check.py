@@ -3370,11 +3370,13 @@ def check_codex_and_private_git(paths: list[Path], errors: list[str], counts: di
             or 'publication_stage_ready and not publication_uncertain' not in functions['clone_desktop_repository']):
         raise ValueError('private checkout loses retained evidence after uncertain publication')
     for value in ('clone-obsidian:desktop|clone-netscape:desktop',
-                  'installer_cmdline_password_value git_ssh_passphrase', 'preseed_env_check_file /git_ed25519',
-                  'preseed_env_check_file /git_ed25519.pub', 'printf \'%s\' "$secret" | chroot',
+                  'installer_cmdline_password_value git_ssh_passphrase',
+                  'installer_secret_asset_path git_ed25519',
+                  'installer_secret_asset_path git_ed25519.pub',
+                  'printf \'%s\' "$secret" | chroot',
                   '"$saved_status" -eq 76'):
         if value not in ssh:
-            raise ValueError('initrd private Git credential boundary is incomplete: ' + value)
+            raise ValueError('private Git credential boundary is incomplete: ' + value)
     for function in ('desktop_install_obsidian_repository', 'desktop_install_browser_repository'):
         body = desktop.split(function + '() {', 1)[1].split('\n}', 1)[0]
         if 'installer_tools_class_selected' in body or 'installer_fatal_status "$desktop_clone_status"' not in body:
@@ -3839,15 +3841,6 @@ def check_release_equality(paths: list[Path], errors: list[str], counts: dict[st
         data = read(physical)
         if digest(data) != expected_sha:
             raise ValueError('current source differs from selected release: ' + name)
-        if name == 'hosts/profiles/shared.env':
-            mode = receipt['installation_mode']
-            if mode not in ('online', 'prefer-offline', 'offline'):
-                raise ValueError('invalid receipt acquisition mode')
-            settings = re.findall(rb'^INSTALLATION_MODE=([^\r\n]*)', data, re.MULTILINE)
-            expected_mode = mode.encode('ascii')
-            if settings not in ([expected_mode], [b'"' + expected_mode + b'"'], [b"'" + expected_mode + b"'"]):
-                raise ValueError('authored acquisition mode differs')
-            data = re.sub(rb'^INSTALLATION_MODE=[^\r\n]*', b'INSTALLATION_MODE="online"', data, flags=re.MULTILINE)
         if digest(data) != payload_inputs[name] or members.get(name) != data:
             raise ValueError('payload member differs from current source: ' + name)
     for name, expected_sha in receipt['compiler_inputs'].items():
@@ -3895,8 +3888,6 @@ def check_release_equality(paths: list[Path], errors: list[str], counts: dict[st
     if digest(release_identity.encode()) != release_id:
         raise ValueError('release identifier differs from source and compiled members')
     for suite, preseed in preseeds.items():
-        if ('source_installation_mode_freeze ' + receipt['installation_mode']).encode() not in re.sub(rb'\\\n[ \t]*', b'', preseed):
-            raise ValueError('frontend acquisition mode differs: ' + suite)
         if b'INSTALLER_SUITE=' + suite.encode() not in preseed:
             raise ValueError('preseed suite binding differs')
         # Trusted preseed pins are compared with actual acquisition bytes by
@@ -5054,18 +5045,16 @@ def _function_awk_literal(source: str, name: str) -> tuple[str, int]:
 
 
 def check_awk_literal_portability(paths: list[Path], errors: list[str], counts: dict[str, int]) -> None:
-    """Protect ownership, CrowdSec, phase-plan and deployment literals independently of Mawk."""
+    """Protect ownership, CrowdSec, and phase-plan literals independently of Mawk."""
     publication = DEBIAN_ROOT / 'scripts/common/modules/target-publication.sh'
     crowdsec = DEBIAN_ROOT / 'scripts/late/crowdsec.sh'
     plan = DEBIAN_ROOT / 'scripts/common/modules/installation-plan.sh'
-    inventory = DEBIAN_ROOT / 'scripts/common/modules/deployment-inventory.sh'
-    if not {publication, crowdsec, plan, inventory, Path(__file__).resolve()}.intersection(paths):
+    if not {publication, crowdsec, plan, Path(__file__).resolve()}.intersection(paths):
         return
     checked = 0
     for path, function in ((publication, 'installer_target_ownership_filter'),
                            (crowdsec, 'crowdsec_stage_logging_overlay'),
-                           (plan, 'installer_plan_stage_records'),
-                           (inventory, 'deployment_compatibility_key')):
+                           (plan, 'installer_plan_stage_records')):
         body, line = _function_awk_literal(_read_text(path), function)
         for issue in _awk_regex_slash_issues(body):
             errors.append(f'{path.relative_to(ROOT)}:{line}: {function}: {issue}')

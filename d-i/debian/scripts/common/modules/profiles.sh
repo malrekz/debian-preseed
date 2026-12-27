@@ -65,6 +65,26 @@ installer_profile_plan_policy() (
         installer_fatal 'configure PARTMAN_LINUX_START to the verified first Debian GPT partition (2..128) before installing'
       ;;
   esac
+  case "${USB_ARTIFACT_PART:-}" in
+    ''|0*|*[!0-9]*) installer_fatal 'USB_ARTIFACT_PART must be a canonical decimal integer (1..128)' ;;
+  esac
+  [ "${#USB_ARTIFACT_PART}" -le 3 ] && [ "$USB_ARTIFACT_PART" -ge 1 ] && [ "$USB_ARTIFACT_PART" -le 128 ] ||
+    installer_fatal 'USB_ARTIFACT_PART must be in 1..128'
+  case "${USB_ARTIFACT_SNAPSHOT_ENABLE:-}" in
+    true|false) ;;
+    *) installer_fatal 'USB_ARTIFACT_SNAPSHOT_ENABLE must be true or false' ;;
+  esac
+  case "${USB_ARTIFACT_SNAPSHOT_MODE:-}" in
+    snapshot|restore) ;;
+    *) installer_fatal 'USB_ARTIFACT_SNAPSHOT_MODE must be snapshot or restore' ;;
+  esac
+  for usb_rel_path in "${USB_ARTIFACT_SECRETS_PATH:-}" "${USB_ARTIFACT_SNAPSHOT_PATH:-}"; do
+    case "$usb_rel_path" in
+      ''|/*|*/|*//*|.|..|./*|../*|*/.|*/../*|*/..|*[!A-Za-z0-9_./-]*)
+        installer_fatal 'USB artifact path must be a safe relative path' ;;
+    esac
+    [ "${#usb_rel_path}" -le 200 ] || installer_fatal 'USB artifact path exceeds 200 characters'
+  done
   printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "${SSH_SERVER_ENABLE:-}" "$policy_port" "$SNAPSHOTS_POLICY" \
     "$CRYPTO_LUKS2_ROOT" "$CRYPTO_LUKS2_HOME" "$WIFI_ENABLE" "$MANAGED_NETWORK_PRIMARY_IFACE" "$IPV6_ENABLE" \
     "$policy_codex_only" "$WHISPER_ENABLE" "$LLAMA_ENABLE" \

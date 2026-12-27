@@ -11,9 +11,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import binascii
-import io
-import importlib.util
 import configparser
 import email.parser
 import hashlib
@@ -39,9 +36,7 @@ from dataclasses import dataclass
 from typing import NoReturn, Sequence
 
 
-ARTIFACT_INPUT = None
-INSTALLATION_OFFLINE = False
-MAX_CACHE_ARCHIVE_BYTES = 2147483648
+MAX_ARCHIVE_BYTES = 2147483648
 
 CURL = pathlib.Path("__INSTALLER_PATH_DIR_USR_BIN__/curl")
 ARGCOMPLETE = pathlib.Path("__INSTALLER_PATH_DIR_USR_BIN__/register-python-argcomplete")
@@ -1234,39 +1229,12 @@ def file_digest(path: pathlib.Path, algorithm: str) -> str:
     return digest.hexdigest()
 
 
-def restore_archive(destination: pathlib.Path, expected: str, algorithm: str) -> pathlib.Path | None:
-    if ARTIFACT_INPUT is not None:
-        candidate = ARTIFACT_INPUT.candidate(
-            expected, MAX_CACHE_ARCHIVE_BYTES, algorithm
-        )
-        if candidate is not None:
-            if not INSTALLATION_OFFLINE:
-                ARTIFACT_INPUT.mark_used(expected, algorithm)
-            # Root-private, verified input: extraction only reads it. Avoid
-            # a second multi-gigabyte copy into the transient download tree.
-            return candidate
-    if INSTALLATION_OFFLINE:
-        fail(f"required verified offline DevOps archive is missing: {destination.name}")
-    return None
-
-
-def retain_verified_archive(path: pathlib.Path, expected: str, algorithm: str) -> pathlib.Path:
-    # Each worker publishes immediately after its own digest check, before
-    # another acquisition, extraction or dependency install can fail.
-    if ARTIFACT_INPUT is not None and not INSTALLATION_OFFLINE:
-        return ARTIFACT_INPUT.retain(path, expected, MAX_CACHE_ARCHIVE_BYTES, algorithm)
-    return path
-
-
 def download_artifact(
     policy: InstallPolicy,
     artifact: DownloadArtifact,
     download_dir: pathlib.Path,
 ) -> pathlib.Path:
     destination = download_dir / artifact.filename
-    cached = restore_archive(destination, artifact.expected_digest, artifact.digest_algorithm)
-    if cached is not None:
-        return cached
     run_checked(
         [
             str(CURL),
@@ -1288,7 +1256,7 @@ def download_artifact(
             "--max-time",
             str(policy.download_timeout_seconds),
             "--max-filesize",
-            str(MAX_CACHE_ARCHIVE_BYTES),
+            str(MAX_ARCHIVE_BYTES),
             "--output",
             str(destination),
             artifact.url,
@@ -1305,7 +1273,7 @@ def download_artifact(
     observed_digest = file_digest(destination, artifact.digest_algorithm)
     if observed_digest != artifact.expected_digest:
         fail(f"{artifact.name} {artifact.digest_algorithm.upper()} mismatch")
-    return retain_verified_archive(destination, artifact.expected_digest, artifact.digest_algorithm)
+    return destination
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -1322,9 +1290,6 @@ def download_plugin_file(
     destination = download_dir / (
         f"plugin-{index:02d}-{plugin_file.expected_digest[:16]}"
     )
-    cached = restore_archive(destination, plugin_file.expected_digest, 'sha256')
-    if cached is not None:
-        return cached
     opener = urllib.request.build_opener(_NoRedirectHandler())
     current_url = plugin_file.url
     deadline = time.monotonic() + policy.download_timeout_seconds
@@ -1402,7 +1367,7 @@ def download_plugin_file(
     if not observed or digest.hexdigest() != plugin_file.expected_digest:
         destination.unlink(missing_ok=True)
         fail(f"yt-dlp plugin {plugin_file.plugin_id} SHA-256 mismatch")
-    return retain_verified_archive(destination, plugin_file.expected_digest, 'sha256')
+    return destination
 
 
 def archive_member_parts(name: str, label: str) -> tuple[str, ...]:
@@ -2043,8 +2008,6 @@ def extract_validated_tar(
 def npm_environment(
     policy: InstallPolicy,
     workspace: pathlib.Path,
-    *,
-    local_only: bool = False,
 ) -> dict[str, str]:
     node_bin = policy.wrangler_node_root / "bin"
     environment = {
@@ -2068,9 +2031,6 @@ def npm_environment(
         "NPM_CONFIG_REGISTRY": policy.wrangler_npm_registry_url,
         "NPM_CONFIG_UPDATE_NOTIFIER": "false",
     }
-    if INSTALLATION_OFFLINE or local_only:
-        environment.update({"NPM_CONFIG_OFFLINE": "true", "NPM_CONFIG_FETCH_RETRIES": "0"})
-        return environment
     for variable in (
         "HTTP_PROXY",
         "HTTPS_PROXY",
@@ -2107,190 +2067,6 @@ def ensure_wrangler_command_executable(
         resolved_binary.chmod(0o755)
     except OSError:
         fail("failed to make the Wrangler command entrypoint executable")
-
-
-
-# Retain only the content-addressed public tarballs selected by the native
-# lockfile. npm's index metadata, .npmrc, logs, HOME and credentials are never
-# captured. The lockfile uses a stable local leaf for the reviewed top-level
-# Wrangler archive; transitive dependencies must use public npm tarballs.
-NPM_LOCAL_LEAF = ".installer-wrangler.tgz"
-NPM_MAX_LOCK = 16 * 1024 * 1024
-NPM_MAX_PACKAGES = 8192
-NPM_MAX_TARBALL = 512 * 1024 * 1024
-
-
-def npm_integrity(value: str) -> str:
-    if not isinstance(value, str) or not value.startswith("sha512-"):
-        raise ValueError("npm dependency lacks SHA-512 integrity")
-    try:
-        raw = base64.b64decode(value[7:], validate=True)
-    except (ValueError, binascii.Error):
-        raise ValueError("invalid npm dependency integrity") from None
-    if len(raw) != 64:
-        raise ValueError("invalid npm SHA-512 length")
-    return raw.hex()
-
-
-def npm_locked_tarballs(data: bytes, policy: InstallPolicy) -> set[str]:
-    if not 0 < len(data) <= NPM_MAX_LOCK:
-        raise ValueError("npm lockfile exceeds bounds")
-    def unique_pairs(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("duplicate npm lockfile key")
-            result[key] = value
-        return result
-    lock = json.loads(data, object_pairs_hook=unique_pairs)
-    packages = lock.get("packages", {})
-    if lock.get("lockfileVersion") != 3 or not 1 < len(packages) <= NPM_MAX_PACKAGES:
-        raise ValueError("unexpected npm lockfile schema or size")
-    root = packages.get("", {})
-    if root.get("dependencies") != {policy.wrangler_package_name: "file:./" + NPM_LOCAL_LEAF}:
-        raise ValueError("npm lockfile root does not match local Wrangler input")
-    top = "node_modules/" + policy.wrangler_package_name
-    digests = set()
-    for name, record in packages.items():
-        if not name:
-            continue
-        if not isinstance(record, dict) or record.get("link"):
-            raise ValueError("npm dependency may not link to an external tree")
-        if (not name.startswith("node_modules/") or
-                any(part in ("", ".", "..") for part in name.split("/"))):
-            raise ValueError("unsafe npm lockfile package name")
-        if record.get("inBundle") and not record.get("resolved"):
-            # Bundled children inherit the enclosing authenticated archive.
-            continue
-        expected = npm_integrity(record.get("integrity"))
-        resolved = record.get("resolved")
-        if name == top:
-            if (resolved not in ("file:" + NPM_LOCAL_LEAF, "file:./" + NPM_LOCAL_LEAF)
-                    or expected != policy.wrangler.expected_digest
-                    or record.get("version") != policy.wrangler.version):
-                raise ValueError("npm lockfile does not identify reviewed Wrangler")
-            continue
-        if not isinstance(resolved, str):
-            raise ValueError("npm dependency has no public tarball URI")
-        parsed = urllib.parse.urlsplit(resolved)
-        if (parsed.scheme != "https" or parsed.netloc != "registry.npmjs.org"
-                or parsed.query or parsed.fragment or not parsed.path.endswith(".tgz")
-                or any(c in resolved for c in ("\r", "\n", "\\"))):
-            raise ValueError("npm dependency is outside the public registry")
-        digests.add(expected)
-    if top not in packages:
-        raise ValueError("Wrangler missing from npm lockfile")
-    return digests
-
-
-def npm_content_path(workspace: pathlib.Path, expected: str) -> pathlib.Path:
-    if re.fullmatch(r"[a-f0-9]{128}", expected) is None:
-        raise ValueError("invalid npm content identity")
-    return workspace / "npm-cache/_cacache/content-v2/sha512" / expected[:2] / expected[2:4] / expected[4:]
-
-
-def npm_tar_info(name: str, length: int) -> tarfile.TarInfo:
-    item = tarfile.TarInfo(name)
-    item.size = length
-    item.mode = 0o600
-    item.mtime = 0
-    return item
-
-
-def npm_capture_closure(root: pathlib.Path, workspace: pathlib.Path, policy: InstallPolicy) -> None:
-    if ARTIFACT_INPUT is None or not (ARTIFACT_INPUT.stage / ".publish").is_file():
-        return
-    output = ARTIFACT_INPUT.stage / "npm-wrangler.tar"
-    try:
-        lock_path = root / "package-lock.json"
-        if lock_path.stat().st_size > NPM_MAX_LOCK:
-            raise ValueError("npm lockfile exceeds bound")
-        data = lock_path.read_bytes()
-        expected = npm_locked_tarballs(data, policy)
-        total = len(data)
-        with output.open("xb") as stream:
-            os.fchmod(stream.fileno(), 0o600)
-            with tarfile.open(fileobj=stream, mode="w") as archive:
-                archive.addfile(npm_tar_info("lock.json", len(data)), io.BytesIO(data))
-                for identity in sorted(expected):
-                    path = npm_content_path(workspace, identity)
-                    if not path.exists():
-                        # npm need not fetch non-native optional packages.
-                        # Native disconnected qualification checks completeness.
-                        continue
-                    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-                    with os.fdopen(fd, "rb") as source:
-                        info = os.fstat(source.fileno())
-                        if (not stat.S_ISREG(info.st_mode) or info.st_uid
-                                or not 0 < info.st_size <= NPM_MAX_TARBALL):
-                            raise ValueError("unsafe npm tarball content")
-                        if hashlib.file_digest(source, "sha512").hexdigest() != identity:
-                            raise ValueError("npm tarball integrity mismatch")
-                        source.seek(0)
-                        total += info.st_size + 1024
-                        if total > MAX_CACHE_ARCHIVE_BYTES - 2 * 1024 * 1024:
-                            raise ValueError("npm dependency closure exceeds bound")
-                        archive.addfile(npm_tar_info("packages/" + identity, info.st_size), source)
-        # Distinguish a completed capture from an unconsumed restore candidate.
-        (ARTIFACT_INPUT.stage / ".npm-wrangler-captured").touch(mode=0o600, exist_ok=False)
-    except (OSError, ValueError, TypeError, KeyError, tarfile.TarError):
-        output.unlink(missing_ok=True)
-        print("warning: optional npm dependency capture unavailable", file=sys.stderr)
-
-
-def npm_restore_closure(root: pathlib.Path, workspace: pathlib.Path, policy: InstallPolicy) -> None:
-    if ARTIFACT_INPUT is None:
-        fail("offline npm requires its pinned dependency closure")
-    path = ARTIFACT_INPUT.stage / "npm-wrangler.tar"
-    total = 0
-    seen = set()
-    expected = None
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid
-                    or not 0 < info.st_size <= MAX_CACHE_ARCHIVE_BYTES):
-                raise ValueError("unsafe npm closure archive")
-            with tarfile.open(fileobj=stream, mode="r|") as archive:
-                for item in archive:
-                    if (not item.isreg() or item.name in seen or len(seen) >= NPM_MAX_PACKAGES
-                            or not 0 < item.size <= NPM_MAX_TARBALL):
-                        raise ValueError("unsafe npm closure member")
-                    seen.add(item.name)
-                    total += item.size
-                    if total > MAX_CACHE_ARCHIVE_BYTES:
-                        raise ValueError("npm closure exceeds bound")
-                    source = archive.extractfile(item)
-                    if source is None:
-                        raise ValueError("unreadable npm closure member")
-                    with source:
-                        if item.name == "lock.json" and expected is None:
-                            if item.size > NPM_MAX_LOCK:
-                                raise ValueError("npm lockfile exceeds bound")
-                            data = source.read(NPM_MAX_LOCK + 1)
-                            expected = npm_locked_tarballs(data, policy)
-                            (root / "package-lock.json").write_bytes(data)
-                            continue
-                        identity = item.name.removeprefix("packages/")
-                        if (expected is None or item.name != "packages/" + identity
-                                or identity not in expected):
-                            raise ValueError("unexpected npm closure member")
-                        destination = npm_content_path(workspace, identity)
-                        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                        hashed = hashlib.sha512()
-                        copied = 0
-                        with destination.open("xb") as target:
-                            while block := source.read(1024 * 1024):
-                                copied += len(block)
-                                hashed.update(block)
-                                target.write(block)
-                        if copied != item.size or hashed.hexdigest() != identity:
-                            raise ValueError("npm cached tarball integrity mismatch")
-        if expected is None:
-            raise ValueError("npm closure lacks lockfile")
-    except (OSError, ValueError, TypeError, KeyError, tarfile.TarError) as error:
-        fail("offline npm dependency closure invalid: " + type(error).__name__)
 
 
 def prepare_wrangler(
@@ -2342,14 +2118,6 @@ def prepare_wrangler(
         fd = os.open(workspace / leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
                      os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         os.close(fd)
-    preferred = (not INSTALLATION_OFFLINE and ARTIFACT_INPUT is not None
-                 and (ARTIFACT_INPUT.stage / "npm-wrangler.tar").is_file())
-    lock_mode = INSTALLATION_OFFLINE or preferred or (ARTIFACT_INPUT is not None
-        and (ARTIFACT_INPUT.stage / ".publish").is_file())
-    dependency = artifact_item.version
-    if lock_mode:
-        shutil.copyfile(archive_path, root / NPM_LOCAL_LEAF)
-        dependency = "file:./" + NPM_LOCAL_LEAF
     # npm 12 blocks unapproved dependency install hooks. These two native
     # dependencies belong to Wrangler; keep their approval in its own project.
     (root / "package.json").write_text(
@@ -2358,7 +2126,7 @@ def prepare_wrangler(
                 "name": "wrangler-runtime",
                 "private": True,
                 "dependencies": {
-                    policy.wrangler_package_name: dependency
+                    policy.wrangler_package_name: artifact_item.version
                 },
                 "allowScripts": {"esbuild": True, "workerd": True},
             },
@@ -2368,62 +2136,19 @@ def prepare_wrangler(
         + "\n",
         encoding="utf-8",
     )
-    replayed = False
-
-    def npm_install(local_only, *, optional=False):
-        npm_args = [
+    run_checked(
+        [
             str(policy.wrangler_node_root / "bin/npm"),
-            "ci" if local_only else "install",
+            "install",
             "--prefix", str(root), "--omit=dev", "--no-audit", "--no-fund",
             "--registry", policy.wrangler_npm_registry_url,
-        ]
-        if local_only:
-            npm_args.append("--offline")
-        elif lock_mode:
-            npm_args.append("--package-lock=true")
-        else:
-            npm_args.extend(("--no-save", "--package-lock=false", str(archive_path)))
-        if optional:
-            # Native dependency scripts must not use the network to conceal
-            # an incomplete preferred closure. A private PID namespace also
-            # stops descendants when this isolated transaction exits.
-            npm_args = ["unshare", "--net", "--pid", "--fork", "--kill-child", "--", *npm_args]
-        return run_checked(
-            npm_args, f"installing Wrangler {artifact_item.version} with npm",
-            timeout=policy.npm_timeout_seconds, cwd=root,
-            environment=npm_environment(policy, workspace, local_only=local_only),
-            allow_failure=optional,
-        )
-
-    if INSTALLATION_OFFLINE:
-        npm_restore_closure(root, workspace, policy)
-        npm_install(True)
-        replayed = True
-    elif preferred:
-        try:
-            npm_restore_closure(root, workspace, policy)
-        except ToolInstallError:
-            pass  # No native subprocess has started yet.
-        else:
-            replayed = npm_install(True, optional=True).returncode == 0
-        if not replayed:
-            # The private local transaction has stopped normally. Remove its
-            # incomplete graph, not another application's cache or outputs.
-            for path in (root / "node_modules", workspace / "npm-cache", workspace / "npm-home"):
-                if path.exists():
-                    shutil.rmtree(path)
-            (workspace / "npm-home").mkdir(mode=0o700)
-            (root / "package-lock.json").unlink(missing_ok=True)
-            (ARTIFACT_INPUT.stage / "npm-wrangler.tar").unlink(missing_ok=True)
-            print("warning: preferred Wrangler closure incomplete; resolving native online inputs",
-                  file=sys.stderr)
-            npm_install(False)
-    else:
-        npm_install(False)
-    # A successful npm resolution established the lock and verified content
-    # graph. Capture it before later package metadata/entrypoint validation.
-    if lock_mode and not INSTALLATION_OFFLINE and not (preferred and replayed):
-        npm_capture_closure(root, workspace, policy)
+            "--no-save", "--package-lock=false", str(archive_path),
+        ],
+        f"installing Wrangler {artifact_item.version} with npm",
+        timeout=policy.npm_timeout_seconds,
+        cwd=root,
+        environment=npm_environment(policy, workspace),
+    )
     package_json = (
         root / "node_modules" / policy.wrangler_package_name / "package.json"
     )
@@ -2434,19 +2159,6 @@ def prepare_wrangler(
     if installed_package.get("version") != artifact_item.version:
         fail("npm installed an unexpected Wrangler version")
     ensure_wrangler_command_executable(policy, root)
-    if lock_mode:
-        if preferred and replayed:
-            try:
-                (ARTIFACT_INPUT.stage / ".npm-wrangler-reused").touch(mode=0o600, exist_ok=False)
-            except OSError:
-                print("warning: optional npm reuse receipt unavailable", file=sys.stderr)
-        # Preserve the existing installed layout: no installer archive, npm
-        # cache or temporary local dependency path survives publication.
-        project = json.loads((root / "package.json").read_text(encoding="utf-8"))
-        project["dependencies"][policy.wrangler_package_name] = artifact_item.version
-        (root / "package.json").write_text(json.dumps(project, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        (root / "package-lock.json").unlink(missing_ok=True)
-        (root / NPM_LOCAL_LEAF).unlink()
     write_release_record(
         root,
         artifact_item,
@@ -2890,40 +2602,12 @@ def install_tools(policy: InstallPolicy) -> None:
 
 
 def main() -> int:
-    global ARTIFACT_INPUT, INSTALLATION_OFFLINE
     parser = argparse.ArgumentParser(description="Provision pinned upstream DevOps tools")
     parser.add_argument("--policy", type=pathlib.Path, required=True)
-    parser.add_argument("--acquisition-plan", action="store_true")
-    parser.add_argument("--artifact-stage", type=pathlib.Path)
-    parser.add_argument("--offline", action="store_true")
     args = parser.parse_args()
     try:
         policy = load_policy(args.policy)
         require_root(policy)
-        if args.acquisition_plan:
-            rows = [(item.digest_algorithm, item.expected_digest, item.url)
-                    for item in policy.download_artifacts]
-            rows.extend(('sha256', item.expected_digest, item.url)
-                        for item in policy.yt_dlp_plugin_files)
-            for algorithm, expected, url in sorted(set(rows)):
-                print(f"{algorithm}|{expected}|{url}")
-            return 0
-        INSTALLATION_OFFLINE = args.offline
-        if args.artifact_stage is not None:
-            stage = args.artifact_stage
-            info = stage.lstat()
-            if (not stage.is_absolute() or not stat.S_ISDIR(info.st_mode)
-                    or info.st_uid != 0 or info.st_gid != 0
-                    or stat.S_IMODE(info.st_mode) != 0o700):
-                fail("unsafe DevOps artifact stage")
-            spec = importlib.util.spec_from_file_location('installer_artifact_input', stage / 'bridge.py')
-            if spec is None or spec.loader is None:
-                fail("missing trusted DevOps archive bridge")
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            ARTIFACT_INPUT = module.ArtifactInput(stage)
-        if INSTALLATION_OFFLINE and ARTIFACT_INPUT is None:
-            fail("offline DevOps acquisition requires a verified local stage")
         install_tools(policy)
     except DependencyProcessUnknown as exc:
         print(f"fatal: {exc}", file=sys.stderr)

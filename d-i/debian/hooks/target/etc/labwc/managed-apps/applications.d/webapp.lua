@@ -7,6 +7,7 @@ return {
   mode = "intel", -- auto | launch | intel | nvidia | temporary
   actions = {
     Launch = true,
+    Normal = false,
     IntelAccelerated = true,
     NvidiaAccelerated = true,
     PurePrivacy = false,

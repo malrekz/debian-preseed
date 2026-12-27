@@ -434,32 +434,7 @@ class BatchRenderTests(unittest.TestCase):
         self.assertTrue(self.root.is_dir())
         return result
 
-    def test_restored_namespace_updates_only_changed_members(self):
-        self.candidate({
-            'catalog/perl.tsv': b'assets/Fixture.pm\tfixture/Fixture.pm\tcommon\n'
-                                b'assets/Second.pm\tfixture/Second.pm\tcommon\n',
-            'assets/Second.pm': b'package Second; 1;\n',
-        })
-        namespace = self.destination / 'fixture'
-        namespace.mkdir(parents=True)
-        same = namespace / 'Fixture.pm'
-        changed = namespace / 'Second.pm'
-        same.write_bytes(b'package Fixture; 1;\n')
-        changed.write_bytes(b'package Second; 0;\n')
-        for path in (same, changed):
-            path.chmod(0o644)
-        inode = same.stat().st_ino
-        changed_inode = changed.stat().st_ino
-        marker = self.root / 'inputs/deployment-restored'
-        marker.write_text(f"deployment-restored-v1 {'a'*64} {'b'*64}\n")
-        marker.chmod(0o600)
-        report = self.run_render()
-        self.assertEqual(report['published_perl_files'], 2)
-        self.assertEqual(same.stat().st_ino, inode)
-        self.assertNotEqual(changed.stat().st_ino, changed_inode)
-        self.assertEqual(changed.read_bytes(), b'package Second; 1;\n')
-
-    def test_restored_namespace_rejects_unowned_files_before_writes(self):
+    def test_existing_perl_namespace_is_rejected_without_replacement(self):
         self.candidate({})
         namespace = self.destination / 'fixture'
         namespace.mkdir(parents=True)
@@ -469,11 +444,8 @@ class BatchRenderTests(unittest.TestCase):
         foreign = namespace / 'Unexpected.pm'
         foreign.write_bytes(b'unowned')
         foreign.chmod(0o644)
-        marker = self.root / 'inputs/deployment-restored'
-        marker.write_text(f"deployment-restored-v1 {'a'*64} {'b'*64}\n")
-        marker.chmod(0o600)
         result = self.run_render(succeeds=False)
-        self.assertIn(b'unexpected member', result.stderr)
+        self.assertIn(b'refusing to replace existing Perl namespace', result.stderr)
         self.assertEqual(prior.read_bytes(), b'old')
         self.assertEqual(foreign.read_bytes(), b'unowned')
 
@@ -1384,7 +1356,6 @@ raise SystemExit(module['main']([*sys.argv[3:5], str(paths[1]), str(paths[2]), s
             ' *) exit 94 ;; esac; }',
             'policy=$8; runner=$9; fixture_python=${10}',
             'app_veth_dns_placeholder_map() { cat "$policy"; }',
-            'source_installation_mode_effective() { printf "%s\\n" online; }',
             'run_in_target() { shift; [ "$1" = /usr/bin/python3 ]; shift 3;',
             ' "$fixture_python" -I -B "$runner" "$TARGET_ROOT" "$@"; }',
             'configure_target_stubby'))
@@ -1660,8 +1631,8 @@ set -eu
 input=$2
 workers=$3
 failing=$4
-external_private_directory() { [ -d "$1" ] && [ ! -L "$1" ]; }
-external_private_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
+installer_private_directory() { [ -d "$1" ] && [ ! -L "$1" ]; }
+installer_private_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
 render_target_template_placeholder_map() {
     printf 'TEMPLATE=fixture\n'
     [ "$failing" != templates ] || return 37

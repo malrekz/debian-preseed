@@ -1,4 +1,13 @@
 """Pure release archive and binary tests. No compiler, network, or vendor program runs."""
+from __future__ import annotations
+
+from pathlib import Path as _IsolationPath
+import sys as _isolation_sys
+_isolation_sys.path.insert(0, str(_IsolationPath(__file__).resolve().parents[3] / 'tools'))
+_isolation_sys.path.insert(0, '/workspace/repository/tools')
+from isolation import require_test_isolation as _require_test_isolation
+_isolation_sys.path.pop(0)
+_require_test_isolation()
 
 import hashlib
 import importlib.util
@@ -53,7 +62,7 @@ class HevSourceTests(unittest.TestCase):
                              digest or hashlib.sha256(path.read_bytes()).hexdigest(),
                              16777216, 67108864)
 
-    def test_production_and_strict_offline_share_the_pinned_release_selector(self):
+    def test_production_uses_pinned_online_release_selector(self):
         seed = Path(__file__).resolve().parents[1]
         security = (seed / "scripts/late/security.sh").read_text()
         active = security.split("configure_target_app_veth() {", 1)[1].split("\n}\n", 1)[0]
@@ -64,19 +73,17 @@ class HevSourceTests(unittest.TestCase):
         builder = security.split("stage_target_native_hev_engines() (", 1)[1].split("\n)\n", 1)[0]
         self.assertIn('[ "$hev_arch" = amd64 ] || installer_fatal', builder)
         self.assertIn('if [ "$hev_source_build" = 1 ]; then', builder)
-        self.assertLess(builder.index("installer_artifact_restore_wait"), builder.index("source_network_acquisition_allowed"))
-        self.assertLess(builder.index("source_network_acquisition_allowed"), builder.index("download pinned"))
-        self.assertLess(builder.index("authenticate and extract"), builder.index("installer_artifact_publish_verified"))
+        self.assertIn('installer_hev_source_select "$hev_role"', builder)
+        self.assertIn("download pinned $hev_name source", builder)
+        self.assertIn("authenticate and extract $hev_name source", builder)
         self.assertIn("hev_unshare=$(target_real_unshare_command) || exit $?", builder)
         self.assertIn('"$hev_unshare" --net --', builder)
         self.assertIn("verify amd64", builder)
         self.assertIn("download pinned $hev_name binary", builder)
         self.assertIn("authenticate and verify amd64 $hev_name binary", builder)
         self.assertIn('"$hev_stage/source-build.py" binary', builder)
-        offline = (seed / "scripts/common/modules/offline-snapshot.sh").read_text()
-        inventory = offline.split("offline_selection_direct_artifacts() (", 1)[1].split("\n)\n", 1)[0]
-        self.assertIn('installer_hev_source_select "$hev_role" || exit 1', inventory)
-        self.assertIn("for hev_role in tproxy tunnel server; do", inventory)
+        online = (seed / "scripts/common/modules/online-artifacts.sh").read_text()
+        self.assertIn("installer_hev_source_select()", online)
 
     def test_all_desktop_roles_supply_native_build_prerequisites(self):
         suite_root = Path(__file__).resolve().parents[2]

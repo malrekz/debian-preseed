@@ -1256,9 +1256,6 @@ ensure_target_dualboot_os_prober_package() {
 
 require_target_dualboot_os_prober_package() {
   [ "${MULTIBOOT_ENABLED:-false}" = "true" ] || return 0
-  if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
-    installer_deployment_late_requests_record dualboot os-prober || exit 1
-  fi
   ensure_target_dualboot_os_prober_package
   test_in_target test -x __INSTALLER_PATH_DIR_USR_BIN__/os-prober || \
     installer_fatal "__INSTALLER_PATH_DIR_USR_BIN__/os-prober is missing in target after repair; GRUB cannot probe other operating systems automatically"
@@ -1359,9 +1356,6 @@ install_target_secure_boot_support_packages() {
   # shellcheck disable=SC2086
   set -- $INSTALLER_SECURE_BOOT_SUPPORT_PACKAGES
   [ "$#" -ge 1 ] || installer_fatal "selected Secure Boot support package set is empty"
-  if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
-    installer_deployment_late_requests_record secure-boot "$@" || exit 1
-  fi
   if secure_boot_selected_packages_installed "$@"; then
     installer_info "selected Secure Boot support packages already fully installed; skipping redundant APT transaction"
     return 0
@@ -1385,13 +1379,7 @@ reinstall_target_grub_boot_chain_packages() {
   # shellcheck disable=SC2086
   set -- $INSTALLER_SECURE_BOOT_BOOT_CHAIN_PACKAGES
   [ "$#" -ge 1 ] || installer_fatal "selected GRUB EFI boot chain package set is empty"
-  if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
-    installer_deployment_late_requests_record grub-chain "$@" || exit 1
-  fi
   prepare_target_volatile_dirs_for_apt
-  if command -v installer_external_apt_checkpoint >/dev/null 2>&1; then
-    installer_external_apt_checkpoint_optional "$TARGET_ROOT" restore "$@"
-  fi
   run_in_target "reinstall selected GRUB EFI boot chain packages on the restored ESP" \
     env DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
     apt-get \
@@ -2054,14 +2042,6 @@ install_target_grub_profiles() (
   ensure_target_grubenv_ready || exit 1
   ensure_target_bootable_kernel_pairs || exit 1
   prepare_target_secure_boot_runtime || exit 1
-  # A personal image carries the old kernel/initrd pair, but its initrd
-  # may embed old disk UUIDs, crypttab, resume and signing configuration.
-  # Rebuild after the current storage and Secure Boot owners have run.
-  if external_private_file "$DIR_INSTALLER_RUNTIME_STATE/deployment-personal.restored" &&
-     [ ! -e "$DIR_INSTALLER_RUNTIME_STATE/deployment-personal.exact" ]; then
-    run_in_target "rebuild restored initramfs for current storage layout" \
-      __INSTALLER_PATH_DIR_USR_SBIN__/update-initramfs -u -k all || exit 1
-  fi
   grub_root_device=$(installer_filesystem_device "${DEV_PART_ROOT}") || exit 1
   grub_rescue_uuid=$(installer_rescue_usb_search_uuid) || exit 1
   install -d -m 0755 ${TARGET_ROOT}${DIR_ETC}/default ${TARGET_ROOT}${DIR_ETC}/grub.d || exit 1

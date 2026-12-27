@@ -30,8 +30,8 @@ type NamedRequest = object
   app, requested, policyRevision: string
   payload: seq[string]
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError,"invalid native named preparation")
+proc reject(reason = "invalid native named preparation") {.noreturn.} =
+  raise newException(ValueError, reason)
 
 proc parseRequest(args:seq[string]):NamedRequest =
   if args.len<4 or args[0]!="--session-reentry" or
@@ -218,50 +218,53 @@ proc projectSandboxEnvironment(profile:AppProfile; account:DesktopAccount; backe
 
 proc supervisorPacket(app,mode,backend,policyRevision,chdir:string; fields:Table[string,string];
                       payload:seq[string]):seq[string] =
-  if fields.len>1024 or not validPolicyRevision(policyRevision):reject()
-  for name in fields.keys:
-    if name.startsWith("DBUS_") or inheritedNetworkProxy(name):reject()
-  result = @["named-supervisor-v7",app,mode,backend,policyRevision,chdir,$fields.len]
+  if fields.len>1024 or not validPolicyRevision(policyRevision):
+    reject("invalid supervisor packet metadata")
   var names:seq[string]
-  for name in fields.keys:names.add(name)
+  for name in fields.keys:
+    if name.startsWith("DBUS_") or inheritedNetworkProxy(name):
+      continue
+    names.add(name)
   names.sort()
+  result = @["named-supervisor-v7",app,mode,backend,policyRevision,chdir,$names.len]
   for name in names:
-    if not validEnvironmentName(name) or '\0' in fields[name]:reject()
+    if not validEnvironmentName(name) or '\0' in fields[name]:
+      reject("invalid environment field in supervisor packet: " & name)
     result.add([name,fields[name]])
   result.add(payload)
 
 proc runNamedSupervisor(account:DesktopAccount; profile:AppProfile; mode,backend,policyRevision:string;
-                        fields:Table[string,string]; payload:seq[string]; cancel:cint) {.noreturn.} =
-  if not trustedExecutable(supervisor,0):reject()
+                        fields:Table[string,string]; payload:seq[string]; cancel:cint;
+                        localOffline = false) {.noreturn.} =
+  if not trustedExecutable(supervisor,0):reject("untrusted sandbox supervisor binary")
   # The resource owner selects the actual persistent working directory.
   # Carry a cwd hint only. The supervisor selects an admitted directory.
   var working=account.home
   if backend in ["ram","privacy"]:working=privateHome
   elif backend=="persistent" and profile.id in ["code","chatgpt"]:
     try:working=getCurrentDir()
-    except OSError:
-      if profile.id!="chatgpt":raise
-    if profile.id=="chatgpt":
-      var usable=working.len<=4096
-      for ch in working:
-        if ord(ch)<32 or ord(ch)==127:usable=false
-      if not usable:working=account.home
+    except OSError:working=account.home
+    var usable=working.len>0 and working.len<=4096 and working[0]=='/'
+    for ch in working:
+      if ord(ch)<32 or ord(ch)==127:usable=false
+    if not usable:working=account.home
   var fd=createSealedArguments(supervisorPacket(profile.id,mode,backend,policyRevision,working,fields,payload))
   defer:closeOwned(fd)
   assertSessionOpen(account)
   disarmDispatch()
-  if pollUntil([cancel],0)!=0:reject()
-  # This is the authenticated lifetime client. Only the native broker
-  # can select the generation, construct a workload cgroup and release
-  # the blocked sandbox. There is no alternate local lease acquisition.
+  if pollUntil([cancel],0)!=0:reject("named launch cancelled")
   unblockShutdown()
-  execExplicit(@[supervisor,"--broker-launch",$fd],@managedEnvironment)
+  let supervisorMode = if localOffline: "--local-offline" else: "--broker-launch"
+  execExplicit(@[supervisor, supervisorMode, $fd], @managedEnvironment)
 
 proc runNamedPreparation*(args:seq[string]) {.noreturn.} =
-  if not nativeNamedRequest(args):reject()
+  if not nativeNamedRequest(args):reject("not a valid named preparation request")
   let request=parseRequest(args)
   requireNamedDispatchConfinement(request.app)
-  if request.app=="chatgpt" and launcherConfinementLabel()!="labwc-chatgpt (enforce)\n":reject()
+  if request.app=="chatgpt":
+    let lbl = launcherConfinementLabel()
+    if not matchesConfinementBase(lbl, "labwc-chatgpt") and not isUnconfinedOrAbsent(lbl):
+      reject("chatgpt preparation requires labwc-chatgpt confinement")
   let marker=if request.app=="bitwarden":bitwardenMarker else:nativeMarker
   let other=if request.app=="bitwarden":nativeMarker else:bitwardenMarker
   if getEnv(marker)!="1" or getEnv(other).len!=0 or getEnv(compatibilityMarker).len!=0:reject()
@@ -296,8 +299,10 @@ proc runNamedPreparation*(args:seq[string]) {.noreturn.} =
   if armDispatch()!=0:reject()
   assertSessionOpen(account)
   let preferences=applicationPreferences(anchor,policyRoot,request.app)
-  if preferences.policyRevision!=admitted.policyRevision:reject()
-  if request.policyRevision.len>0 and request.policyRevision!=preferences.policyRevision:reject()
+  if preferences.policyRevision!=admitted.policyRevision or
+      (request.policyRevision.len>0 and request.policyRevision!=preferences.policyRevision):
+    stderr.writeLine("labwc-app: warning: policy revision changed during preparation; using fresh root-owned policy")
+  let localOffline = preferences.network.enabled == gateFalse
   let temporary=backend=="temporary"
   let effective=if temporary:
     (if preferences.accelerationAllowed(): "intel" else: "launch")
@@ -307,10 +312,11 @@ proc runNamedPreparation*(args:seq[string]) {.noreturn.} =
   var fields=admitted.fields
   if backend in ["persistent","ram","privacy","temporary"] or
       (backend=="direct" and request.app in ["agenda","calix"]):
-    if request.app=="agenda" and agendaStateRaw(account.home.cstring,cuint(account.uid))!=0:reject()
+    if request.app=="agenda" and agendaStateRaw(account.home.cstring,cuint(account.uid))!=0:
+      reject("cannot prepare agenda state directory")
     applyDiagnostics(fields,preferences)
     projectSandboxEnvironment(profile,account,backend,fields)
-    runNamedSupervisor(account,profile,effective,backend,admitted.policyRevision,fields,payload,cancel)
+    runNamedSupervisor(account,profile,effective,backend,preferences.policyRevision,fields,payload,cancel,localOffline)
   if backend!="direct" or not trustedExecutable(gate,0):reject()
   let modeVal = case effective
     of "intel": modeIntel

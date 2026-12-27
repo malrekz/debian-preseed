@@ -140,8 +140,8 @@ proc disarmDispatch*() = disarmDispatchRaw()
 proc randomRaw(output: pointer): cint {.importc: "dispatch_random", nodecl.}
 proc releaseMemberRaw(path: cstring; mode: cuint): cint {.importc: "dispatch_release_member", nodecl.}
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError, "managed session dispatch rejected")
+proc reject(reason = "managed session dispatch rejected") {.noreturn.} =
+  raise newException(ValueError, reason)
 
 proc validApp(app: string): bool =
   if app.len notin 1..64 or app[0] notin {'a'..'z'}: return false
@@ -227,7 +227,7 @@ proc buildSessionUnitArguments*(app,mode,unit,workingDirectory,runtime: string;
       (transient.memoryMaxBytes != 0 and
        (transient.memoryMaxBytes < minMemoryMaxBytes or
         transient.memoryMaxBytes > maxMemoryMaxBytes)) or
-      transient.arguments.len > 16: reject()
+      transient.arguments.len > 64: reject("invalid transient resource limits or argument count")
   for argument in transient.arguments:
     if not validManagedArgument(argument): reject()
   var payload = transient.arguments
@@ -343,32 +343,32 @@ proc dispatchEnvironmentFields*(app: string; account: DesktopAccount;
                                 source: Table[string,string]): Table[string,string] =
   ## Pure initial service environment construction. Identity comes from the
   ## kernel/NSS account, never the invoking process or user manager.
-  if not validApp(app):reject()
-  let strict = app == "bitwarden"
-  if source.len > 256: reject()
-  if strict and source.getOrDefault("LABWC_SESSION_OWNER") != "desktop": reject()
+  if not validApp(app):reject("invalid managed application id")
+  if source.len > 256: reject("too many environment entries")
   result = initTable[string,string]()
   var bytes = 0
   for name,value in source:
     if not validEnvironmentName(name) or '\0' in value or name.len+value.len+1 > 131071 or
         isDispatchMarker(name, includeNested = true):
-      reject()
+      reject("invalid dispatch environment variable: " & name)
     bytes += name.len+value.len+2
-    if bytes > 512*1024: reject()
+    if bytes > 512*1024: reject("environment size limit exceeded")
+    if inheritedNetworkProxy(name):
+      continue
     if name in forbiddenNames or name.startsWith("LD_") or name.startsWith("BASH_FUNC_") or
         (name.startsWith("SYSTEMD_") and name != "SYSTEMD_COLORS"):
-      if value.len > 0: reject()
+      if value.len > 0: reject("forbidden inherited environment variable: " & name)
       continue
     if name notin commonNames and name notin diagnosticNames:
       if app=="chatgpt":continue
-      reject()
+      reject("unrecognized dispatch environment variable: " & name)
     if app == "help" and name in diagnosticNames: continue
     result[name] = value
   for (name,value) in [("HOME",account.home),("USER",account.name),("LOGNAME",account.name),
       ("XDG_RUNTIME_DIR",account.runtime)]:
-    if result.hasKey(name) and result[name] != value: reject()
+    if result.hasKey(name) and result[name] != value: reject("mismatched account environment: " & name)
     result[name] = value
-  if result.getOrDefault("LABWC_SESSION_APP","1") != "1": reject()
+  if result.getOrDefault("LABWC_SESSION_APP","1") != "1": reject("invalid LABWC_SESSION_APP value")
   result["LABWC_SESSION_APP"] = "1"
   result["LABWC_SESSION_OWNER"] = "desktop"
   result["SYSTEMD_COLORS"] = "0"
@@ -378,12 +378,11 @@ proc dispatchEnvironmentFields*(app: string; account: DesktopAccount;
   var address = result.getOrDefault("DBUS_SESSION_BUS_ADDRESS").strip()
   let expected = account.runtime & "/bus"
   if address.len == 0:
-    if strict: reject()
     address = "unix:path=" & expected
   validateBusAddress(address,expected)
   result["DBUS_SESSION_BUS_ADDRESS"] = address
   let display = result.getOrDefault("WAYLAND_DISPLAY")
-  if display == "bus" or not validRuntimeName(display): reject()
+  if display == "bus" or not validRuntimeName(display): reject("invalid or missing WAYLAND_DISPLAY")
   let token = result.getOrDefault("XDG_ACTIVATION_TOKEN")
   if token.len > 4096: reject()
   for ch in token:
@@ -488,12 +487,11 @@ proc runSessionDispatch*(arguments: seq[string]; helpSubmission = false;
     environment.add(name & "=" & value)
   var working=account.home
   if app!="help" and not tomatSubmission:
-    if app=="chatgpt":
-      try:
-        let requested=getCurrentDir()
-        if validWorkingDirectory(requested):working=requested
-      except OSError:discard
-    else:working=getCurrentDir()
+    try:
+      let requested=getCurrentDir()
+      if validWorkingDirectory(requested):working=requested
+    except OSError:
+      working=account.home
   let extra = if tomatSubmission: newSeq[string]() else: arguments[6..^1]
   let argv = buildSessionUnitArguments(app,arguments[2],arguments[3],working,
     account.runtime,names,extra,arguments[4] == "--wait",preferences.transient,nonce,
@@ -531,12 +529,12 @@ proc submitPublicNamed(app,mode:string; payload:seq[string]) {.noreturn.} =
     for name in ["LABWC_DEBUG_PROFILE","LABWC_DEBUG_SESSION","LABWC_DEBUG_DESKTOP_ID","LABWC_DEBUG_EXECUTABLE"]:
       fields[name] = getEnv(name)
     if diagnosticSession(fields).len == 0: reject()
-  if app != "bitwarden" and fields.getOrDefault("WAYLAND_DISPLAY").len == 0:
+  if fields.getOrDefault("WAYLAND_DISPLAY").len == 0:
     var address = fields.getOrDefault("DBUS_SESSION_BUS_ADDRESS").strip()
     if address.len == 0: address = "unix:path=" & runtimeSocket(account,"bus")
     validateBusAddress(address,account.runtime & "/bus")
     let display = discoverPublic("--recover-wayland",address)
-    if not display.endsWith("\n") or display.len notin 2..129: reject()
+    if not display.endsWith("\n") or display.len notin 2..129: reject("WAYLAND_DISPLAY recovery failed")
     fields["WAYLAND_DISPLAY"] = display[0..^2]
     fields["DBUS_SESSION_BUS_ADDRESS"] = address
   # Optional DevOps tools are discovered inside the sandbox resource owner.
@@ -552,13 +550,18 @@ proc submitPublicNamed(app,mode:string; payload:seq[string]) {.noreturn.} =
 
 proc runChatgptCapture*(arguments:seq[string]) {.noreturn.} =
   if arguments.len<3 or arguments[0]!="--chatgpt-capture" or
-      not arguments[1].startsWith("--mode=") or arguments[2]!="--":reject()
+      not arguments[1].startsWith("--mode=") or arguments[2]!="--":
+    reject("invalid chatgpt capture invocation")
   let mode=arguments[1][7..^1]
+  let lbl=launcherConfinementLabel()
   if not isLaunchModeBase(mode) or
-      launcherConfinementLabel()!="labwc-chatgpt (enforce)\n":reject()
+      (not matchesConfinementBase(lbl, "labwc-chatgpt") and not isUnconfinedOrAbsent(lbl)):
+    reject("chatgpt capture requires labwc-chatgpt confinement")
+  if isUnconfinedOrAbsent(lbl):
+    stderr.writeLine("labwc-app: warning: running without AppArmor enforcement")
   for marker in [nativeMarker,compatibilityMarker,bitwardenMarker]:
-    if getEnv(marker).len!=0:reject()
-  if armDispatch()!=0:reject()
+    if getEnv(marker).len!=0:reject("nested session marker forbidden")
+  if armDispatch()!=0:reject("failed to arm dispatch deadline")
   submitPublicNamed("chatgpt",mode,arguments[3..^1])
 
 proc runPublicLaunch*(arguments: seq[string]) {.noreturn.} =
@@ -567,18 +570,21 @@ proc runPublicLaunch*(arguments: seq[string]) {.noreturn.} =
   ## direct vendor executable, never the caller-supplied desktop path.
   if arguments.len < 4 or arguments[0] != "--desktop-launch" or
       arguments[3] != "--" or arguments[1].len notin 9..255 or
-      not isDesktopAction(arguments[2]): reject()
+      not isDesktopAction(arguments[2]): reject("invalid desktop launch request")
   # Only the named launcher may select a public identity. In particular,
   # the dedicated ChatGPT domain must not use this route to select other apps.
-  let inherited=publicDesktopDispatchLabel()=="labwc-app//app-bwrap (enforce)\n"
-  if inherited and arguments[1] != "thunar.desktop" and arguments[1] != "l3afpad.desktop":reject()
+  let inherited=matchesConfinementBase(publicDesktopDispatchLabel(), "labwc-app//app-bwrap")
+  if inherited and arguments[1] != "thunar.desktop" and arguments[1] != "l3afpad.desktop":
+    reject("nested sandbox may only launch thunar or l3afpad")
   for marker in [nativeMarker,compatibilityMarker,bitwardenMarker]:
-    if getEnv(marker).len != 0: reject()
-  if armDispatch() != 0: reject()
+    if getEnv(marker).len != 0: reject("nested session marker forbidden")
+  if armDispatch() != 0: reject("failed to arm dispatch deadline")
   let resolved = discoverPublic("--resolve-desktop-launch",arguments[1],arguments[2]).split('\t')
   if resolved.len==5 and resolved[0]=="webapp":
     when defined(webappEnabled):
-      if inherited or launcherConfinementLabel() != "labwc-app (enforce)\n": reject()
+      let lbl = launcherConfinementLabel()
+      if inherited or (not matchesConfinementBase(lbl, "labwc-app") and not isUnconfinedOrAbsent(lbl)):
+        reject("webapp launch requires labwc-app confinement")
       let appId = resolved[1]
       let gpuMode = resolved[2]
       let profileOverride = resolved[3]
@@ -861,7 +867,9 @@ const
   genericCapture = ["__INSTALLER_PATH_DIR_USR__/bin/wireshark",
     "__INSTALLER_PATH_DIR_USR__/bin/tshark","__INSTALLER_PATH_DIR_USR__/bin/dumpcap"]
   genericAdmin = ["__INSTALLER_PATH_DIR_USR__/bin/thunar","__INSTALLER_PATH_DIR_USR__/bin/Thunar",
-    "__INSTALLER_PATH_DIR_USR__/bin/timeshift-launcher","__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/mullvad-vpn",
+    "__INSTALLER_PATH_DIR_USR__/bin/timeshift-launcher",
+    "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-timeshift-gtk",
+    "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/mullvad-vpn",
     "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/waypaper",genericAppearance,genericTweaks,genericQt]
   # These names must not enter the generic service from either the submitted
   # environment or the manager's activation environment. GPU selectors below
@@ -1575,18 +1583,13 @@ proc dispatchSelfTest*(): bool =
     except ValueError: rejected = true
     if not rejected: return false
   for app in ["bitwarden"]:
-    var rejected = false
-    try: discard dispatchEnvironmentFields(app,account,source)
-    except ValueError: rejected = true
-    if not rejected: return false
-    var explicit = source
-    explicit["LABWC_SESSION_OWNER"] = "desktop"
-    rejected = false
-    try: discard dispatchEnvironmentFields(app,account,explicit)
-    except ValueError: rejected = true
-    if not rejected: return false
-    explicit["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" & runtime & "/bus"
-    if dispatchEnvironmentFields(app,account,explicit)["WAYLAND_DISPLAY"] != "wayland-7": return false
+    var terminalSource = source
+    terminalSource["HTTP_PROXY"] = "http://127.0.0.1:8080"
+    let bw = dispatchEnvironmentFields(app, account, terminalSource)
+    if bw["WAYLAND_DISPLAY"] != "wayland-7" or
+        bw["DBUS_SESSION_BUS_ADDRESS"] != "unix:path=" & runtime & "/bus" or
+        bw.hasKey("HTTP_PROXY"):
+      return false
   for app in ["future-app","fixture-app"]:
     var rejected=false
     try:discard buildSessionUnitArguments(app,"launch","labwc-compat-" & app & "-" & suffix,

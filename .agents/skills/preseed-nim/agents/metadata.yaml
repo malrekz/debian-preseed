@@ -1,3 +1,0 @@
-interface:
-  display_name: "Nim"
-  short_description: "Implement Nim FFI and resource ownership"

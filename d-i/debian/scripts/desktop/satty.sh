@@ -103,18 +103,12 @@ desktop_satty_prepare_private_deb() {
   [ -f "$satty_private_deb_host" ] && [ ! -L "$satty_private_deb_host" ] ||
     desktop_satty_fail "private Satty GLIBC download is missing package: ${satty_private_expected_package}"
 
-  # A successful restore authenticated the exact private staged bytes.
-  # Fresh network downloads still require the same configured SHA-256 pin.
-  if [ "$satty_private_download_cache_hit" = true ]; then
-    satty_private_deb_sha256=$satty_private_expected_sha256
-  else
-    satty_private_deb_sha256=$(
-      capture_in_target "hash private ${satty_private_expected_package} package" __INSTALLER_PATH_DIR_USR_BIN__/sha256sum "$satty_private_deb" |
-        awk '{print $1}'
-    )
-    [ "$satty_private_deb_sha256" = "$satty_private_expected_sha256" ] ||
-      desktop_satty_fail "downloaded ${satty_private_expected_package} package SHA-256 does not match the pinned Debian package"
-  fi
+  satty_private_deb_sha256=$(
+    capture_in_target "hash private ${satty_private_expected_package} package" __INSTALLER_PATH_DIR_USR_BIN__/sha256sum "$satty_private_deb" |
+      awk '{print $1}'
+  )
+  [ "$satty_private_deb_sha256" = "$satty_private_expected_sha256" ] ||
+    desktop_satty_fail "downloaded ${satty_private_expected_package} package SHA-256 does not match the pinned Debian package"
 
   satty_private_identity=$(capture_target_deb_identity "$satty_private_deb") ||
     desktop_satty_fail "failed to read private Debian archive identity"
@@ -128,10 +122,6 @@ EOF_DEB_IDENTITY
   [ "$satty_private_architecture" = "$satty_private_expected_architecture" ] ||
     desktop_satty_fail "downloaded ${satty_private_expected_package} package has unexpected Architecture: ${satty_private_architecture:-unset}"
 
-  if [ "$satty_private_download_cache_hit" = false ] &&
-     command -v installer_artifact_publish_verified >/dev/null 2>&1; then
-    installer_artifact_publish_verified "$satty_private_expected_sha256" "$satty_private_deb_host" 134217728 || :
-  fi
   SATTY_PRIVATE_PACKAGE_SHA256=$satty_private_deb_sha256
 }
 
@@ -139,14 +129,6 @@ desktop_satty_download_private_deb() {
   satty_private_download_name=$1
   satty_private_download_url=$2
   satty_private_download_path=$3
-  satty_private_download_sha256=${4:-}
-  satty_private_download_cache_hit=false
-  if [ -n "$satty_private_download_sha256" ] &&
-     command -v installer_artifact_restore_wait >/dev/null 2>&1 &&
-     installer_artifact_restore_wait "$satty_private_download_sha256" "${TARGET_ROOT}$satty_private_download_path" 134217728; then
-    satty_private_download_cache_hit=true
-    return 0
-  fi
 
   if ! attempt_in_target "download private Satty ${satty_private_download_name} package from Debian Snapshot" \
     __INSTALLER_PATH_DIR_USR_BIN__/env -i \
@@ -278,11 +260,7 @@ desktop_install_satty() {
   rm -rf -- "${TARGET_ROOT}${satty_work_dir}"
   install -d -m 0700 "$satty_extract_host"
 
-  satty_cache_hit=false
-  if command -v installer_artifact_restore_wait >/dev/null 2>&1 &&
-     installer_artifact_restore_wait "$LABWC_SATTY_SHA256" "$satty_archive_host" 536870912; then
-    satty_cache_hit=true
-  elif ! attempt_in_target "download pinned Satty release" \
+  if ! attempt_in_target "download pinned Satty release" \
     __INSTALLER_PATH_DIR_USR_BIN__/env -i \
       HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ \
       LC_ALL=C \
@@ -309,19 +287,12 @@ desktop_install_satty() {
 
   [ -f "$satty_archive_host" ] && [ ! -L "$satty_archive_host" ] ||
     desktop_satty_fail "downloaded Satty archive is not a regular file"
-  if [ "$satty_cache_hit" = true ]; then
-    satty_archive_sha256=$LABWC_SATTY_SHA256
-  else
-    satty_archive_sha256=$(
-      capture_in_target "hash downloaded Satty archive" __INSTALLER_PATH_DIR_USR_BIN__/sha256sum "$satty_archive" |
-        awk '{print $1}'
-    )
-    [ "$satty_archive_sha256" = "$LABWC_SATTY_SHA256" ] ||
-      desktop_satty_fail "downloaded Satty archive SHA-256 does not match the pinned release"
-    if command -v installer_artifact_publish_verified >/dev/null 2>&1; then
-      installer_artifact_publish_verified "$LABWC_SATTY_SHA256" "$satty_archive_host" 536870912 || :
-    fi
-  fi
+  satty_archive_sha256=$(
+    capture_in_target "hash downloaded Satty archive" __INSTALLER_PATH_DIR_USR_BIN__/sha256sum "$satty_archive" |
+      awk '{print $1}'
+  )
+  [ "$satty_archive_sha256" = "$LABWC_SATTY_SHA256" ] ||
+    desktop_satty_fail "downloaded Satty archive SHA-256 does not match the pinned release"
 
   satty_member_list=$(capture_in_target "list downloaded Satty archive" __INSTALLER_PATH_DIR_BIN__/tar -tzf "$satty_archive")
   if ! printf '%s\n' "$satty_member_list" |

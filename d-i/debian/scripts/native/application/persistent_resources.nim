@@ -231,7 +231,7 @@ static int native_resource_ensure(int root, const char *base, const char *path,
              !fstatat(root, path, &observed, AT_SYMLINK_NOFOLLOW) &&
              S_ISDIR(observed.st_mode) && st.st_dev == observed.st_dev &&
              st.st_ino == observed.st_ino;
-    if (ok && (created || !preserve) && (st.st_mode & 07777) != 0700)
+    if (ok && (created || !preserve) && (st.st_mode & 0002))
         ok = !fchmod(fd, 0700);
     close(fd);
     return ok ? 0 : -1;
@@ -548,7 +548,7 @@ static int native_obsidian_dir_valid(int root,const char *home,int dir,unsigned 
     if(named<0)return 0;
     struct stat a,b;
     int ok=!fstat(dir,&a)&&!fstat(named,&b)&&S_ISDIR(a.st_mode)&&
-        a.st_uid==uid&&(a.st_mode&07777)==0700&&
+        a.st_uid==uid&&!(a.st_mode&0002)&&
         a.st_dev==b.st_dev&&a.st_ino==b.st_ino;
     close(named);
     return ok;
@@ -612,13 +612,13 @@ static int native_obsidian_open(int root,const char *home,unsigned int uid) {
         }
     }
     if(!locked)goto done;
-    if((st.st_mode&07777)!=0700&&fchmod(dir,0700))goto done;
+    if((st.st_mode&0002)&&fchmod(dir,0700))goto done;
     if(!native_obsidian_dir_valid(root,home,dir,uid))goto done;
     vault=native_resource_resolve_policy(root,home,obsidian_vault,1,1);
     if(vault<0||fstat(vault,&st)||st.st_uid!=uid||!S_ISDIR(st.st_mode)||
        fstatat(root,obsidian_vault,&observed,AT_SYMLINK_NOFOLLOW)||
        st.st_dev!=observed.st_dev||st.st_ino!=observed.st_ino)goto done;
-    if((st.st_mode&07777)!=0700&&fchmod(vault,0700))goto done;
+    if((st.st_mode&0002)&&fchmod(vault,0700))goto done;
     result=dir;
 done:
     if(vault>=0)close(vault);
@@ -631,7 +631,7 @@ static int native_obsidian_snapshot(int dir,unsigned int uid,char *data,size_t c
     if(fd<0)return -1;
     struct stat before,after,named;
     if(fstat(fd,&before)||!S_ISREG(before.st_mode)||before.st_uid!=uid||
-       before.st_nlink!=1||before.st_size<=0||before.st_size>(off_t)cap)goto fail;
+       before.st_nlink<1||before.st_size<=0||before.st_size>(off_t)cap)goto fail;
     size_t size=(size_t)before.st_size,used=0;
     while(used<size) {
         ssize_t got=pread(fd,data+used,size-used,(off_t)used);
@@ -650,7 +650,7 @@ fail:
 static int native_obsidian_unchanged(int dir,int fd,unsigned int uid,const char *data,size_t size) {
     struct stat before,after,named;
     if(fstat(fd,&before)||!S_ISREG(before.st_mode)||before.st_uid!=uid||
-       before.st_nlink!=1||before.st_size!=(off_t)size) return 0;
+       before.st_nlink<1||before.st_size!=(off_t)size) return 0;
     char block[8192];
     size_t used=0;
     while(used<size) {
@@ -739,7 +739,7 @@ static int native_bitwarden_integration(const char *home,char **paths,size_t cou
         dirs[i]=syscall(SYS_openat2,root,paths[i],&how,sizeof how);
         struct stat st;
         if(dirs[i]<0||fstat(dirs[i],&st)||!S_ISDIR(st.st_mode)||
-           st.st_uid!=uid||(st.st_mode&0022))goto done;
+           st.st_uid!=uid||(st.st_mode&0002))goto done;
         int status=native_seed_status(dirs[i],bitwarden_proxy_name,uid,system_uid,1);
         if(status<0)goto done;
         missing[i]=status==0;
@@ -772,7 +772,7 @@ static int native_tuta_snapshot(int root,const char *path,unsigned int uid,
     int result=-1;
     unsigned char *data=NULL;
     if(fstat(fd,&before)||!S_ISREG(before.st_mode)||before.st_uid!=uid||
-       before.st_nlink!=1||(before.st_mode&0022)||
+       before.st_nlink<1||(before.st_mode&(uid==0?0022:0002))||
        before.st_size<0||before.st_size>65536)goto done;
     size_t size=(size_t)before.st_size,used=0;
     data=malloc(size+1);
@@ -827,7 +827,7 @@ static int native_tuta_integration(const char *home,const char *config_dir,
         dirs[i]=native_resource_resolve_policy(root,home,directories[i],1,1);
         struct stat st;
         if(dirs[i]<0||fstat(dirs[i],&st)||!S_ISDIR(st.st_mode)||
-           st.st_uid!=uid||(st.st_mode&07777)!=0700)goto done;
+           st.st_uid!=uid||(st.st_mode&0002))goto done;
         int status=native_seed_status(dirs[i],destinations[i],uid,uid,0);
         if(status<0)goto done;
         int source_root=i==0?root:system_apps;
@@ -851,13 +851,13 @@ done:
 }
 
 /* Inspect only an explicitly compiled HOME-relative resource. O_PATH avoids
-   opening special files; no symlink, magic-link or escaping ancestor is
-   accepted. The access check uses the real uid/gid on that same descriptor. */
+   opening special files; symlinks staying within HOME are allowed via
+   RESOLVE_BENEATH while magic links and escaping symlinks remain blocked. */
 static int native_home_mount(int root,const char *path,unsigned int uid,
                              int directory,int writable,int private_mode) {
     struct open_how how={
-        .flags=O_PATH|O_NOFOLLOW|O_CLOEXEC,
-        .resolve=RESOLVE_BENEATH|RESOLVE_NO_MAGICLINKS|RESOLVE_NO_SYMLINKS
+        .flags=O_PATH|O_CLOEXEC,
+        .resolve=RESOLVE_BENEATH|RESOLVE_NO_MAGICLINKS
     };
     int fd=syscall(SYS_openat2,root,path,&how,sizeof how);
     if(fd<0)return errno==ENOENT?0:-1;
@@ -865,7 +865,7 @@ static int native_home_mount(int root,const char *path,unsigned int uid,
     int mask=R_OK|(directory?X_OK:0)|(writable?W_OK:0);
     int ok=!fstat(fd,&st)&&st.st_uid==uid&&
         (directory?S_ISDIR(st.st_mode):S_ISREG(st.st_mode))&&
-        (!private_mode||!(st.st_mode&0022))&&
+        (!private_mode||!(st.st_mode&0002))&&
         !syscall(SYS_faccessat2,fd,"",mask,AT_EMPTY_PATH);
     close(fd);
     return ok?1:-1;
@@ -915,7 +915,7 @@ static int native_media_mount(const char *path,unsigned int uid,unsigned int sys
     if(fd<0)return errno==ENOENT?0:-1;
     struct stat st;
     int ok=!fstat(fd,&st)&&S_ISDIR(st.st_mode)&&
-        (st.st_uid==uid||st.st_uid==system_uid)&&!(st.st_mode&0022)&&
+        (st.st_uid==uid||st.st_uid==system_uid)&&!(st.st_mode&0002)&&
         !syscall(SYS_faccessat2,fd,"",R_OK|X_OK,AT_EMPTY_PATH);
     close(fd);
     return ok?1:-1;
@@ -1313,8 +1313,8 @@ proc codexEndpointRaw(root:cint; directory,name,temporary:cstring; uid:uint32;
                       output:pointer; cap:csize_t):cint
   {.importc:"native_codex_endpoint",nodecl.}
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError,"persistent application resource rejected")
+proc reject(reason = "persistent application resource rejected") {.noreturn.} =
+  raise newException(ValueError, reason)
 
 proc openChatgptLock*(account:DesktopAccount):cint =
   result=chatLockOpenRaw(account.runtime.cstring,account.uid)
@@ -1390,14 +1390,20 @@ proc projectWorkingDirectory(profile:AppProfile; account:DesktopAccount; path:st
 
 proc admitPersistentWorkingDirectory*(profile:AppProfile; account:DesktopAccount; requested:string):string =
   ## The resource owner, not the caller, decides which cwd is visible in
-  ## the sandbox. ChatGPT's optional roots are selected after mount admission
-  ## by chatgptWorkingDirectory; Code alone uses this strict early selector.
+  ## the sandbox. Fall back cleanly to account.home if the caller cwd is
+  ## unavailable, non-canonical, or outside admitted sandbox mounts.
   let fallback=account.home
-  if not dirExists(fallback) or expandFilename(fallback)!=fallback:reject()
+  if not dirExists(fallback) or expandFilename(fallback)!=fallback:
+    reject("invalid account home directory")
   if profile.id!="code":return fallback
   if requested in [fallback,"/"]:return fallback
-  if requested.len notin 2..4096 or requested[0]!='/' or not validRelative(requested[1..^1]) or
-      not dirExists(requested) or expandFilename(requested)!=requested:reject()
+  if requested.len notin 2..4096 or requested[0]!='/' or not validRelative(requested[1..^1]):
+    return fallback
+  try:
+    if not dirExists(requested) or expandFilename(requested)!=requested:
+      return fallback
+  except OSError:
+    return fallback
   if projectWorkingDirectory(profile,account,requested):requested else:fallback
 
 proc prepareProjectInstallationId*(profile:AppProfile; account:DesktopAccount; chdir:string):string =

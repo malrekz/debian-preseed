@@ -330,24 +330,15 @@ app_veth_dns_placeholder_map
                         HELPER['main'](['--installation-mode', 'online', 'template', 'map', '-', 'lua-template'])
                     published.assert_not_called()
 
-    def test_offline_modes_validate_local_public_trust_without_network(self):
+    def test_only_online_installation_mode_is_accepted(self):
         _, upstreams, _ = policy()
         verify = HELPER['verify_public_for_installation']
-        for mode in ('offline', 'prefer-offline'):
-            with self.subTest(mode=mode):
-                context = mock.Mock()
-                context.get_ca_certs.return_value = [{}]
-                with mock.patch.dict(verify.__globals__, read_owned=mock.Mock(return_value=b'fixture PEM'),
-                                     verify_public=mock.Mock(side_effect=AssertionError('unexpected TLS probe'))), \
-                        mock.patch.object(ssl, 'SSLContext', return_value=context):
-                    verify(upstreams, mode)
-                    context.load_verify_locations.assert_called_once_with(cadata='fixture PEM')
-                    verify.__globals__['verify_public'].assert_not_called()
-                    context.get_ca_certs.return_value = []
-                    with self.assertRaises(ValueError):
-                        verify(upstreams, mode)
-        with self.assertRaises(ValueError):
-            verify(upstreams, 'unknown')
+        with mock.patch.dict(verify.__globals__, verify_public=mock.Mock()) as ns:
+            verify(upstreams, 'online')
+            ns['verify_public'].assert_called_once_with(upstreams)
+        for rejected in ('offline', 'unknown'):
+            with self.subTest(mode=rejected), self.assertRaises(ValueError):
+                verify(upstreams, rejected)
 
     def test_explicit_mode_is_required_before_any_publication(self):
         with mock.patch.dict(HELPER['main'].__globals__, publish=mock.Mock(), read_owned=mock.Mock()) as ns:
@@ -359,13 +350,12 @@ app_veth_dns_placeholder_map
 
     def test_installer_wiring_uses_typed_credential_reader_and_fixed_ca_path(self):
         installer = (SEED/'scripts/late/security.sh').read_text(encoding='utf-8')
-        section = installer.split('configure_target_stubby() (', 1)[1].split('\nconfigure_target_app_veth()', 1)[0]
+        section = installer.split('stage_managed_dns_ca_input() {', 1)[1].split('\nconfigure_target_app_veth()', 1)[0]
         self.assertIn('installer_cmdline_value dns_upstream_tls_ca_name_custom', section)
         self.assertIn('installer_secret_ca_path "$stubby_ca_name"', section)
         self.assertIn('preseed_env_check_file "$stubby_ca_source"', section)
         self.assertIn('stubby-config.py', section)
-        self.assertIn('source_installation_mode_effective', section)
-        self.assertIn('--installation-mode "$dns_installation_mode"', section)
+        self.assertIn('--installation-mode online', section)
         self.assertIn('/usr/bin/python3 -I -B', section)
         self.assertNotIn('source_transfer', section)
         profile = (SEED/'hooks/target/etc/apparmor.d/desktop/app-veth.tmpl').read_text(encoding='utf-8')

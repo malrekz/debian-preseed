@@ -131,7 +131,7 @@ class HomeArpaProxyTests(unittest.TestCase):
         dispatch = (TARGET.parents[1] / "scripts/late/dispatch.sh").read_text()
         self.assertIn('ln -s "${DIR_DEV}/null" "$caddy_mask"', dispatch)
         self.assertLess(dispatch.index('ln -s "${DIR_DEV}/null" "$caddy_mask"'),
-                        dispatch.index('installer_external_apt_checkpoint_optional "$TARGET_ROOT" late'))
+                        dispatch.index('late_dispatch_module_source() {'))
         late = (seed / "scripts/late/security.sh").read_text()
         self.assertIn("configure_target_home_arpa_proxy", late)
         self.assertIn("vendor Caddy unit was not safely inhibited", late)

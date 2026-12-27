@@ -304,13 +304,8 @@ devops_initialize_packer_plugins() (
   packer_helper_host="${target_root}${packer_helper}"
   [ ! -e "$packer_helper_host" ] && [ ! -L "$packer_helper_host" ] ||
     devops_fatal "temporary Packer plugin helper path already exists"
-  packer_mode=$(source_installation_mode_effective) || exit 1
-  packer_stage=
   packer_retain=false
-  trap 'if [ "$packer_retain" = false ]; then
-          rm -f -- "$packer_helper_host"
-          if [ -n "$packer_stage" ]; then rm -rf -- "$packer_stage"; fi
-        fi' 0
+  trap 'if [ "$packer_retain" = false ]; then rm -f -- "$packer_helper_host"; fi' 0
   trap 'packer_retain=true; exit 130' INT
   trap 'packer_retain=true; exit 143' TERM
   trap 'packer_retain=true; exit 129' HUP
@@ -319,30 +314,6 @@ devops_initialize_packer_plugins() (
     "$(installer_repo_file_value scripts/late/packer-plugins.py)" \
     "$packer_helper_host" 0644 "signed Packer plugin initializer"
   chown root:root "$packer_helper_host"
-  set --
-  if [ "$packer_mode" = offline ] || external_artifact_directory >/dev/null 2>&1; then
-    packer_parent=$target_root$DIR_TMP
-    installer_apt_safe_path "$packer_parent" || devops_fatal "unsafe Packer acquisition staging"
-    packer_stage=$(mktemp -d "$packer_parent/.installer-packer.XXXXXX") || exit 1
-    packer_inside=${packer_stage#"$target_root"}
-    chmod 0711 "$packer_stage"
-    if [ "$packer_mode" = offline ]; then
-      installer_offline_restore_dependency packer-plugins "$packer_stage/input.zip" ||
-        devops_fatal "required offline Packer input bundle unavailable"
-      chmod 0444 "$packer_stage/input.zip"
-      set -- --offline-bundle "$packer_inside/input.zip"
-    else
-      packer_uid=${account_ids%%:*}
-      packer_gid=${account_ids#*:}
-      case "$packer_uid:$packer_gid" in *[!0-9:]*|0:*|:*|*:) exit 1 ;; esac
-      install -d -m 0700 -o "$packer_uid" -g "$packer_gid" "$packer_stage/capture"
-      set -- --capture "$packer_inside/capture/inputs.zip"
-      if installer_prefer_restore_dependency packer-plugins "$packer_stage/input.zip"; then
-        chmod 0444 "$packer_stage/input.zip" || exit 1
-        set -- "$@" --prefer-bundle "$packer_inside/input.zip"
-      fi
-    fi
-  fi
   packer_init_status=0
   devops_run_as_account \
     "initialize exact-version Packer plugins from the managed HCL template" \
@@ -350,24 +321,8 @@ devops_initialize_packer_plugins() (
       "${DEVOPS_PACKER_INIT_TIMEOUT_SECONDS}s" \
     __INSTALLER_PATH_DIR_USR_BIN__/python3 -I -B "$packer_helper" \
       "${ACCOUNT_HOME}/.config/packer/template.pkr.hcl" \
-      "$DEVOPS_PACKER_BINARY_PATH" "$PACKER_PLUGIN_PATH" "$@" || packer_init_status=$?
+      "$DEVOPS_PACKER_BINARY_PATH" "$PACKER_PLUGIN_PATH" || packer_init_status=$?
   case "$packer_init_status" in 76|124|129|130|137|143) packer_retain=true ;; esac
-  if [ "$packer_init_status" -eq 0 ] && [ -n "$packer_stage" ] && [ "$packer_mode" != offline ]; then
-    if [ -f "$packer_stage/capture/reused" ] && [ ! -L "$packer_stage/capture/reused" ]; then
-      installer_prefer_retain_dependency packer-plugins || :
-    elif [ -f "$packer_stage/capture/inputs.zip" ] && [ ! -L "$packer_stage/capture/inputs.zip" ]; then
-      if devops_copy_account_public_bundle "$packer_inside/capture" inputs.zip "$packer_inside/inputs.zip" "$packer_uid"; then
-        installer_offline_publish_dependency packer-plugins "$packer_stage/inputs.zip" ||
-          installer_warn "optional Packer dependency capture failed"
-      else
-        packer_capture_status=$?
-        case "$packer_capture_status" in
-          76|124|125|129|130|137|143) packer_retain=true; exit "$packer_capture_status" ;;
-        esac
-        installer_warn "optional Packer public input staging failed"
-      fi
-    fi
-  fi
   [ "$packer_init_status" -eq 0 ] ||
     devops_fatal "signed exact-version Packer plugin initialization failed (${packer_init_status})"
 )

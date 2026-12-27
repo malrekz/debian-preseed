@@ -59,7 +59,6 @@ class InstallPolicy:
     binstall: Artifact
     dotslash: Artifact
     uv: Artifact
-    artifact_stage: pathlib.Path | None = None
 
     @property
     def selected_artifacts(self) -> tuple[Artifact, ...]:
@@ -245,30 +244,6 @@ def download_artifact(
     artifact: Artifact,
     download_dir: pathlib.Path,
 ) -> pathlib.Path:
-    if policy.artifact_stage is not None:
-        # The root acquisition owner exposes only verified public release
-        # archives. The non-root native consumer retains its own digest gate.
-        source = policy.artifact_stage / artifact.sha256
-        try:
-            parent = policy.artifact_stage.lstat()
-            info = source.lstat()
-        except OSError:
-            fail(f"prepared {artifact.name} archive is unavailable")
-        if (
-            not stat.S_ISDIR(parent.st_mode)
-            or parent.st_uid != 0
-            or stat.S_IMODE(parent.st_mode) != 0o711
-            or not stat.S_ISREG(info.st_mode)
-            or info.st_uid != 0
-            or info.st_nlink != 1
-            or stat.S_IMODE(info.st_mode) != 0o444
-            or not 0 < info.st_size <= 2147483648
-        ):
-            fail(f"prepared {artifact.name} archive has unsafe ownership or size")
-        if file_sha256(source) != artifact.sha256:
-            fail(f"{artifact.name} SHA-256 mismatch")
-        return source
-
     destination = download_dir / artifact.filename
     curl_home = download_dir / ".curl-home"
     if os.path.lexists(curl_home):
@@ -423,8 +398,7 @@ def install_selected_artifacts(policy: InstallPolicy) -> None:
     selected = policy.selected_artifacts
     if not selected:
         fail("the prebuilt Rust tool installer was called without a selected archive")
-    if policy.artifact_stage is None:
-        require_program(CURL, "curl")
+    require_program(CURL, "curl")
     bin_dir = require_install_root(policy)
 
     destination_names = [
@@ -493,7 +467,6 @@ def parse_arguments(argv: Sequence[str]) -> InstallPolicy:
         description="Install profile-pinned prebuilt Rust CLI archives",
     )
     parser.add_argument("--install-root", required=True)
-    parser.add_argument("--artifact-stage", default="")
     parser.add_argument("--download-timeout-seconds", required=True)
     parser.add_argument("--max-archive-members", required=True)
     parser.add_argument("--max-extracted-bytes", required=True)
@@ -570,7 +543,6 @@ def parse_arguments(argv: Sequence[str]) -> InstallPolicy:
     )
 
     return InstallPolicy(
-        artifact_stage=managed_path(args.artifact_stage, "prepared release directory") if args.artifact_stage else None,
         install_root=managed_path(args.install_root, "Cargo install root"),
         download_timeout_seconds=positive_integer(
             args.download_timeout_seconds,

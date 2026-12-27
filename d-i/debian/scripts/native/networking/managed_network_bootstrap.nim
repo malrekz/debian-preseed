@@ -234,6 +234,9 @@ proc preProjectionRecoveryEligible*(journal:ActivationJournal; host,parent:Servi
           try:discard dns6Prefix(intent.tag)
           except ValueError:return false
           inputs.dns6Address=intent.tag
+        elif intent.kind==ckSocket and intent.role=="host-resolved" and
+            intent.tag in ["tcp6-53","udp6-53"]:
+          inputs.hostDualStack=true
       try:inputs.dns6Ports=recordedDns6Ports(row.intents)
       except ValueError:return false
       if dnsSeen or row.phase!=arNewStaging or
@@ -1181,8 +1184,8 @@ proc stageAdminHttpProxy*(state:NativeBootstrap; candidate:CandidateGeneration;
   while true:
     let rc=inspectServiceListener(state.adminProxy,"127.0.0.1",cuint(posix.IPPROTO_TCP),
       cuint(admin.service.port),account.uid,deadline,listenerCookie)
-    if rc==1 and listenerCookie!=0: break
-    check(rc==0 and remainingMillis(deadline)>0 and
+    if rc==0 and listenerCookie!=0: break
+    check(rc==1 and remainingMillis(deadline)>0 and
       wait([state.adminProxy],min(deadline,deadlineAfter(delayMs))),
       "activation.admin_proxy","admin HTTP proxy listener not ready")
     delayMs=min(100'i64,delayMs*2)
@@ -1573,6 +1576,11 @@ proc nativeBootstrapSelfTest*():bool =
       ActivationRow(reservation:7,infrastructure:true,infrastructureKind:ikDnsGraph,
       decision:rdCreate,phase:arNewStaging,intents:intents)])
   if not preProjectionRecoveryEligible(incomplete,inputs.host,inputs.parent):return false
+  var dualIncomplete=incomplete
+  dualIncomplete.rows[1].intents=dualIntents
+  if not preProjectionRecoveryEligible(dualIncomplete,inputs.host,inputs.parent):return false
+  discard dualIncomplete.rows[1].intents.pop()
+  if preProjectionRecoveryEligible(dualIncomplete,inputs.host,inputs.parent):return false
   let absent=preProjectionRecoveryCgroups(incomplete,inputs.host,inputs.parent)
   if absent.len!=dnsPrivateOwners:return false
   for claim in absent:

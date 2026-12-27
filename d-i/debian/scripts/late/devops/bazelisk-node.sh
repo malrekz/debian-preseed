@@ -8,88 +8,29 @@ devops_pinned_acquisition_code() {
 devops_pinned_acquire() (
   umask 077
   url=$1; expected=$2; destination=$3; timeout=$4
-  mode=${DEVOPS_INSTALL_MODE:-online}
-  stage=${DEVOPS_ARTIFACT_STAGE:-}
-  case "$mode" in online|prefer-offline|offline) ;; *) exit 1 ;; esac
   case "$expected" in ''|*[!0-9a-f]*) exit 1 ;; esac
   [ "${#expected}" -eq 64 ] || exit 1
   [ ! -e "$destination" ] && [ ! -L "$destination" ] || exit 1
-  if [ -n "$stage" ]; then
-    candidate=$stage/input-$expected
-    if [ -f "$candidate" ] && [ ! -L "$candidate" ]; then
-      if cp "$candidate" "$destination" &&
-         actual=$(sha256sum <"$destination") &&
-         [ "${actual%% *}" = "$expected" ]; then
-        exit 0
-      fi
-      rm -f "$destination" || exit 1
-    fi
-  fi
-  if [ "$mode" = offline ]; then
-    printf '%s\n' 'required pinned offline DevOps archive missing or corrupt' >&2
-    exit 1
-  fi
   curl --disable --fail --silent --show-error --location \
     --proto '=https' --proto-redir '=https' --tlsv1.2 \
     --retry 3 --retry-delay 2 --connect-timeout 15 --max-time "$timeout" \
     --max-filesize 2147483648 --output "$destination" "$url" || exit 1
   actual=$(sha256sum <"$destination") || exit 1
   [ "${actual%% *}" = "$expected" ] || exit 1
-  if [ -n "$stage" ] && [ -f "$stage/.publish" ] && [ ! -L "$stage/.publish" ]; then
-    # Native verification already established identity. Keep a private
-    # capture independently of the consuming installation result.
-    install -m 0600 "$destination" "$stage/output-$expected" || :
-  fi
 )
 DEVOPS_PINNED_ACQUISITION
 }
 
 devops_run_pinned_shell() (
   set -eu
-  operation=$1; stage_label=$2; pins=$3; script=$4
+  operation=$1; _stage_label=$2; _pins=$3; script=$4
   shift 4
-  mode=$(source_installation_mode_effective) || exit 1
-  stage=
-  retain=false
-  trap 'if [ -n "$stage" ] && [ "$retain" = false ]; then installer_artifact_target_stage_cleanup "$stage" || installer_warn "optional DevOps archive stage cleanup failed"; fi' 0
-  trap 'retain=true; exit 129' HUP
-  trap 'retain=true; exit 130' INT
-  trap 'retain=true; exit 143' TERM
-  if stage=$(installer_artifact_target_stage_create "$stage_label"); then
-    for digest in $pins; do
-      external_digest_valid "$digest" || exit 1
-      if ! installer_artifact_target_prepare "$stage" "$digest" 2147483648; then
-        [ "$mode" != offline ] || devops_fatal "required offline DevOps archive unavailable"
-      fi
-    done
-  else
-    stage=
-    [ "$mode" != offline ] || devops_fatal "required offline DevOps archive stage unavailable"
-  fi
   body=$(devops_pinned_acquisition_code) || exit 1
   body="$body
 $script"
-  # In strict mode even child programs (for example Corepack) cannot
-  # independently open a network connection. Do not retry without isolation.
-  if [ "$mode" = offline ]; then
-    devops_unshare=$(target_real_unshare_command) || exit $?
-    set -- "$devops_unshare" --net -- "$DIR_BIN/sh" -eu -c "$body" sh "$@"
-  else
-    set -- "$DIR_BIN/sh" -eu -c "$body" sh "$@"
-  fi
-  status=0
-  (run_in_target "$operation" "$DIR_USR_BIN/env" \
-    DEVOPS_INSTALL_MODE="$mode" DEVOPS_ARTIFACT_STAGE="$stage" "$@") || status=$?
-  case "$status" in 76|124|125|129|130|137|143) retain=true; exit "$status" ;; esac
-  # A definite failure after acquisition does not invalidate pinned inputs.
-  # Collect only independently verified bytes, never uncertain child output.
-  if [ -n "$stage" ] && [ "$mode" != offline ]; then
-    for digest in $pins; do
-      installer_artifact_target_collect "$stage" "$digest" 2147483648 ||
-        installer_warn "optional DevOps archive capture failed"
-    done
-  fi
-  exit "$status"
+  run_in_target "$operation" "$DIR_USR_BIN/env" \
+    DEVOPS_INSTALL_MODE=online DEVOPS_ARTIFACT_STAGE="" \
+    "$DIR_BIN/sh" -eu -c "$body" sh "$@"
 )
 
 devops_install_pinned_bazelisk() {

@@ -114,14 +114,6 @@ desktop_install_android_platform_tools() {
   rm -rf -- "$platform_tools_staged_host"
   install -d -m 0700 "$platform_tools_extract_host"
 
-  platform_tools_cache_hit=false
-  if command -v installer_artifact_restore >/dev/null 2>&1; then
-    installer_external_prefetch_wait "$ANDROID_PLATFORM_TOOLS_SHA256" || :
-    if installer_artifact_restore "$ANDROID_PLATFORM_TOOLS_SHA256" "$platform_tools_archive_host" "$ANDROID_PLATFORM_TOOLS_MAXIMUM_ARCHIVE_BYTES"; then
-      platform_tools_cache_hit=true
-    fi
-  fi
-  if [ "$platform_tools_cache_hit" = false ]; then
   if ! attempt_in_target "download latest Google Android SDK Platform-Tools" \
     __INSTALLER_PATH_DIR_USR_BIN__/env -i \
       HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ \
@@ -147,24 +139,14 @@ desktop_install_android_platform_tools() {
   then
     desktop_android_platform_tools_fail "latest Google archive download failed"
   fi
-  fi
 
   [ -f "$platform_tools_archive_host" ] && [ ! -L "$platform_tools_archive_host" ] ||
     desktop_android_platform_tools_fail "downloaded archive is not a regular file"
-  # Read metadata rather than streaming the archive merely to count bytes.
-  if command -v external_regular_size >/dev/null 2>&1; then
-    platform_tools_archive_bytes=$(external_regular_size "$platform_tools_archive_host") ||
-      desktop_android_platform_tools_fail "cannot inspect archive size"
-  else
-    platform_tools_archive_bytes=$(wc -c <"$platform_tools_archive_host")
-  fi
+  platform_tools_archive_bytes=$(wc -c <"$platform_tools_archive_host" | tr -d '[:space:]')
   desktop_android_platform_tools_validate_unsigned_integer \
     "downloaded archive size" "$platform_tools_archive_bytes"
   [ "$platform_tools_archive_bytes" -le "$ANDROID_PLATFORM_TOOLS_MAXIMUM_ARCHIVE_BYTES" ] ||
     desktop_android_platform_tools_fail "downloaded archive exceeds the compressed size ceiling"
-  if [ "$platform_tools_cache_hit" = true ]; then
-    platform_tools_archive_sha256=$ANDROID_PLATFORM_TOOLS_SHA256
-  else
   platform_tools_archive_sha256=$(
     capture_in_target \
       "hash downloaded Google Android SDK Platform-Tools archive" \
@@ -180,10 +162,6 @@ desktop_install_android_platform_tools() {
     desktop_android_platform_tools_fail "downloaded archive SHA-256 has an invalid length"
   [ "$platform_tools_archive_sha256" = "$ANDROID_PLATFORM_TOOLS_SHA256" ] ||
     desktop_android_platform_tools_fail "downloaded archive SHA-256 does not match the pinned Platform-Tools receipt"
-  if command -v installer_artifact_publish_verified >/dev/null 2>&1; then
-    installer_artifact_publish_verified "$ANDROID_PLATFORM_TOOLS_SHA256" "$platform_tools_archive_host" "$ANDROID_PLATFORM_TOOLS_MAXIMUM_ARCHIVE_BYTES" || :
-  fi
-  fi
 
   platform_tools_extract_helper="${platform_tools_work_dir}/extract-platform-tools.py"
   stage_target_asset \

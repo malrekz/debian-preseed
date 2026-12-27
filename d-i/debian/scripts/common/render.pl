@@ -688,83 +688,6 @@ sub render_tree {
     return {format => 2, members => scalar(keys %$expected), input_bytes => $total,
             rendered_files => $rendered_count, rendered_bytes => $rendered_bytes};
 }
-# Cache objects are hints. Only an exact current render plan may consume one.
-# Never publish a pathname or mode chosen solely by the historical inventory.
-sub deployment_asset_index {
-    my ($root) = @_;
-    my $index = eval { deployment_asset_index_read($root) };
-    return $index if defined($index);
-    print STDERR "optional deployment asset index unavailable\n";
-    return {};
-}
-sub deployment_asset_index_read {
-    my ($root) = @_;
-    my $dir = "$root/inputs/deployment-assets";
-    return {} unless lstat($dir);
-    directory($dir, 0, 1);
-    my %provenance;
-    source_provenance($root, \%provenance);
-    my @lines = split /\n/, read_regular("$dir/index.tsv", 8 * 1024 * 1024);
-    my $header = shift @lines;
-    defined($header) && $header =~ /\Adeployment-assets-v1\t[a-f0-9]{64}\t([a-f0-9]{64})\z/
-        && $1 eq ($provenance{source_manifest_sha256} // '')
-        or fail('invalid deployment asset handoff');
-    my $members = manifest_records("$root/inputs/payload.manifest");
-    my (%index, %objects);
-    for my $line (@lines) {
-        my @fields = split /\t/, $line, -1;
-        @fields == 6 or fail('invalid deployment asset row');
-        my ($target, $source, $mode, $size, $digest, $leaf) = @fields;
-        absolute($target); relative($source);
-        $target =~ m{\A/(?:usr/local/(?:bin|sbin|lib|libexec|share)|etc/(?:apparmor[.]d|systemd|xdg))/}
-            && $mode =~ /\A(?:0644|0755)\z/ && $size =~ /\A(?:0|[1-9][0-9]{0,8})\z/
-            && $leaf =~ /\Aobject[.][0-9]{5}\z/ && !$objects{$leaf}++ && !exists($index{$target})
-            && exists($members->{$source}) && $members->{$source}[0] == $size
-            && $members->{$source}[1] eq $digest && keys(%index) < MEMBER_LIMIT
-            or fail('invalid deployment asset binding');
-        $index{$target} = [$source, oct($mode), 0 + $size, "$dir/$leaf"];
-    }
-    return \%index;
-}
-sub deployment_asset_link {
-    my ($index, $target, $source, $data, $mode, $path, $policy) = @_;
-    my $entry = $index->{$target} or return 0;
-    $entry->[0] eq $source && $entry->[1] == $mode && $entry->[2] == length($data)
-        or return 0;
-    my $object = $entry->[3];
-    my @before = lstat($object);
-    return 0 unless @before; # A previously consumed object is not a failure.
-    # Optional data corruption before the exclusive link is a clean miss.
-    # After the first target mutation the normal publication failure rules
-    # still apply; never replay a partially linked publication.
-    my $verified = eval {
-        regular_metadata(\@before, FILE_LIMIT);
-        ($before[2] & 07777) == $mode && $before[4] == 0 && $before[5] == 0
-            or fail('unsafe deployment object metadata');
-        my $matches = read_regular($object) eq $data;
-        my @after = lstat($object);
-        same_metadata(\@before, \@after);
-        $matches;
-    };
-    return 0 unless $verified;
-    my $parent = parent_path($path);
-    directory($parent, 0, 0, $policy);
-    my @parent = lstat($parent);
-    !lstat($path) or fail('deployment destination already exists');
-    return 0 unless $parent[0] == $before[0];
-    unless (link($object, $path)) {
-        !lstat($path) or fail('deployment destination appeared during publication');
-        return 0; # Different subvolume, unsupported link or ordinary I/O error.
-    }
-    unlink($object) == 1 or fail('cannot retire linked deployment object');
-    my @published = lstat($path);
-    regular_metadata(\@published, FILE_LIMIT);
-    $published[0] == $before[0] && $published[1] == $before[1]
-        && ($published[2] & 07777) == $mode && $published[4] == 0 && $published[5] == 0
-        or fail('deployment publication identity changed');
-    return 1;
-}
-
 sub publish_perl {
     my ($root, $options) = @_;
     my $values = value_map("$root/inputs/perl.map");
@@ -789,76 +712,16 @@ sub publish_perl {
     my $destination = $options->{'perl-root'};
     directory($destination, 1, 0);
     my %namespaces = map { (split m{/}, $_, 2)[0] => 1 } keys %assets;
-    # A restored tree may contain earlier project namespaces. Only the
-    # current private d-i restoration handoff permits incremental adoption.
-    # The current catalog and fully rendered bytes remain authoritative.
-    my $reuse = 0;
-    if (lstat("$root/inputs/deployment-restored")) {
-        read_regular("$root/inputs/deployment-restored", 256) =~
-            /\Adeployment-restored-v1 [a-f0-9]{64} [a-f0-9]{64}\n\z/
-            or fail('invalid restored namespace handoff');
-        $reuse = 1;
-    }
-    my (%existing, %ancestors);
-    for my $target (keys %assets) {
-        my $parent = parent_path("$destination/$target");
-        while ($parent ne $destination) {
-            $ancestors{$parent} = 1;
-            $parent = parent_path($parent);
-        }
-    }
-    # Preflight the complete namespace set before the first publication.
-    # A symlink, unknown member or retired namespace is not adopted by
-    # guessing that it belonged to the old deployment.
     for my $name (sort keys %namespaces) {
         my $namespace = "$destination/$name";
-        next unless lstat($namespace);
-        $reuse or fail('refusing to replace existing Perl namespace');
-        directory($namespace, 0, 0);
-        my ($files, $directories) = tree_inventory($namespace, 0);
-        for my $dir (@$directories) {
-            $ancestors{$dir} or fail('restored Perl namespace contains an unexpected directory');
-            directory($dir, 0, 0);
-        }
-        for my $file (@$files) {
-            my $target = substr($file, length($destination) + 1);
-            exists($assets{$target}) or fail('restored Perl namespace contains an unexpected member');
-            my @info = lstat($file);
-            regular_metadata(\@info, FILE_LIMIT);
-            ($info[2] & 07777) == 0644 && $info[4] == 0 && $info[5] == 0
-                or fail('restored Perl member metadata differs');
-            $existing{$target} = 1;
-        }
+        !lstat($namespace) or fail('refusing to replace existing Perl namespace');
     }
-    my $overlay = deployment_asset_index($root);
-    my %sources = map { $_->[1] => $_->[0] } @publications;
-    my ($reused, $written, $restored) = (0, 0, 0);
+    my $written = 0;
     my $temporary = tempdir('.installer-perl-XXXXXX', DIR => $destination, CLEANUP => 0);
     for my $target (sort keys %assets) {
-        my ($name) = split m{/}, $target, 2;
-        if (lstat("$destination/$name")) {
-            my $file = "$destination/$target";
-            if ($existing{$target} && read_regular($file) eq $assets{$target}) {
-                ++$reused;
-                next;
-            }
-            directory(parent_path($file), 1, 0);
-            if (!$existing{$target} && deployment_asset_link($overlay, $file, $sources{$target},
-                    $assets{$target}, 0644, $file, undef)) {
-                ++$restored;
-            } else {
-                write_file($file, $assets{$target}, $existing{$target} ? 1 : 0, 0644);
-            }
-        } else {
-            directory(parent_path("$temporary/$target"), 1, 0);
-            if (deployment_asset_link($overlay, "$destination/$target", $sources{$target},
-                    $assets{$target}, 0644, "$temporary/$target", undef)) {
-                ++$restored;
-            } else {
-                write_file("$temporary/$target", $assets{$target}, 0, 0644);
-            }
-            chmod(0644, "$temporary/$target") == 1 or fail('cannot set Perl module mode');
-        }
+        directory(parent_path("$temporary/$target"), 1, 0);
+        write_file("$temporary/$target", $assets{$target}, 0, 0644);
+        chmod(0644, "$temporary/$target") == 1 or fail('cannot set Perl module mode');
         ++$written;
     }
     my $rows = join '', map { $_->[0] . "\t$destination/" . $_->[1] . "\t0644\n" } @publications;
@@ -867,7 +730,7 @@ sub publish_perl {
         rename("$temporary/$name", "$destination/$name") or fail('cannot publish complete Perl namespace');
     }
     rmdir($temporary) or fail('cannot remove empty Perl publication directory');
-    print STDERR "prepared Perl publication written=$written reused=$reused restored=$restored\n"
+    print STDERR "prepared Perl publication written=$written\n"
         or fail('cannot report prepared Perl publication');
     write_file("$root/inputs/published-assets.tsv", $rows, 0, 0600);
     return scalar(@publications);
@@ -1275,19 +1138,6 @@ sub publish_assets {
     write_file("$work/ownership.pending", join('', @ownership{sort keys %ownership}), 0, 0600);
     publication_sync("$work/$_", 0, $policy) for qw(plan context ownership.pending);
     publication_sync($work, 1, $policy);
-    my $overlay = deployment_asset_index($root);
-    my $restored_files = 0;
-    my $personal = 0;
-    if (lstat("$root/inputs/deployment-personal")) {
-        my $receipt = read_regular("$root/inputs/deployment-personal", 256);
-        $receipt =~ /\Adeployment-personal-v1 ([a-f0-9]{64}) ([a-f0-9]{64})\n\z/
-            or fail('invalid personal deployment handoff');
-        my ($release, $generation) = ($1, $2);
-        read_regular("$root/inputs/deployment-restored", 256) eq
-            "deployment-restored-v1 $release $generation\n"
-            or fail('personal deployment handoff disagrees with restore receipt');
-        $personal = 1;
-    }
     my (%written, %changed_parents);
     my ($written_files, $written_bytes, $reused_files, $destination_reads, $destination_bytes) = (0, 0, 0, 0, 0);
     for my $path ((sort keys %primary), (sort keys %candidates)) {
@@ -1333,20 +1183,7 @@ sub publish_assets {
             && $ownership{$path} =~ /\t(?:plain|scalar|scalar-blocks|appearance-registry|resources|profile)\t/
             && $path =~ m{\A(?:/etc/(?:systemd/(?:system|user|system\.conf\.d|user\.conf\.d|journald\.conf\.d|resolved\.conf\.d|logind\.conf\.d)|xdg|sysctl\.d|tmpfiles\.d|apparmor\.d)|/usr/local/(?:lib|share))/}
             && length($candidate->[0]) == $before->[7];
-        # On explicitly authorized personal restores, the old tree's
-        # installed metadata is part of the checkpoint. Preserve unchanged
-        # installer-owned files of ordinary modes, including executables.
-        # Generated inputs and private per-install workspaces are rebuilt.
-        my $personal_match = $personal && @$before && !exists($primary{$path})
-            && ($candidate->[1] == 0644 || $candidate->[1] == 0755
-                || $candidate->[1] == 0600 || $candidate->[1] == 0700)
-            && ($before->[2] & 07777) == $candidate->[1]
-            && $before->[4] == 0 && $before->[5] == 0
-            && exists($ownership{$path})
-            && $ownership{$path} =~ /\t(?:plain|scalar|scalar-blocks|appearance-registry|resources|profile|map)\t/
-            && $path =~ m{\A/(?:etc|usr/local|opt|var/lib)/}
-            && length($candidate->[0]) == $before->[7];
-        if ($prepared_perl || $public_config || $personal_match) {
+        if ($prepared_perl || $public_config) {
             my $current = read_regular($path);
             ++$destination_reads;
             $destination_bytes += length($current);
@@ -1355,15 +1192,8 @@ sub publish_assets {
                 next;
             }
         }
-        if (!@$before && !exists($primary{$path}) && exists($ownership{$path})
-                && $ownership{$path} =~ /\t(?:plain|scalar|scalar-blocks|appearance-registry|resources|profile)\t/
-                && deployment_asset_link($overlay, $path, $candidate_sources{$path},
-                    $candidate->[0], $candidate->[1], $path, $policy)) {
-            ++$restored_files;
-        } else {
-            write_file($path, $candidate->[0], scalar(@$before) ? 1 : 0, $candidate->[1], $policy);
-            $written_bytes += length($candidate->[0]);
-        }
+        write_file($path, $candidate->[0], scalar(@$before) ? 1 : 0, $candidate->[1], $policy);
+        $written_bytes += length($candidate->[0]);
         ++$written_files;
         $written{$path} = 1;
         my $changed_parent = parent_path($path);
@@ -1383,7 +1213,7 @@ sub publish_assets {
     write_file("$work/report", "format=1\noperations=$rows\nfiles=" . scalar(keys %candidates)
         . "\nsource_reads=$source_reads\ninput_bytes=$input_bytes\noutput_bytes=$written_bytes\nwritten_files=$written_files\nreused_files=$reused_files\ndestination_reads=$destination_reads\ndestination_bytes=$destination_bytes\nperl_launches=1\nelapsed_seconds=$elapsed\n", 0, 0600);
     print STDERR "asset_batch phase=$context->{PHASE} barrier=$context->{GROUP} records=$rows files=", scalar(keys %candidates),
-        " source_reads=$source_reads unique_input_bytes=$input_bytes written_bytes=$written_bytes reused_files=$reused_files restored_files=$restored_files destination_bytes=$destination_bytes elapsed_seconds=$elapsed\n"
+        " source_reads=$source_reads unique_input_bytes=$input_bytes written_bytes=$written_bytes reused_files=$reused_files destination_bytes=$destination_bytes elapsed_seconds=$elapsed\n"
         or fail('cannot report publication batch');
 }
 

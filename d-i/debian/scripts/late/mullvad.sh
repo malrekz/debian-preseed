@@ -485,9 +485,6 @@ prepare_target_desktop_resolver_and_mullvad() (
   mullvad_selected=false
   if mullvad_vpn_selected; then
     mullvad_selected=true
-    if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
-      installer_deployment_late_requests_record mullvad mullvad-vpn systemd-resolved || exit 1
-    fi
   fi
   require_in_target "desktop resolver and optional Mullvad VPN preparation"
   prepare_target_volatile_dirs_for_apt

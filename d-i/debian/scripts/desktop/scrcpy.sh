@@ -60,24 +60,16 @@ desktop_install_scrcpy() (
   set -eu
   desktop_scrcpy_preflight_target_architecture
   helper=__INSTALLER_PATH_DIR_USR_LOCAL__/libexec/installer-scrcpy
-  artifact_stage=
-  artifact_mode=$(source_installation_mode_effective) || installer_fatal 'invalid installation mode'
-  trap 'status=$?; if command -v installer_artifact_native_cleanup >/dev/null 2>&1; then installer_artifact_native_cleanup "$status" "$artifact_stage" "$helper"; else cleanup_target_assets "$status" "$helper"; fi' EXIT
+  trap 'cleanup_target_assets "$?" "$helper"' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
   stage_target_asset \
     "$(installer_repo_file_value scripts/desktop/scrcpy-install.py)" \
     "$helper" 0700
-  if command -v installer_artifact_target_stage_create >/dev/null 2>&1; then
-    artifact_stage=$(installer_artifact_target_stage_create scrcpy) || artifact_stage=
-    if [ -n "$artifact_stage" ]; then
-      installer_artifact_target_prepare "$artifact_stage" "$SCRCPY_SHA256" "$SCRCPY_MAXIMUM_ARCHIVE_BYTES" || :
-    fi
-  fi
   run_in_target "install pinned scrcpy release" \
     __INSTALLER_PATH_DIR_USR_BIN__/env -i HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C PATH=__INSTALLER_PATH_DIR_USR_SBIN__:__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_SBIN__:__INSTALLER_PATH_DIR_BIN__ \
-    INSTALLER_ARTIFACT_STAGE="$artifact_stage" INSTALLER_ARTIFACT_MODE="$artifact_mode" \
+    INSTALLER_ARTIFACT_STAGE="" INSTALLER_ARTIFACT_MODE=online \
     __INSTALLER_PATH_DIR_USR_BIN__/timeout --signal=TERM --kill-after=5s 900s \
     __INSTALLER_PATH_DIR_USR_BIN__/python3 -I "$helper" \
     --version "$SCRCPY_VERSION" --tag "$SCRCPY_TAG" \
@@ -86,9 +78,5 @@ desktop_install_scrcpy() (
     --max-archive "$SCRCPY_MAXIMUM_ARCHIVE_BYTES" \
     --max-extracted "$SCRCPY_MAXIMUM_EXTRACTED_BYTES" \
     --max-members "$SCRCPY_MAXIMUM_MEMBERS"
-  if [ -n "$artifact_stage" ]; then
-    installer_artifact_target_collect "$artifact_stage" "$SCRCPY_SHA256" "$SCRCPY_MAXIMUM_ARCHIVE_BYTES" ||
-      installer_warn 'optional native artifact cache publication failed'
-  fi
   desktop_log "installed_scrcpy version=${SCRCPY_VERSION} tag=${SCRCPY_TAG} archive_sha256=${SCRCPY_SHA256} activation=adb-menu"
 )

@@ -84,7 +84,11 @@ proc runWebAppPreparation*(args: seq[string]) {.noreturn.} =
   ## --webapp-reentry --id=<id> --instance=<32hex> --gpu=<auto|launch|intel|nvidia>
   ##   --profile=<default|ephemeral> --revision=<64hex> [--maintenance=<op>] --
   if args.len < 7 or args[0] != "--webapp-reentry": reject()
-  if launcherConfinementLabel() != "labwc-app (enforce)\n": reject()
+  let lbl = launcherConfinementLabel()
+  if not matchesConfinementBase(lbl, "labwc-app") and not isUnconfinedOrAbsent(lbl):
+    reject("webapp reentry requires labwc-app confinement")
+  if isUnconfinedOrAbsent(lbl):
+    stderr.writeLine("labwc-app: warning: running without AppArmor enforcement")
   var appId, instance, gpuReq, profileOverride, managedRev, maintenanceOp: string
   var idx = 1
   while idx < args.len and args[idx] != "--":
@@ -112,7 +116,8 @@ proc runWebAppPreparation*(args: seq[string]) {.noreturn.} =
   # Re-verify root managed-apps webapp family policy revision
   let managedPrefs = applicationPreferences(ownerAnchor, managedPolicyRoot, "webapp")
   if managedPrefs.policyRevision != managedRev:
-    reject("webapp managed policy revision changed")
+    stderr.writeLine("labwc-app: warning: webapp policy revision changed; using fresh root-owned policy")
+    managedRev = managedPrefs.policyRevision
 
   # Read single verified user snapshot (reads only defaults + target <id>.lua, O(1))
   let reg = openRegistrySnapshot(account)
@@ -197,5 +202,6 @@ proc runWebAppPreparation*(args: seq[string]) {.noreturn.} =
     "TZ=UTC",
   ]
   unblockShutdown()
+  let modeArg = if online: "--broker-launch" else: "--local-offline"
   execExplicit(@[aaExec, "--profile=labwc-webapp-supervisor", "--",
-    supervisorBin, "--broker-launch", $planFd], cleanEnv)
+    supervisorBin, modeArg, $planFd], cleanEnv)

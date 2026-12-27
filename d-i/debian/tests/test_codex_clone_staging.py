@@ -627,18 +627,10 @@ devops_install_codex_from_clone() {
         self.assertFalse(payload_source_exists(self.target/'published'))
         self.assert_clean()
 
-    def test_release_cache_is_separate_from_private_checkout(self):
+    def test_pinned_codex_clone_dispatches_online_without_external_cache(self):
         body = r'''
-DEVOPS_CODEX_SHA256=fixture
-installer_artifact_stage_candidate() {
-  [ "$1" = fixture ] && [ "$3" = 1073741824 ] || return 1
-  case "$2" in "$target_root/data/codex"/.home-clone.*/release.input) ;; *) return 1 ;; esac
-  printf public >"$2"
-}
-installer_external_prefetch_wait() { :; }
-external_artifact_directory() { return 1; }
 devops_install_codex_from_clone() {
-  [ "$2" = false ] && [ "$(cat "$target_root${1%/repository}/release.input")" = public ] || return 68
+  [ "$2" = false ] && [ -d "$target_root$1" ] || return 68
   mv "$target_root$1" "$target_root/published"
 }
 devops_install_pinned_codex

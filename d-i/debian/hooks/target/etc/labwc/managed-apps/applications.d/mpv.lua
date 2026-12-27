@@ -6,6 +6,7 @@ return {
   mode = "intel", -- auto | launch | intel | nvidia | temporary
   actions = {
     Launch = true,
+    Normal = true,
     IntelAccelerated = true,
     NvidiaAccelerated = true,
     PurePrivacy = false,
@@ -67,9 +68,9 @@ return {
     },
   },
   network = {
-    enabled = true,
-    profile = "general",
-    proxy = "profile",
+    enabled = false,
+    profile = "isolated",
+    proxy = "forbid",
   },
   resources = {
     camera = false,

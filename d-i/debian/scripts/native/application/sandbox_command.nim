@@ -42,8 +42,8 @@ func trackedOption(option: string): SandboxOption =
   of "--share-net": soShareNet
   else: soOther
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError, "named sandbox command rejected")
+proc reject(reason = "named sandbox command rejected") {.noreturn.} =
+  raise newException(ValueError, reason)
 
 proc parseArgumentBlock*(data: string): seq[string] =
   if data.len == 0 or data.len > maxSandboxArgumentBytes or data[^1] != '\0':
@@ -140,6 +140,10 @@ proc gpuPath(path: string): bool =
 
 func isBrokerNetworkMode(value: string): bool =
   value == "broker-host" or value == "broker-private" or value == "broker-isolated"
+
+func isValidNetworkMode(value: string; brokerOwned: bool): bool =
+  if brokerOwned: isBrokerNetworkMode(value)
+  else: value == "local-isolated"
 
 proc validateBind(option, source, destination: string) =
   for path in [source, destination]:
@@ -325,10 +329,11 @@ proc validateNamedCommand*(argv, prefix: openArray[string];
   if infoFd == blockFd or infoFd == authorizationFd or infoFd == packetFd or
       blockFd == authorizationFd or blockFd == packetFd or authorizationFd == packetFd: reject()
   let app = argv[i+3]
-  let networkMode=argv[i+7]
-  if not brokerOwned or dedicatedBroker!=(argv[i+5]=="dedicated-torrent") or
-      not isBrokerNetworkMode(networkMode) or
-      (soShareNet in seen)!=(networkMode=="broker-host"):reject()
+  let networkMode = argv[i+7]
+  if dedicatedBroker != (argv[i+5] == "dedicated-torrent") or
+      not isValidNetworkMode(networkMode, brokerOwned) or
+      (soShareNet in seen) != (brokerOwned and networkMode == "broker-host"):
+    reject("invalid network mode in sandbox command")
   if dedicatedBroker and (app!="qbittorrent" or argv[i+1]!="--named-graceful"):reject()
   if argv[i+4]=="pure-privacy" and gpuNodes.len!=0:reject()
   if gpuNodes.len>0:

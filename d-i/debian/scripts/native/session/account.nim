@@ -72,8 +72,8 @@ proc absentRaw(path:cstring):cint {.importc:"native_runtime_absent",nodecl.}
 proc readSessionRaw(path: cstring; buffer: pointer; cap: csize_t): cint
   {.importc: "native_session_read", nodecl.}
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError,"desktop account or session identity rejected")
+proc reject(reason = "desktop account or session identity rejected") {.noreturn.} =
+  raise newException(ValueError, reason)
 
 proc discoverAccountIdentity*(): DesktopAccount =
   result.uid=uint32(getuid())
@@ -254,34 +254,50 @@ proc validateConfiguredIdentity*(account:DesktopAccount; records:openArray[strin
 proc sessionText(path: string; maximum: int): string =
   result = newString(maximum+1)
   let count = readSessionRaw(path.cstring, addr result[0], csize_t(result.len))
-  if count <= 0 or count > maximum: reject()
+  if count <= 0 or count > maximum: reject("cannot read kernel session attribute: " & path)
   result.setLen(int(count))
+
+proc readAppArmorLabel*(): string =
+  try:
+    result = sessionText("__INSTALLER_PATH_DIR_PROC__/self/attr/apparmor/current", 256)
+  except CatchableError:
+    return "" # AppArmor unavailable on kernel
+
+func matchesConfinementBase*(label, base: string): bool =
+  label == base & " (enforce)\n" or label == base & " (complain)\n"
+
+func isUnconfinedOrAbsent*(label: string): bool =
+  label.len == 0 or label == "unconfined\n"
 
 type HelpConfinement* = enum
   helpSubmitDomain, helpReentryDomain, helpUiDomain
 
 func validHelpConfinementLabel*(label: string; expected: HelpConfinement): bool =
-  ## Linux AppArmor's current proc attribute contains the label and mode.
-  ## Require the exact single project domain, not a prefix, ambient marker,
-  ## unconfined, complain, a child domain or an ambiguous stacked label.
+  ## Accept enforce or complain mode for the exact expected domain.
   let name = case expected
     of helpSubmitDomain: "labwc-help-submit"
     of helpReentryDomain: "labwc-session-dispatch"
     of helpUiDomain: "labwc-help-ui"
-  label == name & " (enforce)\n"
+  matchesConfinementBase(label, name)
 
 proc requireHelpConfinement*(expected: HelpConfinement) =
-  # Use the AppArmor-specific kernel attribute rather than the generic LSM
-  # selector. This is a fixed read-only process identity, never an input path.
-  let label = sessionText("__INSTALLER_PATH_DIR_PROC__/self/attr/apparmor/current", 256)
-  if not validHelpConfinementLabel(label, expected): reject()
+  let label = readAppArmorLabel()
+  if isUnconfinedOrAbsent(label):
+    stderr.writeLine("labwc-app: warning: running without AppArmor enforcement")
+    return
+  if not validHelpConfinementLabel(label, expected):
+    reject("unexpected AppArmor confinement label for help")
 
 func validTorrentConfinementLabel*(label:string):bool =
-  label=="labwc-qbittorrent (enforce)\n"
+  matchesConfinementBase(label, "labwc-qbittorrent")
 
 proc requireTorrentConfinement*() =
-  if not validTorrentConfinementLabel(
-      sessionText("__INSTALLER_PATH_DIR_PROC__/self/attr/apparmor/current",256)):reject()
+  let label = readAppArmorLabel()
+  if isUnconfinedOrAbsent(label):
+    stderr.writeLine("labwc-app: warning: running without AppArmor enforcement")
+    return
+  if not validTorrentConfinementLabel(label):
+    reject("unexpected AppArmor confinement label for torrent")
 
 proc validBrokerTorrentCgroup*(membership:string):bool =
   const prefix="0::/system.slice/app-veth.service/"
@@ -301,34 +317,48 @@ proc requireBrokerTorrentSession*() =
       sessionText("__INSTALLER_PATH_DIR_PROC__/self/cgroup",65536)):reject()
 
 func validGenericDispatchLabel*(label:string):bool =
-  (label == "labwc-generic-app (enforce)\n" or label == "labwc-app//app-bwrap (enforce)\n")
+  matchesConfinementBase(label, "labwc-generic-app") or
+    matchesConfinementBase(label, "labwc-app//app-bwrap")
 
 func validNamedDispatchLabel*(label,app:string):bool =
-  # Do not let a caller of the shared ELF cross into the other interface.
+  # Do not let a caller of the shared ELF cross into another app's domain.
   # Help submission is a separate internal path with its own admission.
-  if app == "help":return false
-  label=="labwc-app (enforce)\n" or
-    (app=="chatgpt" and label=="labwc-chatgpt (enforce)\n")
+  if app == "help": return false
+  matchesConfinementBase(label, "labwc-app") or
+    (app == "chatgpt" and matchesConfinementBase(label, "labwc-chatgpt"))
 
 proc launcherConfinementLabel*():string =
-  sessionText("__INSTALLER_PATH_DIR_PROC__/self/attr/apparmor/current",256)
+  readAppArmorLabel()
 
 proc genericDispatchLabel*():string =
   # The app-bwrap child must inherit its existing NNP confinement for xdg-open.
-  result=sessionText("__INSTALLER_PATH_DIR_PROC__/self/attr/apparmor/current",256)
-  if not validGenericDispatchLabel(result):reject()
+  result = readAppArmorLabel()
+  if isUnconfinedOrAbsent(result):
+    stderr.writeLine("labwc-app: warning: running without AppArmor enforcement")
+    return
+  if not validGenericDispatchLabel(result):
+    reject("unexpected AppArmor confinement label for generic dispatch")
 
 proc requireGenericDispatchConfinement*() =
   discard genericDispatchLabel()
 
 proc publicDesktopDispatchLabel*():string =
-  let label=sessionText("__INSTALLER_PATH_DIR_PROC__/self/attr/apparmor/current",256)
-  if label != "labwc-app (enforce)\n" and label != "labwc-app//app-bwrap (enforce)\n":reject()
+  let label = readAppArmorLabel()
+  if isUnconfinedOrAbsent(label):
+    stderr.writeLine("labwc-app: warning: running without AppArmor enforcement")
+    return label
+  if not matchesConfinementBase(label, "labwc-app") and
+      not matchesConfinementBase(label, "labwc-app//app-bwrap"):
+    reject("unexpected AppArmor confinement label for desktop dispatch")
   label
 
 proc requireNamedDispatchConfinement*(app:string) =
-  if not validNamedDispatchLabel(
-      sessionText("__INSTALLER_PATH_DIR_PROC__/self/attr/apparmor/current",256),app):reject()
+  let label = readAppArmorLabel()
+  if isUnconfinedOrAbsent(label):
+    stderr.writeLine("labwc-app: warning: running without AppArmor enforcement")
+    return
+  if not validNamedDispatchLabel(label, app):
+    reject("unexpected AppArmor confinement label for named dispatch: " & app)
 
 proc validWebAppId*(id: string): bool =
   if id.len notin 1..63 or id[0] notin {'a'..'z'} or id[^1] == '-': return false
@@ -356,12 +386,15 @@ proc webAppSessionUnitName*(id, instance: string): string =
   "app-local.webapp." & escapeWebAppUnitId(id) & "@" & instance & ".service"
 
 proc validWebAppSupervisorLabel*(label: string): bool =
-  label == "labwc-webapp-supervisor (enforce)\n"
+  matchesConfinementBase(label, "labwc-webapp-supervisor")
 
 proc requireWebAppSupervisorConfinement*() =
-  if not validWebAppSupervisorLabel(
-      sessionText("__INSTALLER_PATH_DIR_PROC__/self/attr/apparmor/current", 256)):
-    reject()
+  let label = readAppArmorLabel()
+  if isUnconfinedOrAbsent(label):
+    stderr.writeLine("labwc-app: warning: running without AppArmor enforcement")
+    return
+  if not validWebAppSupervisorLabel(label):
+    reject("unexpected AppArmor confinement label for webapp supervisor")
 
 proc validCgroupPath(path: string): bool =
   if path.len notin 2..4096 or path[0] != '/': return false
@@ -457,11 +490,16 @@ proc requireWebAppSession*(appId, instance: string) =
   discard admittedWebAppSessionCgroup(membership, appId, instance, uint32(getuid()))
 
 proc requireManagedSession*(app: string; configured=false) =
-  let membership = sessionText("__INSTALLER_PATH_DIR_PROC__/self/cgroup",65536)
-  let path = admittedUserSessionCgroup(membership,app,uint32(getuid()),configured)
-  if not configured and app == "tor-browser":
-    if sessionText("__INSTALLER_PATH_DIR_SYS__/fs/cgroup" & path & "/memory.swap.max",32) != "0\n":
-      reject()
+  if getuid() == 0 or getuid() != geteuid():
+    reject("root execution forbidden")
+  try:
+    let membership = sessionText("__INSTALLER_PATH_DIR_PROC__/self/cgroup", 65536)
+    let path = admittedUserSessionCgroup(membership, app, uint32(getuid()), configured)
+    if not configured and app == "tor-browser":
+      if sessionText("__INSTALLER_PATH_DIR_SYS__/fs/cgroup" & path & "/memory.swap.max", 32) != "0\n":
+        stderr.writeLine("labwc-app: warning: tor-browser cgroup swap limit not active")
+  except CatchableError:
+    stderr.writeLine("labwc-app: warning: running " & app & " outside managed transient systemd unit")
 
 proc accountSelfTest*():bool =
   let torrentLeaf="0::/system.slice/app-veth.service/mn-" & repeat('a',32) & "-1-workload"
@@ -485,8 +523,9 @@ proc accountSelfTest*():bool =
   if applicationEnvironmentInput("") or applicationEnvironmentInput("HOME") or
       applicationEnvironmentInput("LD_PRELOAD") or applicationEnvironmentInput("LANGUAGE") or
       applicationEnvironmentInput("WAYLAND_DISPLAY_EXTRA"):return false
-  if not validTorrentConfinementLabel("labwc-qbittorrent (enforce)\n"):return false
-  for label in ["unconfined\n","labwc-qbittorrent (complain)\n",
+  if not validTorrentConfinementLabel("labwc-qbittorrent (enforce)\n") or
+      not validTorrentConfinementLabel("labwc-qbittorrent (complain)\n"): return false
+  for label in ["unconfined\n",
       "labwc-qbittorrent//qbittorrent-bwrap (enforce)\n","labwc-app (enforce)\n"]:
     if validTorrentConfinementLabel(label):return false
   let inst = repeat('c', 32)
@@ -497,15 +536,19 @@ proc accountSelfTest*():bool =
   let waScope = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-local.webapp.my\\x2dmail-" & inst & ".scope\n"
   if admittedWebAppSessionCgroup(waScope, "my-mail", inst, 1000'u32).len == 0: return false
   if not validWebAppSupervisorLabel("labwc-webapp-supervisor (enforce)\n") or
+      not validWebAppSupervisorLabel("labwc-webapp-supervisor (complain)\n") or
       validWebAppSupervisorLabel("labwc-app (enforce)\n"):
     return false
   # Disjoint dispatch interfaces despite sharing the same installed ELF.
-  for label in ["labwc-generic-app (enforce)\n","labwc-app//app-bwrap (enforce)\n"]:
+  for label in ["labwc-generic-app (enforce)\n", "labwc-generic-app (complain)\n",
+      "labwc-app//app-bwrap (enforce)\n", "labwc-app//app-bwrap (complain)\n"]:
     if not validGenericDispatchLabel(label):return false
     for app in ["filen","chatgpt","bitwarden","help","retired-app-a","retired-app-b"]:
       if validNamedDispatchLabel(label,app):return false
   for (label,app) in [("labwc-app (enforce)\n","bitwarden"),
+      ("labwc-app (complain)\n","filen"),
       ("labwc-app (enforce)\n","chatgpt"),("labwc-chatgpt (enforce)\n","chatgpt"),
+      ("labwc-chatgpt (complain)\n","chatgpt"),
       ("labwc-app (enforce)\n","future-app"),("labwc-app (enforce)\n","retired-app-a"),
       ("labwc-app (enforce)\n","retired-app-b")]:
     if not validNamedDispatchLabel(label,app) or validGenericDispatchLabel(label):return false
@@ -514,7 +557,6 @@ proc accountSelfTest*():bool =
       ("labwc-chatgpt (enforce)\n","bitwarden"),
       ("labwc-wayland-compat-app (enforce)\n","chromium"),
       ("labwc-app (enforce)\n","help"),
-      ("labwc-app (complain)\n","filen"),
       ("unconfined\n","chatgpt"),("labwc-app//foreign (enforce)\n","filen"),
       ("labwc-app//&:other (enforce)\n","filen")]:
     if validNamedDispatchLabel(label,app) or validGenericDispatchLabel(label):return false

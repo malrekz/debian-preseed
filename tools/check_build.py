@@ -151,16 +151,6 @@ def current_products() -> tuple[str, dict[str, bytes]]:
         data = source.read_bytes()
         if digest(data) != expected:
             raise ValueError('stale captured source: ' + name)
-        if name == 'hosts/profiles/shared.env':
-            mode = receipt['installation_mode']
-            if mode not in ('online', 'prefer-offline', 'offline'):
-                raise ValueError('invalid receipt acquisition mode')
-            from class_compiler import installation_mode_default
-            if installation_mode_default({name: data}) != mode:
-                raise ValueError('authored acquisition mode differs')
-            data, count = re.subn(rb'^INSTALLATION_MODE=[^\r\n]*', b'INSTALLATION_MODE="online"', data, flags=re.MULTILINE)
-            if count != 1:
-                raise ValueError('ambiguous acquisition mode setting')
         if digest(data) != payload_inputs[name] or members.get(name) != data:
             raise ValueError('stale captured payload source: ' + name)
     for name, expected in receipt['products'].items():
@@ -171,9 +161,6 @@ def current_products() -> tuple[str, dict[str, bytes]]:
         data = (ROOT / 'd-i' / name).read_bytes()
         if digest(data) != expected:
             raise ValueError('stale frontend product: ' + name)
-        if name in ('forky/preseed.cfg', 'trixie/preseed.cfg'):
-            if ('source_installation_mode_freeze ' + receipt['installation_mode']).encode() not in re.sub(rb'\\\n[ \t]*', b'', data):
-                raise ValueError('frontend acquisition mode differs: ' + name)
     validate_source_members(members)
     from class_compiler import compile_help_articles
     if members.get('catalog/compiled/help-articles.tsv') != compile_help_articles(members):

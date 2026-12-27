@@ -286,36 +286,13 @@ state; transcription never reads an unfinished recording. Previously
 published transcripts can resume task delivery without re-running inference.
 Completion notifications are advisory and contain no dictated text.
 
-## Authenticated compiled artifact records
+## Compiled native artifacts
 
 The compiler fingerprints rendered inputs, generated allowlists, the actual
-owner-specific build recipe, machine architecture, suite identity and installed compiler,
-linker, header and runtime package versions. Profile name and unrelated apps
-are not cache identity inputs. Local cache records are root-private and
-persist under /var/lib/installer-native-cache-v1. External records additionally
-require HMAC-SHA256 with a 32-byte key.
-The installer publishes these records only after its existing native checks.
-
-No user-supplied key or DEBIAN_SECRETS volume is required. The installer
-automatically generates a random 32-byte key on first writable use of the
-validated DEBIAN_CACHE volume, in metadata/native-cache.key (root-owned,
-mode 0600). Both compiled and repacked records share this authority with
-separate HMAC record domains. Reuse the same volume across installations and
-profiles; a missing or malformed private key on writable media is generated
-or rotated, and records signed under a different key are cache misses.
-Strict offline mode can read an existing key but never creates or rotates one.
-
-The automatic mode assumes the removable volume is trusted local media.
-It detects inconsistent, stale and accidentally corrupted records; HMAC
-with a key on the same volume does not authenticate against someone who can
-modify both the record and key. For independent trust, a private
-native-cache.key in the DEBIAN_SECRETS profile or trusted initrd remains an
-optional override. An explicitly supplied invalid key disables external
-reuse rather than silently downgrading that authority. Keys are not printed
-or retained in installed-system state. Missing/unavailable media, invalid
-records, identity changes or exhausted cache space fall back to compilation
-or repackaging. The existing ARTIFACTS and retention policy controls cached
-records; the key is metadata, not a digest object eligible for eviction.
+owner-specific build recipe, machine architecture, suite identity and installed
+compiler, linker, header and runtime package versions. The installer builds and
+validates every selected native helper inside a root-private target workspace
+and publishes it only after its existing native checks pass.
 
 The Waybar battery reader now has a native event-driven implementation at
 the existing profile attachment. It checks kernel-origin netlink messages,
@@ -347,35 +324,23 @@ are propagated; stop escalation and post-exit drain remain finite. The same
 AppArmor profile and exact crystal-dock child transition are retained.
 
 The local repository caches unsigned policy transformations under its private
-state/repack-cache-v1 directory. Pinned installer package inputs without
-machine-local managed assets may reuse authenticated external records from
-artifacts/repacked. The external index is the pinned upstream digest; the
-record authenticates the complete recipe, control fields, exact source,
-effective edits and revision. A different policy is a cache miss, not
-permission to reuse stale bytes. Fresh local signing, index generation and
-APT installation remain mandatory. Cache misses or inaccessible records do
-not prevent the original transformation.
+state/repack-cache-v1 directory. Each local cache record authenticates the
+complete recipe, control fields, exact source, effective edits and revision. A
+different policy is a cache miss, not permission to reuse stale bytes. Fresh
+local signing, index generation and APT installation remain mandatory. Cache
+misses or inaccessible records do not prevent the original transformation.
 
-Local native records use a 256 MiB / 128-record LRU admission bound. External
-entries obey removable-cache space and retention settings. Without usable
-external media, the installer computes its local identity in one compiler
-adapter invocation rather than a separate preparation process. A prepared
-external identity is bound to the exact rendered inputs, and a mismatch
-falls back to the local path. A staged external record is checked first;
-verified external hits emit only a retention receipt and seed a missing
-local fallback, without rereading or reconstructing the external record.
-Local hits skip redundant local cache reads. Both sources retain the exact
-recipe and input identity, private-file admission, digest/HMAC validation,
-ELF hardening and architecture checks. A cached executable runs the bounded
-rejected-argument loader check, not the fresh-build synthetic acceptance
-suite; loader failure causes an ordinary rebuild. Current target menu/data
-validation and Help corpus manifest generation still run on every install.
-A cached Help auditor that fails its current corpus audit is rebuilt once;
-a fresh auditor failure still blocks publication.
-The persistent key binds the normalized compilation argv and environment,
-including the Help resource generator and auditor recipes. The private
-prepare/build receipt separately binds the entire staged adapter, so unrelated
-adapter edits no longer force every cached native owner to rebuild. Bump
+Local native records use a 256 MiB / 128-record LRU admission bound. The
+installer computes its local identity in one compiler adapter invocation. Local
+hits skip redundant local cache writes while retaining exact recipe and input
+identity, private-file admission, digest validation, ELF hardening and
+architecture checks. A cached executable runs the bounded rejected-argument
+loader check, not the fresh-build synthetic acceptance suite; loader failure
+causes an ordinary rebuild. Current target menu/data validation and Help corpus
+manifest generation still run on every install. A cached Help auditor that fails
+its current corpus audit is rebuilt once; a fresh auditor failure still blocks
+publication. The persistent key binds the normalized compilation argv and
+environment, including the Help resource generator and auditor recipes. Bump
 `CACHE_ADMISSION_REVISION` when a previously admitted binary no longer meets
 the fresh-build acceptance contract. The first use of the new key format
 requires a fresh compilation.

@@ -75,6 +75,7 @@ const
   offPortalServicesExt = 302
   offNetAllowedPresent = 304
   offOverlayFlags = 305
+  offActionNormal = 306
 
   modeNames* = ["auto", "launch", "intel", "nvidia", "pure-privacy", "temporary"]
   desktopActionNames* = ["Launch", "IntelAccelerated", "NvidiaAccelerated",
@@ -187,6 +188,7 @@ type
     mode*: LaunchMode
     modeExplicit*: bool
     actions*: array[LaunchMode, GateState]
+    normalAction*: GateState
     disabledActions*: set[LaunchMode]
     display*: DisplayPreferences
     graphics*: GraphicsPreferences
@@ -206,8 +208,8 @@ proc evaluateRaw(mapping: cint; first: cstring; firstSize: csize_t;
 proc directoryRaw(path: cstring; owner: uint32; publication: cint): cint
   {.importc: "managed_preferences_directory", cdecl.}
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError, "managed application preferences rejected")
+proc reject(reason = "managed application preferences rejected") {.noreturn.} =
+  raise newException(ValueError, reason)
 
 # Compact pure-Nim SHA-256 for cryptographic policy revision binding without
 # adding external module dependencies to every consumer build closure.
@@ -426,6 +428,9 @@ proc xwaylandEnabled*(preferences: ApplicationPreferences): bool {.inline.} =
 proc networkDisabled*(preferences: ApplicationPreferences): bool {.inline.} =
   preferences.network.enabled == gateFalse
 
+proc normalActionEnabled*(preferences: ApplicationPreferences): bool {.inline.} =
+  preferences.normalAction != gateFalse
+
 proc accelerationAllowed*(preferences: ApplicationPreferences): bool {.inline.} =
   preferences.graphics.acceleration != gateFalse and
     preferences.resources[resGpuDevices] != gateFalse
@@ -448,17 +453,7 @@ proc effectiveGraphics*(preferences: ApplicationPreferences; defaultRenderer: st
   let req = rendererName(preferences.graphics.renderer)
   result.requestedRenderer = req
   result.explicitRenderer = preferences.graphics.renderer in {rendererOpengl, rendererVulkan, rendererSoftware, rendererCairo}
-  if preferences.graphics.renderer in {rendererOpengl, rendererVulkan}:
-    # Explicit OpenGL/Vulkan requires explicit software fallback authorization in
-    # the same applicable policy layer, not an inherited implicit default.
-    let sameLayerFallback =
-      if preferences.graphics.rendererExplicitInOverlay:
-        preferences.graphics.fallbackExplicitInOverlay
-      else:
-        preferences.graphics.rendererExplicitInDefaults and preferences.graphics.fallbackExplicitInDefaults
-    result.fallbackSoftware = sameLayerFallback and preferences.graphics.gpuFallback == gpuFallbackSoftware
-  else:
-    result.fallbackSoftware = preferences.graphics.gpuFallback != gpuFallbackReject
+  result.fallbackSoftware = preferences.graphics.gpuFallback != gpuFallbackReject
   if privacy or not result.acceleration:
     if defaultRenderer == "cairo" or preferences.graphics.renderer == rendererCairo:
       result.renderer = "cairo"
@@ -487,7 +482,7 @@ proc fallbackRejectedFor*(preferences: ApplicationPreferences; defaultRenderer: 
 
 proc validManagedArgument*(argument: string): bool =
   ## Reject injected security, sandbox, loader or proxy bypass flags.
-  if argument.len notin 1..256 or argument == "--" or validateUtf8(argument) != -1:
+  if argument.len notin 1..1024 or argument == "--" or validateUtf8(argument) != -1:
     return false
   for ch in argument:
     if ord(ch) < 32 or ord(ch) == 127: return false
@@ -515,7 +510,7 @@ proc preferencesFromSource*(defaults, application: string;
   if values[offGfxReserved] != 0 or values[71] != 0: reject()
   for i in 93..95:
     if values[i] != 0: reject()
-  for i in 306..<prefVarOffset:
+  for i in 307..<prefVarOffset:
     if values[i] != 0: reject()
   for i in usedBytes..<preferenceOutputSize:
     if values[i] != 0: reject()
@@ -542,6 +537,7 @@ proc preferencesFromSource*(defaults, application: string;
     result.actions[mode] = g
     if g == gateFalse:
       result.disabledActions.incl(mode)
+  result.normalAction = decodeGate(values[offActionNormal])
 
   if values[offDisplayBackend] > uint8(ord(high(DisplayBackend))): reject()
   result.display.backend = DisplayBackend(values[offDisplayBackend])
@@ -669,15 +665,15 @@ proc preferencesFromSource*(defaults, application: string;
   if cursor >= usedBytes: reject()
   let argCount = int(values[cursor])
   inc cursor
-  if argCount > 16: reject()
+  if argCount > 64: reject("too many transient arguments")
   result.transient.arguments = newSeqOfCap[string](argCount)
   var argRemaining = argCount
   while argRemaining > 0:
     dec argRemaining
-    if cursor + 2 > usedBytes: reject()
+    if cursor + 2 > usedBytes: reject("truncated transient argument length")
     let argLen = readLE16(values, cursor)
     cursor += 2
-    if argLen notin 1..256 or cursor + argLen > usedBytes: reject()
+    if argLen notin 1..1024 or cursor + argLen > usedBytes: reject("invalid transient argument length")
     var argument = newString(argLen)
     for i in 0..<argLen: argument[i] = char(values[cursor + i])
     cursor += argLen
@@ -1375,6 +1371,13 @@ proc preferencesSelfTest*(): bool =
     prefScopeService, "codex", true)
   admitServicePreferences(svc, "codex")
   if modeAllowed(svc, supported, modeAuto): return false
+  let normalDefaults = "return {schema=2, named={mode='intel', actions={Launch=true, Normal=true}}}"
+  let normalOn = preferencesFromSource(normalDefaults, "return {schema=2, actions={Normal=true}}")
+  if normalOn.normalAction != gateTrue or not normalOn.normalActionEnabled(): return false
+  let normalOff = preferencesFromSource(normalDefaults, "return {schema=2, actions={Normal=false}}")
+  if normalOff.normalAction != gateFalse or normalOff.normalActionEnabled(): return false
+  let normalInherited = preferencesFromSource(normalDefaults, "return {schema=2}")
+  if normalInherited.normalAction != gateTrue or not normalInherited.normalActionEnabled(): return false
   let map = "return {schema=2, desktop_entries={['code.desktop']='code',['code-url-handler.desktop']='code'}}"
   if applicationFromDesktopSource(map, "code-url-handler.desktop") != "code": return false
   if desktopAliasesFromSource(map, "code") != @["code-url-handler.desktop", "code.desktop"]: return false

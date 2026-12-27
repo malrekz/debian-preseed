@@ -12,8 +12,12 @@ MimeType=x-scheme-handler/http;x-scheme-handler/https;
 StartupNotify=false
 DBusActivatable=false
 StartupWMClass=Tor Browser
-Actions=ANOM;
+Actions=ANOM;Normal;
 
 [Desktop Action ANOM]
 Name=ANOM (temporary state, Safest security)
 Exec=__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app %k --action=ANOM --
+
+[Desktop Action Normal]
+Name=Normal
+Exec=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/tor-browser-run %u

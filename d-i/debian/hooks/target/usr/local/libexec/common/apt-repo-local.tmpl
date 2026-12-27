@@ -804,40 +804,6 @@ def retain_repack(directory: Path, source: Path, name: str, key: str, secret=Non
             Path(scratch).unlink(missing_ok=True)
 
 
-def repack_candidates(local, key, transport, slot, secret):
-    # The installer already copied the external record into private scratch.
-    # Check it first so a valid hit never causes a redundant external export.
-    if secret is not None:
-        yield transport / "incoming", slot, secret
-    yield local, key, None
-
-
-def retain_repack_result(local, source, key, transport, slot, secret, hit):
-    external_hit = secret is not None and hit == transport / "incoming"
-    if external_hit and (transport / "export").is_file():
-        try:
-            outgoing = repack_dir(transport / "outgoing")
-            # This receipt only refreshes retention; it is not content or
-            # package-selection authority and cannot be consumed as a record.
-            atomic_bytes(outgoing / (slot + ".hit"), (slot + "\n").encode("ascii"), 0o600)
-        except (Error, OSError, ValueError):
-            warn("optional external repack hit receipt unavailable")
-    if hit != local:
-        try:
-            existing = local / key
-            # Avoid rereading or rewriting an existing local fallback on
-            # an external hit. Local bytes are verified at their own use.
-            if not external_hit or not (existing.exists() or existing.is_symlink()):
-                retain_repack(local, source, key, key)
-        except (Error, OSError, ValueError):
-            warn("optional local repack retention unavailable")
-    if secret is not None and (transport / "export").is_file() and not external_hit:
-        try:
-            retain_repack(transport / "outgoing", source, slot, key, secret)
-        except (Error, OSError, ValueError):
-            warn("optional external repack retention unavailable")
-
-
 def rewrite_depends(source: Path, destination: Path, fields: dict[str, str],
                     names: list[str], revision: int = 1, *, policy: dict | None = None,
                     assets: dict[str, bytes] | None = None, base_version: str | None = None) -> None:
@@ -1653,12 +1619,6 @@ def read_vendor_icon(app: str, path: Path) -> bytes:
         raise Error("Ledger icon normalization failed") from exc
 
 
-def vendor_cache_slot(app: str, source_id: str) -> str:
-    if app not in VENDOR_ICONS or not re.fullmatch(r"[0-9a-f]{64}|[0-9a-f]{128}", source_id):
-        raise Error("invalid vendor cache source")
-    return hashlib.sha256(f"vendor-assembly-v1:{app}:{source_id}".encode("ascii")).hexdigest()
-
-
 def vendor_cache_identity(tree, install_root, control, state_files, app, *, icon_payloads=None):
     # The receipt is only a discovery index. Authenticate the full payload,
     # including hardlink topology, normalized archive inputs and receipt/icon
@@ -2154,22 +2114,7 @@ class Repository:
             self.discard(ready)
             raise
 
-    def set_repack_transport(self, directory: Path, plan: Path):
-        # Only an explicit installer batch may import/export derived records.
-        if directory.parent != plan.parent or not re.fullmatch(r"\.repack-cache\.[A-Za-z0-9]+", directory.name):
-            raise Error("invalid installer repack transport path")
-        try:
-            repack_dir(directory)
-            with repack_file(directory / "cache.secret", 65) as stream:
-                raw = stream.read(66).decode("ascii").rstrip("\n")
-            if not REPACK_HEX.fullmatch(raw):
-                raise Error("invalid repack cache key")
-            self._repack_transport = directory
-            self._repack_secret = bytes.fromhex(raw)
-        except (Error, OSError, ValueError):
-            warn("optional external repack cache unavailable")
-
-    def rewrite_cached(self, source, destination, fields, removals, policy, assets, digest, *, external=False):
+    def rewrite_cached(self, source, destination, fields, removals, policy, assets, digest):
         try:
             key = repack_identity(fields, digest, policy, removals, assets)
         except (Error, OSError, ValueError, subprocess.SubprocessError):
@@ -2177,33 +2122,31 @@ class Repository:
                             policy["local_revision"], policy=policy, assets=assets)
             return inspect_deb(destination, self.architectures)
         local = self.root / "state/repack-cache-v1"
-        transport = getattr(self, "_repack_transport", None) if external else None
-        secret = getattr(self, "_repack_secret", None) if transport is not None else None
-        hit = None
-        for directory, name, authority in repack_candidates(local, key, transport, digest, secret):
+        hit = False
+        try:
+            repack_dir(local)
+            restore_repack(local / key, destination, key, None)
+            cached_fields = inspect_deb(destination, self.architectures)
+            if (cached_fields["Package"] != fields["Package"] or cached_fields["Architecture"] != fields["Architecture"]
+                    or cached_fields["Version"] != fields["Version"] + f"+localrepo{policy['local_revision']}"
+                    or cached_fields.get("X-Local-Policy-SHA256") != policy_digest(policy)):
+                raise Error("cached repack identity mismatch")
             try:
-                repack_dir(directory)
-                restore_repack(directory / name, destination, key, authority)
-                cached_fields = inspect_deb(destination, self.architectures)
-                if (cached_fields["Package"] != fields["Package"] or cached_fields["Architecture"] != fields["Architecture"]
-                        or cached_fields["Version"] != fields["Version"] + f"+localrepo{policy['local_revision']}"
-                        or cached_fields.get("X-Local-Policy-SHA256") != policy_digest(policy)):
-                    raise Error("cached repack identity mismatch")
-                if authority is None:
-                    try:
-                        os.utime(directory / name, None, follow_symlinks=False)
-                    except OSError:
-                        pass
-                hit = directory
-                warn("repack cache hit: " + fields["Package"])
-                break
-            except (Error, OSError, ValueError):
-                destination.unlink(missing_ok=True)
-        if hit is None:
+                os.utime(local / key, None, follow_symlinks=False)
+            except OSError:
+                pass
+            hit = True
+            warn("repack cache hit: " + fields["Package"])
+        except (Error, OSError, ValueError):
+            destination.unlink(missing_ok=True)
+        if not hit:
             rewrite_depends(source, destination, fields, removals,
                             policy["local_revision"], policy=policy, assets=assets)
             cached_fields = inspect_deb(destination, self.architectures)
-        retain_repack_result(local, destination, key, transport, digest, secret, hit)
+            try:
+                retain_repack(local, destination, key, key)
+            except (Error, OSError, ValueError):
+                warn("optional local repack retention unavailable")
         return cached_fields
 
     def ingest(self, path: Path, policy: dict | None = None, expected: tuple[str, str] | None = None,
@@ -2277,8 +2220,7 @@ class Repository:
                 if self.snapshot_identity(path) != upstream_identity:
                     raise Error("private upstream snapshot changed before transformation")
                 assets = self.policy_assets(actual_policy)
-                transformed_fields = self.rewrite_cached(path, revised, fields, removals, actual_policy, assets, upstream_sha256,
-                                    external=bool(requirement and requirement["sha256"] != "-" and not assets))
+                transformed_fields = self.rewrite_cached(path, revised, fields, removals, actual_policy, assets, upstream_sha256)
                 if self.snapshot_identity(path) != upstream_identity:
                     raise Error("private upstream snapshot changed during transformation")
                 payload_identity = self.snapshot_identity(revised)
@@ -2639,7 +2581,7 @@ class Repository:
             argv.append(str(work))
         return json.loads(run(argv, timeout=1200, file_limit=MAX_EXTRACTED))
 
-    def assemble_cached_vendor(self, output, tree, install_root, control, state_files, app, *, external=False):
+    def assemble_cached_vendor(self, output, tree, install_root, control, state_files, app):
         icon_payloads = {}
         try:
             key, expected, snapshots = vendor_cache_identity(
@@ -2648,47 +2590,31 @@ class Repository:
             assemble_binary_package(output, tree, install_root, control, state_files, app)
             return
         local = self.root / "state/repack-cache-v1"
-        transport = getattr(self, "_repack_transport", None) if external else None
-        secret = getattr(self, "_repack_secret", None) if transport is not None else None
-        slot = vendor_cache_slot(app, control["X-Local-Source-Digest"])
-        hit = None
-        for directory, name, authority in repack_candidates(local, key, transport, slot, secret):
+        hit = False
+        try:
+            repack_dir(local)
+            restore_repack(local / key, output, key, None)
+            fields = inspect_deb(output, self.architectures)
+            if any(fields.get(field) != value for field, value in expected.items()):
+                raise Error("cached vendor package metadata mismatch")
             try:
-                repack_dir(directory)
-                restore_repack(directory / name, output, key, authority)
-                fields = inspect_deb(output, self.architectures)
-                if any(fields.get(field) != value for field, value in expected.items()):
-                    raise Error("cached vendor package metadata mismatch")
-                hit = directory
-                if authority is None:
-                    try:
-                        os.utime(directory / name, None, follow_symlinks=False)
-                    except OSError:
-                        pass
-                warn("vendor assembly cache hit: " + control["Package"])
-                break
-            except (Error, OSError, ValueError, subprocess.SubprocessError):
-                output.unlink(missing_ok=True)
-        if hit is None:
+                os.utime(local / key, None, follow_symlinks=False)
+            except OSError:
+                pass
+            hit = True
+            warn("vendor assembly cache hit: " + control["Package"])
+        except (Error, OSError, ValueError, subprocess.SubprocessError):
+            output.unlink(missing_ok=True)
+        if not hit:
             assemble_binary_package(output, tree, install_root, control, state_files, app,
                                     icon_payloads=icon_payloads)
             inspect_deb(output, self.architectures)
         verify_vendor_cache_snapshot(snapshots)
-        retain_repack_result(local, output, key, transport, slot, secret, hit)
-
-    def vendor_cache_keys(self) -> list[str]:
-        if "amd64" not in self.architectures:
-            return []
-        slots = []
-        for app, package in (("postman", "postman"),
-                             ("tuta", "tutanota-desktop"), ("ledger", "ledger-live-desktop")):
-            key = package + ":amd64"
-            if key in self.catalog["disabled_seeds"] or key in self.catalog["packages"]:
-                continue
-            descriptor = self.vendor_descriptor("installed", app)
-            if not descriptor.get("absent"):
-                slots.append(vendor_cache_slot(app, descriptor["source_id"]))
-        return slots
+        if not hit:
+            try:
+                retain_repack(local, output, key, key)
+            except (Error, OSError, ValueError):
+                warn("optional local repack retention unavailable")
 
     def vendor_package(self, descriptor: dict, work: Path, previous: dict | None = None,
                        tracking: dict | None = None, *, force: bool = False, installer_adoption: bool = False) -> dict:
@@ -2730,8 +2656,7 @@ class Repository:
                    "Description": f"Locally managed {app} vendor binaries\n Prebuilt vendor payload; installation and removal are owned by dpkg.",
                    "X-Local-Source-Digest": source_id, "X-Local-Upstream-Version": upstream}
         output = work / "vendor.deb"
-        self.assemble_cached_vendor(output, tree, descriptor["install_root"], control, descriptor["state_files"], app,
-                                    external=installer_adoption and tree == Path(descriptor["install_root"]))
+        self.assemble_cached_vendor(output, tree, descriptor["install_root"], control, descriptor["state_files"], app)
         policy = copy.deepcopy(previous.get("policy", {})) if previous else {}
         policy.update({"automatic": True, "adapter": app, "binary_revision": revision})
         if tracking is not None:
@@ -3073,10 +2998,9 @@ def interactive_delete(repository: Repository, package: str | None = None) -> No
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("init", "refresh", "reinitialize", "process-inbox", "list", "rebuild", "seed-defaults", "status", "vendor-cache-keys"):
+    for command in ("init", "refresh", "reinitialize", "process-inbox", "list", "rebuild", "seed-defaults", "status"):
         sub.add_parser(command)
-    adoption = sub.add_parser("adopt-vendors")
-    adoption.add_argument("--repack-cache", type=Path)
+    sub.add_parser("adopt-vendors")
     deletion = sub.add_parser("delete")
     deletion.add_argument("package", nargs="?")
     for command in ("show", "policy", "reapply", "remove-vendor-apt", "remove-depends", "set-policy"):
@@ -3098,7 +3022,6 @@ def main(argv: list[str] | None = None) -> int:
     plan = sub.add_parser("import-plan", help="publish one bounded installer package batch")
     plan.add_argument("file", type=Path)
     plan.add_argument("--receipt", required=True, type=Path)
-    plan.add_argument("--repack-cache", type=Path)
     args = parser.parse_args(argv)
     if os.geteuid() != 0:
         raise Error("run this command as root (sudo apt-repo-init)")
@@ -3117,12 +3040,7 @@ def main(argv: list[str] | None = None) -> int:
             repository.publish()  # Publication also reconciles the native source.
         elif args.command == "seed-defaults":
             repository.seed_defaults()
-        elif args.command == "vendor-cache-keys":
-            for key in repository.vendor_cache_keys():
-                print(key)
         elif args.command == "adopt-vendors":
-            if args.repack_cache is not None:
-                repository.set_repack_transport(args.repack_cache.absolute(), Path("__INSTALLER_PATH_DIR_TMP__/installer-software/vendor.plan"))
             for path in repository.adopt_vendors():
                 print(path)
         elif args.command == "add":
@@ -3134,8 +3052,6 @@ def main(argv: list[str] | None = None) -> int:
             repository.publish()
             print(repository.repo / record["filename"])
         elif args.command == "import-plan":
-            if args.repack_cache is not None:
-                repository.set_repack_transport(args.repack_cache.absolute(), args.file)
             for path in repository.import_installer_plan(args.file, args.receipt):
                 print(path)
         elif args.command == "inspect":

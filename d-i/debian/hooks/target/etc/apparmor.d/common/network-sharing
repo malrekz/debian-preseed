@@ -69,8 +69,10 @@ profile network-sharing __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/{network-sharing,nf
     network unix stream,
     # The password agent sends replies to its owned sck.* datagram socket.
     network unix dgram,
-    dbus (send, receive) bus=system peer=(name=org.freedesktop.systemd1),
-    dbus (send, receive) bus=system peer=(name=org.freedesktop.PolicyKit1),
+    dbus (send) bus=system peer=(name=org.freedesktop.systemd1),
+    dbus (receive) bus=system path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),
+    dbus (send) bus=system peer=(name=org.freedesktop.PolicyKit1),
+    dbus (receive) bus=system path=/org/freedesktop/PolicyKit1{,/**} peer=(label=unconfined),
     dbus (receive) bus=system interface=org.freedesktop.PolicyKit1.AuthenticationAgent,
     dbus receive bus=system peer=(name=org.freedesktop.DBus),
     # The desktop agent remains primary; pkttyagent registers as a fallback.

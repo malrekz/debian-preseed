@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -349,51 +348,7 @@ def parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def restore_cached_object(source: Path, expected: str, destination: Path, maximum: int) -> None:
-    """Copy a private pinned CAS object directly to its consuming filesystem."""
-    if (re.fullmatch(r"[a-f0-9]{64}", expected) is None or source.name != expected
-            or not source.is_absolute() or not destination.is_absolute()
-            or not 0 < maximum <= 17179869184):
-        raise ArchiveValidationError("invalid pinned cache copy contract")
-    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    created = False
-    try:
-        with os.fdopen(fd, "rb") as stream:
-            before = os.fstat(stream.fileno())
-            if (not stat.S_ISREG(before.st_mode) or before.st_uid != 0
-                    or before.st_gid != 0 or before.st_nlink != 1
-                    or stat.S_IMODE(before.st_mode) != 0o600
-                    or not 0 < before.st_size <= maximum):
-                raise ArchiveValidationError("unsafe pinned cache object")
-            hashed = hashlib.sha256()
-            copied = 0
-            with create_output_file(destination, 0o600) as output:
-                created = True
-                while block := stream.read(COPY_CHUNK_BYTES):
-                    copied += len(block)
-                    if copied > before.st_size:
-                        raise ArchiveValidationError("cache object grew during copy")
-                    hashed.update(block)
-                    output.write(block)
-                if copied != before.st_size or hashed.hexdigest() != expected:
-                    raise ArchiveValidationError("cache content differs from profile pin")
-                output.flush()
-                os.fsync(output.fileno())
-    except BaseException:
-        if created:
-            destination.unlink(missing_ok=True)
-        raise
-
-
 def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] == "--restore-cached":
-        if len(sys.argv) != 6:
-            return 64
-        try:
-            restore_cached_object(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), int(sys.argv[5]))
-        except (ArchiveValidationError, OSError, ValueError):
-            return 1
-        return 0
     arguments = parse_arguments()
     archive_path = Path(arguments.archive)
     output_directory = Path(arguments.output_directory)

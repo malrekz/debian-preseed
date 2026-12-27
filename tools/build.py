@@ -46,7 +46,7 @@ COMPILER_INPUTS = ('Makefile', 'tools/build.py', 'tools/class_compiler.py', 'too
 # The publication helper atomically replaces the flat suite products.
 sys.path.insert(0, str(ROOT / 'tools'))
 from publication import BuildOwnership, PublicationOutcomeUnknown, atomic_write
-from class_compiler import compile_classes, installation_mode_default
+from class_compiler import compile_classes
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -285,9 +285,7 @@ def preseed_command(question: str, value: str) -> str:
 
 def generate_preseed(archive_sha: str, manifest_sha: str,
                      suite: str, release_id: str,
-                     source: str, common: str, default_mode: str = 'online') -> bytes:
-    if default_mode not in {'online', 'prefer-offline', 'offline'}:
-        raise ValueError('invalid generated installation acquisition mode')
+                     source: str, common: str) -> bytes:
     core = source.split('# BEGIN BOOTSTRAP CORE\n', 1)[1].split('# END BOOTSTRAP CORE', 1)[0]
     # Every core shell statement has an explicit delimiter; newlines are layout
     # only. Syntax validation is performed by the separate check command.
@@ -300,7 +298,6 @@ def generate_preseed(archive_sha: str, manifest_sha: str,
     identity = f'INSTALLER_SUITE={suite}; INSTALLER_RELEASE_ID={release_id}; export INSTALLER_SUITE INSTALLER_RELEASE_ID; '
     command = ('set -eu; umask 077; ' + identity + core +
         ' installer_lifecycle_arm preflight; '
-        f'source_installation_mode_freeze {shlex.quote(default_mode)} || exit "$?"; '
         'base=$(source_resolve_seed) || exit "$?"; '
         'boot=${INSTALLER_RUNTIME_DIR:-/tmp/install-runtime}/bootstrap; '
         '[ ! -L "$boot/source.release" ] || { source_error "indirect transport release marker"; exit 1; }; '
@@ -379,16 +376,8 @@ def build() -> tuple[str, dict[str, bytes], dict[str, bytes]]:
 
 
 def payload_source_inputs(sources: dict[str, bytes]) -> dict[str, bytes]:
-    """The preseed owns acquisition mode; runtime release identity is mode neutral."""
-    installation_mode_default(sources)  # Reject missing, duplicate or invalid input.
-    captured = dict(sources)
-    name = 'hosts/profiles/shared.env'
-    data, count = re.subn(rb'^INSTALLATION_MODE=[^\r\n]*', b'INSTALLATION_MODE="online"',
-                          captured[name], flags=re.MULTILINE)
-    if count != 1:
-        raise ValueError('ambiguous acquisition mode setting')
-    captured[name] = data
-    return captured
+    """Return an unmodified copy of captured authored source inputs."""
+    return dict(sources)
 
 
 def require_lifecycle_embedding(contents: dict[str, bytes]) -> None:
@@ -412,7 +401,6 @@ def serialize(contents: dict[str, bytes], compiler_inputs: dict[str, bytes]
     require_lifecycle_embedding(contents)
     authored_frontends = {name.removeprefix('frontends/'): data for name, data in contents.items()
                           if name.startswith('frontends/')}
-    default_mode = installation_mode_default(contents)
     authored_digests = {name: sha(data) for name, data in sorted(contents.items())}
     captured = payload_source_inputs(contents)
     contents = dict(captured)
@@ -464,7 +452,7 @@ def serialize(contents: dict[str, bytes], compiler_inputs: dict[str, bytes]
         common = contents[f'frontends/{suite}/common.cfg']
         frontends[f'{suite}/preseed.cfg'] = generate_preseed(
             payload_digest, manifest_digest, suite, release_id,
-            source.decode(), common.decode(), default_mode)
+            source.decode(), common.decode())
     products = {'payload.tar.gz': payload, 'payload.manifest': manifest, 'source.sh': source,
                 'support-matrix.json': json.dumps(matrix, sort_keys=True, indent=2).encode() + b'\n'}
     product_digests = {
@@ -483,7 +471,6 @@ def serialize(contents: dict[str, bytes], compiler_inputs: dict[str, bytes]
                'frontends': frontend_digests,
                'source_inputs': authored_digests,
                'payload_source_inputs': captured_digests,
-               'installation_mode': default_mode,
                'compiler_inputs': compiler_digests,
                'runtime_acceptance': 'unverified; no installer, native checks or tests executed'}
     products['receipt.json'] = (json.dumps(receipt, sort_keys=True, indent=2) + '\n').encode()

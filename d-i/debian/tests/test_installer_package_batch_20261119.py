@@ -658,7 +658,6 @@ class RepositoryOperationLifecycleTests(unittest.TestCase):
         script = definitions + r'''
 target_root=$1
 work_dir=/scratch
-EXTERNAL_CACHE_ARTIFACTS=false
 software_warn() { :; }
 fixture_status=$2
 chroot() { printf '%s\n' 'fixture invocation' >>"$target_root/calls"; return "$fixture_status"; }

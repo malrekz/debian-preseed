@@ -676,7 +676,29 @@ static int ms_creds(uint32_t uid,uint32_t gid,unsigned caps) {
     if(syscall(SYS_capset,&h,d)||prctl(PR_SET_KEEPCAPS,0,0,0,0))return -1;
     for(unsigned i=0;i<32;++i)if(caps&(1U<<i))
         if(prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_RAISE,i,0,0))return -1;
-    return prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0);
+    /* Callers transition AppArmor profile before raising PR_SET_NO_NEW_PRIVS:
+     * under Linux AppArmor, changeprofile or Px to a distinct non-subset
+     * profile after NNP is rejected with -EPERM (or stacks the parent domain). */
+    return 0;
+}
+static int ms_service_profile_allowed(const char *label) {
+    return label&&(!strcmp(label,"app-veth-dns-tls")||
+                   !strcmp(label,"app-veth-dns-cache")||
+                   !strcmp(label,"app-veth-private-proxy")||
+                   !strcmp(label,"app-veth-hev-server")||
+                   !strcmp(label,"app-veth-hev-tproxy")||
+                   !strcmp(label,"app-veth-hev-tunnel"));
+}
+static int ms_service_profile(const char *label) {
+    if(!ms_service_profile_allowed(label))return -1;
+    char value[128];
+    int n=snprintf(value,sizeof value,"changeprofile %s",label);
+    if(n<=0||(size_t)n>=sizeof value)return -1;
+    int fd=open("/proc/self/attr/apparmor/current",O_WRONLY|O_CLOEXEC|O_NOFOLLOW);
+    if(fd<0)return -1;
+    ssize_t got;do{got=write(fd,value,(size_t)n);}while(got<0&&errno==EINTR);
+    int rc=close(fd);
+    return got==n&&!rc?0:-1;
 }
 /* CAP_NET_ADMIN in E is necessary for the vendor Tunnel's TUN setup,
  * but it must not grant a NETLINK_NETFILTER socket to the engine.
@@ -881,7 +903,8 @@ static int ms_spawn(int cg,uint64_t cgdev,uint64_t cgid,
                     int ns,uint64_t nsdev,uint64_t nsino,int exe,int config,int auth_config,int sink,
                     uint32_t uid,uint32_t gid,unsigned caps,unsigned nofile,
                     uint64_t memory,uint64_t high,unsigned tasks,unsigned weight,uint64_t quota,
-                    unsigned period,uint64_t burst,const char *cpus,const uint32_t *affinity,int host_dns,char *const *argv,int *pidfd,int *events,int *status,int *owner,uint32_t *pid) {
+                    unsigned period,uint64_t burst,const char *cpus,const uint32_t *affinity,int host_dns,
+                    const char *profile,char *const *argv,int *pidfd,int *events,int *status,int *owner,uint32_t *pid) {
     if(!pidfd||!events||!status||!owner||!pid||*pid||*pidfd!=-1||*events!=-1||
        *status!=-1||*owner!=-1||!ms_cgroup(cg,cgdev,cgid)||
        !ms_pin(ns,nsdev,nsino,NSFS_MAGIC,S_IFREG)||
@@ -889,7 +912,8 @@ static int ms_spawn(int cg,uint64_t cgdev,uint64_t cgid,
        (auth_config!=-1&&auth_config<3)||
        !ms_null(sink)||!uid||!gid||nofile<8||nofile>65536||!memory||!tasks||
        fcntl(0,F_GETFD)<0||fcntl(1,F_GETFD)<0||fcntl(2,F_GETFD)<0||
-       !argv||!argv[0]||((cpus!=NULL)!=(affinity!=NULL)))return -1;
+       !ms_service_profile_allowed(profile)||!argv||!argv[0]||
+       ((cpus!=NULL)!=(affinity!=NULL)))return -1;
     /* DNS infrastructure uses the exact verified H namespace. Proxy
      * and HEV services must remain in their private E namespace. Never
      * retry a private launch in H if entering the namespace fails. */
@@ -927,8 +951,9 @@ static int ms_spawn(int cg,uint64_t cgdev,uint64_t cgid,
         if(ms_child_affinity(affinity)||syscall(SYS_close_range,close_from,~0U,0))ms_child_fail(err_fd);
         struct rlimit zero={0,0};
         if(setrlimit(RLIMIT_CORE,&zero)||ms_nofile_limit(nofile)||
-           ms_creds(uid,gid,caps)||ms_install_engine_filter(caps)||
-           prctl(PR_SET_DUMPABLE,0,0,0,0)||
+           ms_creds(uid,gid,caps)||prctl(PR_SET_DUMPABLE,0,0,0,0)||
+           ms_service_profile(profile)||prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)||
+           ms_install_engine_filter(caps)||
            prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)||getppid()!=parent)ms_child_fail(err_fd);
         sigset_t empty;struct sigaction d={.sa_handler=SIG_DFL};
         if(sigemptyset(&empty)||sigemptyset(&d.sa_mask))ms_child_fail(err_fd);
@@ -1301,8 +1326,8 @@ static int ms_probe_spawn(int cg,uint64_t cgdev,uint64_t cgid,
         struct rlimit zero={0,0};
         if(setrlimit(RLIMIT_CORE,&zero)||ms_nofile_limit(nofile)||
            ms_creds(uid,gid,0)||prctl(PR_SET_DUMPABLE,0,0,0,0)||
+           ms_probe_profile(host_dns)||prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)||
            prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)||getppid()!=parent)_exit(125);
-        if(ms_probe_profile(host_dns))_exit(125);
         _exit(operation(context)==0?0:1);
     }
     *pidfd=pin;pin=-1;*events=ev;ev=-1;*owner=cgpin;cgpin=-1;rc=0;
@@ -2618,7 +2643,8 @@ proc serviceCpuCapacity*(parent:ServicePin):seq[int] =
 proc pinPrivateExecRaw(path:cstring):cint {.importc:"ms_pin_private_exec",nodecl.}
 proc spawnRaw(cg:cint; cgdev,cgid:uint64; ns:cint; nsdev,nsino:uint64;
               exe,config,authConfig,sink:cint; uid,gid,caps,nofile:uint32; memory,high:uint64; tasks,weight:uint32;
-              quota:uint64; period:uint32; burst:uint64; cpus:cstring; affinity:ptr uint32; hostDns:cint; argv:cstringArray;
+              quota:uint64; period:uint32; burst:uint64; cpus:cstring; affinity:ptr uint32; hostDns:cint;
+              profile:cstring; argv:cstringArray;
               pidfd,events,status,owner:ptr cint; pid:ptr uint32):cint {.importc:"ms_spawn",nodecl.}
 proc torrentStorageLockRaw(fd:cint; uid:uint32):cint {.importc:"ms_torrent_storage_lock",nodecl.}
 proc workloadSpawnRaw(cg:cint; device,inode:uint64; executable,plan,storageLock:cint;
@@ -3225,7 +3251,8 @@ proc startServiceInternal(role:ServiceRole; cgroup,network:ServicePin; executabl
   check(spawnRaw(cgroup.fd,cgroup.device,cgroup.inode,network.fd,network.device,network.inode,
     executable,config,authConfig,sink,uid,gid,caps,uint32(allocation.nofile),
     uint64(allocation.memoryBytes),uint64(allocation.memoryHighBytes),uint32(tasks),uint32(allocation.cpu.weight),
-    uint64(allocation.cpu.quotaUs),uint32(allocation.cpu.periodUs),uint64(allocation.cpu.burstUs),(if cpus.len==0:nil else:cpus.cstring),affinity,cint(hostDns),argv,addr result.pidfd,
+    uint64(allocation.cpu.quotaUs),uint32(allocation.cpu.periodUs),uint64(allocation.cpu.burstUs),(if cpus.len==0:nil else:cpus.cstring),affinity,cint(hostDns),
+    result.expectedLabel.cstring,argv,addr result.pidfd,
     addr result.events,addr result.execStatus,addr result.cgroup,addr result.pid)==0,
     "service.owner","native clone/cgroup/credential preparation failed")
 

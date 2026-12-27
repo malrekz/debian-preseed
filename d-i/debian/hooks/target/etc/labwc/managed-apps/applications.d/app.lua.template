@@ -43,6 +43,7 @@ return {
   -- Desktop actions exposed for this application (boolean; false hides/denies):
   actions = {
     Launch = true,
+    Normal = true, -- execute app's own binary directly on host network & global DNS (bypasses labwc-app/app-veth)
     IntelAccelerated = true,
     NvidiaAccelerated = true,
     PurePrivacy = false, -- true only when compiled profile supports pure_privacy

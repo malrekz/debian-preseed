@@ -30,10 +30,10 @@ installer_dkms_budget_prepare() (
   case "${DIR_FRAMEWORK_CONF_D:-}" in /*) ;; *) exit 1 ;; esac
   target=$TARGET_ROOT$DIR_FRAMEWORK_CONF_D/99-installer-performance.conf
   state=$(installer_runtime_state_dir) || exit 1
-  external_private_directory "$state" && installer_apt_safe_path "$target" || exit 1
+  installer_private_directory "$state" && installer_apt_safe_path "$target" || exit 1
   receipt=$state/dkms-budget.conf
   if [ -e "$receipt" ] || [ -L "$receipt" ]; then
-    external_private_file "$receipt" && [ -f "$target" ] && [ ! -L "$target" ] &&
+    installer_private_file "$receipt" && [ -f "$target" ] && [ ! -L "$target" ] &&
       cmp -s "$receipt" "$target" || exit 1
     exit 0
   fi
@@ -63,7 +63,7 @@ installer_dkms_budget_finish() (
   state=$(installer_runtime_state_dir) || exit 1
   receipt=$state/dkms-budget.conf
   [ -e "$receipt" ] || { [ ! -L "$receipt" ]; exit $?; }
-  external_private_file "$receipt" || exit 1
+  installer_private_file "$receipt" || exit 1
   [ -n "${TARGET_ROOT:-}" ] && [ "$TARGET_ROOT" != / ] || exit 1
   case "${DIR_FRAMEWORK_CONF_D:-}" in /*) ;; *) exit 1 ;; esac
   target=$TARGET_ROOT$DIR_FRAMEWORK_CONF_D/99-installer-performance.conf
@@ -146,8 +146,8 @@ installer_render_input_maps() (
   umask 077
   input=$1; workers=$2; source=$3
   case "$workers" in 1|2|3|4) ;; *) exit 125 ;; esac
-  external_private_directory "$input" && external_private_directory "$source" &&
-    external_private_file "$input/paths.map" || exit 125
+  installer_private_directory "$input" && installer_private_directory "$source" &&
+    installer_private_file "$input/paths.map" || exit 125
   for name in templates resources logging themes; do
     for leaf in "$input/$name.map" "$input/$name.candidate"; do
       [ ! -e "$leaf" ] && [ ! -L "$leaf" ] || exit 125
@@ -192,7 +192,7 @@ installer_render_input_maps() (
   done
   reap_maps || exit "$?"
   for name in templates resources logging themes; do
-    external_private_file "$input/$name.candidate" &&
+    installer_private_file "$input/$name.candidate" &&
       [ -s "$input/$name.candidate" ] || exit 125
   done
   # The encompassing renderer-ready receipt is the publication barrier.

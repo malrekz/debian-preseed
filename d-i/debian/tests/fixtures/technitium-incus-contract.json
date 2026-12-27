@@ -110,7 +110,7 @@
     },
     {
       "id": "private-password",
-      "given": "Complete PRESEED_TECHNITIUM_* secret fields supplied through actual initrd /preseed.env",
+      "given": "Complete PRESEED_TECHNITIUM_* secret fields supplied through staged USB artifact partition preseed.env",
       "expect": "Keep designated locked OS account distinct from primary SSH user and private web administrator. Secrets never enter source, image, receipt, argv or logs; no second admin-password JSON input."
     },
     {

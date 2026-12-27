@@ -900,10 +900,6 @@ software_download() {
   content_policy=${4:-artifact}
   transport_policy=${5:-fatal}
   download_pin=${6:-}
-  prefer_independent=${7:-false}
-  case "$prefer_independent" in true|false) ;; *) software_fatal 'invalid cache preference' ;; esac
-  # Optional cache ceiling; native transport and importer limits are unchanged.
-  download_cache_limit=1073741824
   partial_destination="${destination}.part"
   destination_host_path="${target_root}${destination}"
   partial_host_path="${target_root}${partial_destination}"
@@ -920,44 +916,11 @@ software_download() {
   software_validate_abs_path "$label destination" "$destination"
   software_validate_abs_path "$label partial destination" "$partial_destination"
   rm -f -- "$destination_host_path" "$partial_host_path"
-  # In strict replay there is no per-download fallback or optional skip.
-  # Consumers continue their existing package/signature/format validation.
-  download_mode=online
-  if command -v source_installation_mode_effective >/dev/null 2>&1; then
-    download_mode=$(source_installation_mode_effective) ||
-      software_fatal 'invalid installation mode state'
-    if [ "$download_mode" = offline ]; then
-      if [ "$content_policy" = artifact ] && [ -n "$download_pin" ] &&
-         installer_artifact_restore "$download_pin" "$destination_host_path" "$download_cache_limit"; then
-        software_info "reused verified pinned offline artifact: $label mode=$download_mode source=cache"
-        return 0
-      fi
-      installer_offline_restore_public "$content_policy" "$url" "$destination_host_path" "$download_pin" ||
-        software_fatal "$label missing or corrupt in the selected offline receipt"
-      software_info "replayed snapshot input: $label mode=$download_mode source=cache"
-      return 0
-    fi
-  fi
   if [ -n "$download_pin" ]; then
-    [ "$content_policy" = artifact ] || software_fatal 'only artifact bytes may have a pinned cache input'
-    software_validate_sha256 "$label cache pin" "$download_pin"
-    if command -v installer_artifact_restore_wait >/dev/null 2>&1 &&
-       installer_artifact_restore_wait "$download_pin" "$destination_host_path" "$download_cache_limit" "$url"; then
-      software_info "reused verified pinned artifact: $label mode=$download_mode source=cache"
-      return 0
-    fi
+    [ "$content_policy" = artifact ] || software_fatal 'only artifact bytes may have a pinned digest'
+    software_validate_sha256 "$label digest pin" "$download_pin"
   fi
-
-  if [ "$prefer_independent" = true ] &&
-     [ "$content_policy" = artifact ] &&
-     command -v installer_prefer_cached_public >/dev/null 2>&1 &&
-     installer_prefer_cached_public "$content_policy" "$url" "$destination_host_path" "$download_pin"; then
-    software_info "reused cached public artifact: $label mode=$download_mode source=cache"
-    return 0
-  fi
-  # Report a download only after all permitted cache routes missed or
-  # were ineligible. Signed metadata and keys may need fresh network bytes.
-  software_info "downloading ${label}; mode=$download_mode source=network cache=not-reused; transfer, redirects and retries share a bounded operation deadline"
+  software_info "downloading ${label}; mode=online source=network; transfer, redirects and retries share a bounded operation deadline"
   if ! transfer_metadata=$(
     software_download_curl "$partial_destination" "$url" "$content_policy"
   ); then
@@ -1016,26 +979,13 @@ software_download() {
   case "$destination_size" in
     ''|*[!0-9]*) software_fatal "$label download size is invalid: ${destination_size:-unset}" ;;
   esac
-  download_cache_recorded=false
   if [ -n "$download_pin" ]; then
     download_sum=$(sha256sum "$partial_host_path") ||
       software_fatal "$label archive hash failed"
     [ "${download_sum%% *}" = "$download_pin" ] ||
       software_fatal "$label archive does not match the trusted digest"
-    if command -v installer_artifact_publish_verified >/dev/null 2>&1 &&
-       installer_artifact_publish_verified "$download_pin" "$partial_host_path" "$download_cache_limit" "$url"; then
-      download_cache_recorded=true
-    fi
   fi
   mv -f -- "$partial_host_path" "$destination_host_path"
-  # Record the exact native HTTPS acquisition even when the vendor publishes
-  # no digest. The locally computed hash identifies the captured bytes; it
-  # does not replace the consumer's package/signature/format validation.
-  if [ "$download_cache_recorded" = false ] &&
-     command -v installer_offline_record_public >/dev/null 2>&1; then
-    installer_offline_record_public "$content_policy" "$url" "$destination_host_path" "$download_pin" ||
-      software_warn "$label offline receipt capture unavailable"
-  fi
   # Redirect queries may carry signed credentials. Report only the authority,
   # with any userinfo, query and fragment removed; preserve the transport URL.
   download_log_host=${effective_url#https://}
@@ -1330,17 +1280,14 @@ software_ensure_temporary_unshare() {
   software_info "verified temporary unshare installer shim before vendor package installation"
 }
 
-# Repacked public artifacts are optional candidates indexed by the pinned
-# upstream digest; the authenticated record must match the complete recipe.
-# The same cache works without changing APT or the local signing key.
+# Local repository transformations cache unsigned policy repacks privately
+# on the target without changing APT or the local signing key.
 software_cached_repo_operation() (
   operation=$1
   case "$operation" in import-plan|adopt-vendors) ;; *) exit 2 ;; esac
-  set --
-  repack_stage=; repack_root=; repack_dir=
   # Record intent before any repository worker can access the scratch.
   # A nonzero exit can follow a partial repository mutation; never delete
-  # its evidence or automatically retry, even without external cache media.
+  # its evidence or automatically retry.
   repository_pending="$target_root$work_dir/.repository-operation-active"
   [ ! -e "$repository_pending" ] && [ ! -L "$repository_pending" ] || exit 76
   (umask 077; set -C; printf '%s\n' "$operation" >"$repository_pending") || exit 76
@@ -1349,7 +1296,6 @@ software_cached_repo_operation() (
     trap - 0
     trap "" HUP INT TERM
     if [ "$rc" -eq 0 ]; then
-      if [ -n "$repack_stage" ]; then rm -rf -- "$repack_stage" || exit 76; fi
       rm -f -- "$repository_pending" || exit 76
     else
       software_warn "repository operation incomplete; retain $work_dir for operator recovery" || :
@@ -1357,100 +1303,14 @@ software_cached_repo_operation() (
     exit "$rc"
   ' 0
   trap 'exit 76' HUP INT TERM
-  if [ "${EXTERNAL_CACHE_ARTIFACTS:-true}" != false ] &&
-      command -v external_cache_mount_root >/dev/null 2>&1 &&
-      repack_root=$(external_cache_mount_root) &&
-      external_private_directory "$repack_root/artifacts"; then
-    repack_secret=$(external_cache_auth_key "$repack_root") || repack_secret=
-    if [ -n "$repack_secret" ]; then
-      repack_stage=$(umask 077; mktemp -d "$target_root$work_dir/.repack-cache.XXXXXX") || repack_stage=
-      if [ -n "$repack_stage" ] &&
-          external_copy_secret "$repack_secret" "$repack_stage/cache.secret" 65 &&
-          mkdir -m 0700 "$repack_stage/incoming" "$repack_stage/outgoing"; then
-        repack_dir="$repack_root/artifacts/repacked"
-        # Discovery indices select candidates only; the repository owner
-        # validates the full identity and authentication before using bytes.
-        if external_private_directory "$repack_dir" && (
-          case "$operation" in
-            import-plan) awk -F '\t' 'NR > 1 {print $7}' "$target_root$software_deb_plan" ;;
-            adopt-vendors) chroot "$target_root" __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local vendor-cache-keys ;;
-          esac
-        ) >"$repack_stage/keys"; then
-          budget=2147483648
-          count=0
-          while IFS= read -r key; do
-            count=$((count+1))
-            [ "$count" -le 32 ] || break
-            external_digest_valid "$key" || continue
-            candidate="$repack_stage/incoming/$key"
-            # Identical upstream slots may occur more than once in a plan.
-            # Do not recopy them or charge the aggregate byte budget twice.
-            [ ! -e "$candidate" ] && [ ! -L "$candidate" ] || continue
-            record="$repack_dir/$key"
-            external_private_file "$record" || continue
-            size=$(external_regular_size "$record") || continue
-            [ "$size" -gt 0 ] && [ "$size" -le 1073742080 ] && [ "$size" -le "$budget" ] || continue
-            if (umask 077; head -c "$((size+1))" "$record" >"$candidate") &&
-                [ "$(external_regular_size "$candidate")" = "$size" ]; then
-              budget=$((budget-size))
-            else
-              rm -f -- "$candidate"
-            fi
-          done <"$repack_stage/keys"
-        fi
-        if source_network_acquisition_allowed; then
-          (umask 077; : >"$repack_stage/export") || :
-        fi
-        set -- --repack-cache "$work_dir/$(basename "$repack_stage")"
-      fi
-    fi
-  fi
   case "$operation" in
     import-plan)
       chroot "$target_root" __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local \
-        import-plan --receipt "$software_deb_receipt" "$@" -- "$software_deb_plan" || exit $? ;;
+        import-plan --receipt "$software_deb_receipt" -- "$software_deb_plan" || exit $? ;;
     adopt-vendors)
       chroot "$target_root" __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/apt-repo-local \
-        adopt-vendors "$@" || exit $? ;;
+        adopt-vendors || exit $? ;;
   esac
-  # Only authenticated records produced by this successful import are exported.
-  if [ -n "$repack_dir" ] && source_network_acquisition_allowed &&
-      [ "$(external_cache_mount_root)" = "$repack_root" ]; then
-    if [ ! -e "$repack_dir" ] && [ ! -L "$repack_dir" ]; then
-      (umask 077; mkdir -m 0700 "$repack_dir") || exit 0
-    fi
-    external_private_directory "$repack_dir" || exit 0
-    for record in "$repack_stage/outgoing/"*; do
-      external_private_file "$record" || continue
-      key=${record##*/}
-      case "$key" in
-        *.hit)
-          key=${key%.hit}
-          external_digest_valid "$key" &&
-            [ "$(external_regular_size "$record")" = 65 ] &&
-            [ "$(cat "$record")" = "$key" ] &&
-            external_private_file "$repack_stage/incoming/$key" &&
-            external_private_file "$repack_dir/$key" || continue
-          # Advisory retention only, after the owning repository operation
-          # authenticated the staged record and completed successfully.
-          touch -m -c "$repack_dir/$key" 2>/dev/null || :
-          continue ;;
-      esac
-      external_digest_valid "$key" || continue
-      size=$(external_regular_size "$record") || continue
-      external_cache_space_allows "$repack_root" "$size" || continue
-      [ ! -L "$repack_dir/$key" ] &&
-        { [ ! -e "$repack_dir/$key" ] || external_private_file "$repack_dir/$key"; } || continue
-      (
-        umask 077
-        incoming=$(mktemp "$repack_dir/.repack.XXXXXX") || exit 1
-        trap 'rm -f -- "$incoming"' 0
-        trap 'exit 1' HUP INT TERM
-        cp -- "$record" "$incoming" && chmod 0600 "$incoming" &&
-          mv -f -- "$incoming" "$repack_dir/$key"
-      ) || software_warn 'optional external repack cache export unavailable' || :
-    done
-  fi
   exit 0
 )
 
@@ -1474,9 +1334,6 @@ software_flush_deb_batch() {
     set -- "$@" "$managed_archive_path"
   done
   [ "$#" -gt 0 ] || software_fatal 'local repository returned an empty package batch'
-  if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
-    installer_deployment_late_requests_record desktop-archives "$@" || exit 1
-  fi
   software_refresh_managed_deb_repository
   if command -v purge_target_cdrom_apt_sources >__INSTALLER_PATH_DIR_DEV__/null 2>&1; then
     purge_target_cdrom_apt_sources
@@ -1892,30 +1749,9 @@ software_install_ledger() {
 
   ledger_signed_sha512=$(software_ledger_signed_sha512) ||
     software_fatal "Ledger signed SHA-512 manifest does not contain exactly one valid Linux AppImage record"
-  # Resolve and authenticate today's signed manifest before reading cache.
-  ledger_cache_key="ledger-sha512-$ledger_signed_sha512"
-  ledger_cache_hit=false
-  if command -v installer_artifact_hint_candidate >/dev/null 2>&1 &&
-     installer_artifact_hint_candidate "$ledger_cache_key" "$target_root$ledger_appimage" 2147483648; then
-    if software_ledger_verify_archive; then
-      ledger_cache_hit=true
-      if command -v installer_offline_record_public >/dev/null 2>&1; then
-        installer_offline_record_public artifact "$ledger_requested_latest_url" "$target_root$ledger_appimage" || :
-      fi
-      software_info 'reused Ledger archive matching current signed metadata'
-    else
-      rm -f -- "$target_root$ledger_appimage" || software_fatal 'cannot discard invalid Ledger cache candidate'
-    fi
-  fi
-  if [ "$ledger_cache_hit" = false ]; then
-    software_download "Ledger Live AppImage" "$ledger_requested_latest_url" "$ledger_appimage" artifact skip
-    software_ledger_verify_archive ||
-      software_fatal "Ledger Live AppImage digest or size does not match signed vendor metadata"
-    if command -v installer_artifact_hint_publish >/dev/null 2>&1; then
-      installer_artifact_hint_publish "$ledger_cache_key" "$ledger_cas_sha256" \
-        "$target_root$ledger_appimage" 2147483648 || :
-    fi
-  fi
+  software_download "Ledger Live AppImage" "$ledger_requested_latest_url" "$ledger_appimage" artifact skip
+  software_ledger_verify_archive ||
+    software_fatal "Ledger Live AppImage digest or size does not match signed vendor metadata"
 
   ledger_file_type=$(chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/file -b "$ledger_appimage" 2>__INSTALLER_PATH_DIR_DEV__/null || true)
   case "$ledger_file_type" in
@@ -2276,11 +2112,6 @@ software_prepare_tomat_app() {
 # Bootstrap only the profile-pinned Tomat asset. The adapter validates the tag,
 # canonical URL, digest and exact Debian package version.
 # No latest-release API, source build or unverified fallback is used here.
-tomat_cache_input=
-if command -v installer_artifact_restore_wait >/dev/null 2>&1 &&
-   installer_artifact_restore_wait "$SOFTWARE_TOMAT_SHA256" "$target_root$work_dir/tomat.cache.deb" 1073741824; then
-  tomat_cache_input="$work_dir/tomat.cache.deb"
-fi
 run_in_target "download and validate pinned Tomat package" \
     __INSTALLER_PATH_DIR_USR_BIN__/perl \
     "-I${DIR_PERL5_SITE_PERL}/apt-repo-local" \
@@ -2295,10 +2126,7 @@ run_in_target "download and validate pinned Tomat package" \
       APTRepoLocal::Servicing::Tomat->new(
           http => APTRepoLocal::Servicing::HTTP->new(), deb => $deb,
       )->download_pinned(@ARGV);' -- "$work_dir" \
-      "$SOFTWARE_TOMAT_TAG" "$SOFTWARE_TOMAT_URL" "$SOFTWARE_TOMAT_SHA256" "$tomat_cache_input"
-if [ -z "$tomat_cache_input" ] && command -v installer_artifact_publish_verified >/dev/null 2>&1; then
-  installer_artifact_publish_verified "$SOFTWARE_TOMAT_SHA256" "$target_root$tomat_deb" 1073741824 || :
-fi
+      "$SOFTWARE_TOMAT_TAG" "$SOFTWARE_TOMAT_URL" "$SOFTWARE_TOMAT_SHA256" ""
 # Neither a packaged system daemon nor a default.target user daemon may compete
 # with the session-scoped transient daemon. Persistent admin masks survive dpkg
 # upgrades without editing vendor unit files or touching Xwayland.
@@ -2431,29 +2259,9 @@ openssl pkey -pubin -in "$1" -outform DER |
 [ "$tuta_public_key_sha256" = "$SOFTWARE_TUTA_PUBLIC_KEY_SHA256" ] ||
   software_fatal "staged Tuta public key fingerprint does not match the pinned vendor key"
 
-# Fetch the current signature independently of cached release bytes. A
-# signature digest is only a lookup key, never proof that a candidate is valid.
 software_download "Tuta Mail signature" "$SOFTWARE_TUTA_SIGNATURE_URL" "$tuta_signature" signature skip
-tuta_signature_sum=$(sha256sum "$target_root$tuta_signature") ||
-  software_fatal 'cannot identify the current Tuta signature'
-tuta_cache_key="tuta-signature-${tuta_signature_sum%% *}"
-tuta_cache_hit=false
-if command -v installer_artifact_hint_candidate >/dev/null 2>&1 &&
-   installer_artifact_hint_candidate "$tuta_cache_key" "$target_root$tuta_appimage" 2147483648; then
-  if software_tuta_verify_archive; then
-    tuta_cache_hit=true
-    if command -v installer_offline_record_public >/dev/null 2>&1; then
-      installer_offline_record_public artifact "$SOFTWARE_TUTA_APPIMAGE_URL" "$target_root$tuta_appimage" || :
-    fi
-    software_info 'reused Tuta archive matching current vendor signature'
-  else
-    rm -f -- "$target_root$tuta_appimage" || software_fatal 'cannot discard invalid Tuta cache candidate'
-  fi
-fi
-if [ "$tuta_cache_hit" = false ]; then
-  software_download "Tuta Mail AppImage" "$SOFTWARE_TUTA_APPIMAGE_URL" "$tuta_appimage" artifact skip
-  software_tuta_verify_archive || software_fatal "Tuta Mail AppImage signature verification failed"
-fi
+software_download "Tuta Mail AppImage" "$SOFTWARE_TUTA_APPIMAGE_URL" "$tuta_appimage" artifact skip
+software_tuta_verify_archive || software_fatal "Tuta Mail AppImage signature verification failed"
 
 tuta_file_type=$(chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/file -b "$tuta_appimage" 2>__INSTALLER_PATH_DIR_DEV__/null || true)
 case "$tuta_file_type" in
@@ -2463,10 +2271,6 @@ esac
 
 tuta_sha256=$(chroot "$target_root" __INSTALLER_PATH_DIR_USR_BIN__/sha256sum "$tuta_appimage" | awk '{print $1}')
 printf '%s\n' "$tuta_sha256" >"${target_root}${work_dir}/tuta.sha256"
-if [ "$tuta_cache_hit" = false ] && command -v installer_artifact_hint_publish >/dev/null 2>&1; then
-  installer_artifact_hint_publish "$tuta_cache_key" "$tuta_sha256" \
-    "$target_root$tuta_appimage" 2147483648 || :
-fi
 
 # d-i's target executor mounts __INSTALLER_PATH_DIR_PROC__ for bwrap and the dedicated-uid check.
 # shellcheck disable=SC2016
@@ -2632,9 +2436,6 @@ for software_binary_package in $software_binary_packages; do
   set -- "$@" "$software_binary_package"
 done
 if [ "$#" -gt 0 ]; then
-  if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
-    installer_deployment_late_requests_record desktop-adopted "$@" || exit 1
-  fi
   software_refresh_managed_deb_repository
   # These are already-installed vendor distributions. Adopt all of their
   # verified packages in one transaction instead of repeating APT/dpkg setup,

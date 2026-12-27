@@ -6,6 +6,7 @@ return {
   mode = "intel", -- auto | launch | intel | nvidia
   actions = {
     Launch = true,
+    Normal = true,
     IntelAccelerated = true,
     NvidiaAccelerated = true,
     PurePrivacy = false, -- unsupported on generic Wayland entries

@@ -85,7 +85,7 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('closeOwned(ctrlPair[0])', sup)
 
         gate = (NATIVE / 'entrypoints/payload_gate.nim').read_text(encoding='utf-8')
-        self.assertIn('launcherConfinementLabel() != "labwc-webapp-bwrap (enforce)\\n"', gate)
+        self.assertIn('matchesConfinementBase(wlbl, "labwc-webapp-bwrap")', gate)
         self.assertNotIn('--profile=labwc-app//webapp-runtime', gate)
         self.assertNotIn('aaExecPath', gate)
         self.assertIn('WEBKIT_', gate)
@@ -456,7 +456,7 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('__INSTALLER_PATH_DIR_ETC__/pipewire', sup)
         self.assertIn('("GST_REGISTRY_FORK", "no")', sup)
         disp = (NATIVE / 'session/dispatch.nim').read_text(encoding='utf-8')
-        self.assertIn('launcherConfinementLabel() != "labwc-app (enforce)\\n"', disp)
+        self.assertIn('matchesConfinementBase(lbl, "labwc-app")', disp)
 
         # D09 & D10: generic_prepare.nim Vulkan ICD pinning; core process helpers zero sleep()
         gprep = (NATIVE / 'application/generic_prepare.nim').read_text(encoding='utf-8')
@@ -589,7 +589,7 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('let probeMode = if mode in ["launch", "intel", "nvidia"]: mode else: "launch"', gprep)
         disp = (NATIVE / 'session/dispatch.nim').read_text(encoding='utf-8')
         self.assertIn('fields["QSG_RHI_BACKEND"]="software"', disp)
-        self.assertIn('if not gfx.fallbackSoftware and (mode in ["intel","nvidia"] or gfx.explicitRenderer): reject()', disp)
+        self.assertIn('if not gfx.fallbackSoftware and (mode == "intel" or mode == "nvidia" or gfx.explicitRenderer): reject()', disp)
         self.assertIn('"LABWC_WAYBAR_STATE_BUTTON"', disp)
         cscope = (NATIVE / 'application/configured_scope.nim').read_text(encoding='utf-8')
         self.assertIn('validConfiguredVulkanIcds', cscope)
@@ -691,7 +691,8 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('labwc-calendar-popup.env.[0-9a-f]*.new', popup_ctrl)
         self.assertIn('__INSTALLER_PATH_DIR_ETC__/machine-id r,', popup_ctrl)
         self.assertIn('__INSTALLER_PATH_DIR_RUN__/systemd/system/ r,', popup_ctrl)
-        self.assertIn('dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),', popup_ctrl)
+        self.assertIn('dbus (send) bus=session peer=(name=org.freedesktop.systemd1),', popup_ctrl)
+        self.assertIn('dbus (receive) bus=session path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),', popup_ctrl)
         notif_aa = (TARGET / 'etc/apparmor.d/desktop/waybar-menus').read_text(encoding='utf-8')
         self.assertIn('owner @{PROC}/@{pid}/cmdline r,', notif_aa)
         popup_ui = cal_aa.split('profile labwc-calendar-popup ', 1)[1].split('\n}', 1)[0]
@@ -749,6 +750,45 @@ class WebAppContractRegression(unittest.TestCase):
         disk_mod = (TARGET / 'etc/skel-desktop/.config/waybar/modules/disk.tmpl').read_text(encoding='utf-8')
         self.assertIn('"paths": ["/"]', disk_mod)
         self.assertNotIn('"path": "/"', disk_mod)
+
+    def test_workstreams_1_and_2_normal_action_and_local_offline_contracts(self):
+        peval = (NATIVE / 'application/preferences_eval.c').read_text(encoding='utf-8')
+        self.assertIn('#define OFF_ACTION_NORMAL 306U', peval)
+        self.assertIn('#define ARG_COUNT_LIMIT 64U', peval)
+        prefs = (NATIVE / 'application/preferences.nim').read_text(encoding='utf-8')
+        self.assertIn('offActionNormal = 306', prefs)
+        self.assertIn('proc normalActionEnabled*', prefs)
+        self.assertIn('307 ..< prefVarOffset', prefs)
+        self.assertIn('result.fallbackSoftware = preferences.graphics.gpuFallback != gpuFallbackReject', prefs)
+        self.assertNotIn('sameLayerFallback', prefs)
+
+        apps_dir = TARGET / 'etc/labwc/managed-apps/applications.d'
+        defaults_lua = (TARGET / 'etc/labwc/managed-apps/defaults.lua').read_text(encoding='utf-8')
+        self.assertGreaterEqual(defaults_lua.count('Normal = true'), 2)
+        for disabled in ('help.lua', 'webapp.lua'):
+            self.assertIn('Normal = false', (apps_dir / disabled).read_text(encoding='utf-8'), disabled)
+        mpv_lua = (apps_dir / 'mpv.lua').read_text(encoding='utf-8')
+        self.assertIn('Normal = true', mpv_lua)
+        self.assertIn('enabled = false', mpv_lua)
+        self.assertIn('profile = "isolated"', mpv_lua)
+        self.assertIn('proxy = "forbid"', mpv_lua)
+
+        for rel in (
+            'application/named_prepare.nim',
+            'entrypoints/sandbox_supervisor.nim',
+            'application/supervisor.nim',
+        ):
+            self.assertIn('--local-offline', (NATIVE / rel).read_text(encoding='utf-8'), rel)
+        for rel in (
+            'application/supervisor.nim',
+            'application/sandbox_admission.nim',
+            'entrypoints/payload_gate.nim',
+        ):
+            self.assertIn('local-isolated', (NATIVE / rel).read_text(encoding='utf-8'), rel)
+
+        tor_aa = (TARGET / 'etc/apparmor.d/desktop/tor-browser').read_text(encoding='utf-8')
+        self.assertIn('network inet stream,', tor_aa)
+        self.assertIn('network inet6 stream,', tor_aa)
 
 
 if __name__ == '__main__':

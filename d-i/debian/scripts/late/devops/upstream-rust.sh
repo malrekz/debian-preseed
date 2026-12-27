@@ -207,98 +207,13 @@ except BaseException:
   chown root:root "$policy_host_path"
   chmod 0600 "$policy_host_path"
 
-  devops_mode=$(source_installation_mode_effective) || devops_fatal "invalid installation mode"
-  devops_artifact_stage=
-  set -- --policy "$policy_target_path"
-  if [ "$devops_mode" = offline ] || external_artifact_directory >/dev/null 2>&1; then
-    if devops_artifact_stage=$(installer_artifact_target_stage_create devops-upstream); then
-      devops_artifact_path=$(installer_artifact_target_stage_path "$devops_artifact_stage") ||
-        devops_fatal "invalid DevOps archive stage"
-      (umask 077; installer_run_bounded 30 chroot "$target_root" \
-        __INSTALLER_PATH_DIR_USR_BIN__/python3 -I -B "$helper_target_path" \
-        --policy "$policy_target_path" --acquisition-plan >"$devops_artifact_path/plan") ||
-        devops_fatal "cannot resolve DevOps acquisition plan"
-      while IFS='|' read -r algorithm expected url extra; do
-        [ -z "$extra" ] || devops_fatal "invalid DevOps archive plan"
-        case "$algorithm" in
-          sha256) external_digest_valid "$expected" || devops_fatal "invalid DevOps SHA-256" ;;
-          sha512) case "$expected" in ''|*[!a-f0-9]*) devops_fatal "invalid DevOps SHA-512" ;; esac
-            [ "${#expected}" -eq 128 ] || devops_fatal "invalid DevOps SHA-512 length" ;;
-          *) devops_fatal "invalid DevOps archive digest algorithm" ;;
-        esac
-        offline_public_request_key artifact "$url" >/dev/null ||
-          devops_fatal "invalid public DevOps release URL"
-        candidate=$devops_artifact_path/input-$expected
-        if [ "$devops_mode" = offline ]; then
-          if [ "$algorithm" = sha256 ]; then
-            installer_artifact_target_prepare "$devops_artifact_stage" "$expected" 2147483648 ||
-              installer_offline_restore_public artifact "$url" "$candidate" "$expected" ||
-              devops_fatal "required offline DevOps archive unavailable"
-          else
-            installer_offline_restore_public artifact "$url" "$candidate" ||
-              devops_fatal "required offline DevOps archive unavailable"
-          fi
-        elif [ "$algorithm" = sha256 ]; then
-          installer_artifact_target_prepare "$devops_artifact_stage" "$expected" 2147483648 || :
-        else
-          installer_prefer_cached_public artifact "$url" "$candidate" || :
-        fi
-      done <"$devops_artifact_path/plan"
-      if [ "$devops_mode" = offline ]; then
-        installer_offline_restore_dependency npm-wrangler "$devops_artifact_path/npm-wrangler.tar" ||
-          devops_fatal "required offline Wrangler dependency closure unavailable"
-      else
-        installer_prefer_restore_dependency npm-wrangler "$devops_artifact_path/npm-wrangler.tar" || :
-      fi
-      set -- "$@" --artifact-stage "$devops_artifact_stage"
-    elif [ "$devops_mode" = offline ]; then
-      devops_fatal "offline DevOps archive stage unavailable"
-    fi
-  fi
-  if [ "$devops_mode" = offline ]; then
-    # Native npm/build subprocesses must not bypass the offline downloader.
-    devops_unshare=$(target_real_unshare_command) || exit $?
-    set -- "$devops_unshare" --net -- \
-      __INSTALLER_PATH_DIR_USR_BIN__/python3 -I -B "$helper_target_path" "$@" --offline
-  else
-    set -- __INSTALLER_PATH_DIR_USR_BIN__/python3 -I -B "$helper_target_path" "$@"
-  fi
   devops_status=0
-  (run_in_target "provision pinned upstream DevOps tools" "$@") || devops_status=$?
+  (run_in_target "provision pinned upstream DevOps tools" \
+    __INSTALLER_PATH_DIR_USR_BIN__/python3 -I -B "$helper_target_path" \
+    --policy "$policy_target_path") || devops_status=$?
   case "$devops_status" in
     76|124|125|129|130|137|143) devops_fatal "upstream DevOps provisioning interrupted; private stage retained" ;;
   esac
-  if [ -n "$devops_artifact_stage" ]; then
-    if [ "$devops_mode" != offline ]; then
-      # Workers have been joined. Preserve individually authenticated inputs
-      # even after a definite provisioning failure. Never collect on an
-      # uncertain timeout/signal outcome or trust an unused cache candidate.
-      while IFS='|' read -r algorithm expected url extra; do
-        output=$devops_artifact_path/output-$expected
-        if ! external_private_file "$output" &&
-           external_private_file "$devops_artifact_path/verified-$expected"; then
-          output=$devops_artifact_path/input-$expected
-        fi
-        if external_private_file "$output"; then
-          pin=
-          [ "$algorithm" != sha256 ] || pin=$expected
-          installer_offline_record_public artifact "$url" "$output" "$pin" ||
-            installer_warn "optional DevOps archive capture failed"
-        fi
-      done <"$devops_artifact_path/plan"
-    fi
-    if [ "$devops_mode" != offline ]; then
-      if external_private_file "$devops_artifact_path/.npm-wrangler-reused"; then
-        installer_prefer_retain_dependency npm-wrangler || :
-      elif external_private_file "$devops_artifact_path/.npm-wrangler-captured" &&
-           external_private_file "$devops_artifact_path/npm-wrangler.tar"; then
-        installer_offline_publish_dependency npm-wrangler "$devops_artifact_path/npm-wrangler.tar" ||
-          installer_warn "optional Wrangler dependency closure capture failed"
-      fi
-    fi
-    installer_artifact_target_stage_cleanup "$devops_artifact_stage" ||
-      installer_warn "optional DevOps archive stage cleanup failed"
-  fi
   rm -f -- "$helper_host_path" "$policy_host_path" "$plugins_manifest_host_path"
   [ "$devops_status" -eq 0 ] || devops_fatal "upstream DevOps tool provisioning failed"
   unset plugins_manifest_target_path plugins_manifest_host_path \
@@ -422,36 +337,9 @@ printf "installed Rustup %s bootstrap at %s\n" "$rustup_version" "$rustup_init_p
     "$DEVOPS_UPSTREAM_DOWNLOAD_TIMEOUT_SECONDS"
 }
 
-# Account-owned native installation stays separate from root acquisition.
-# Never give the account access to the private removable cache or root stage.
-devops_stage_rust_cli_archive() (
-  set -eu
-  stage=$1; digest=$2; url=$3; mode=$4; capture=$5
-  external_digest_valid "$digest" || exit 1
-  case "$capture" in true|false) ;; *) exit 1 ;; esac
-  [ "$mode" != offline ] || [ "$capture" = false ] || exit 1
-  destination=$target_root$stage/$digest
-  if ! installer_artifact_restore_wait "$digest" "$destination" 2147483648; then
-    [ "$mode" != offline ] || exit 1
-    body=$(devops_pinned_acquisition_code) || exit 1
-    body="$body
-devops_pinned_acquire \"\$1\" \"\$2\" \"\$3\" \"\$4\""
-    (run_in_target "acquire pinned public Rust CLI archive" "$DIR_USR_BIN/env" \
-      DEVOPS_INSTALL_MODE="$mode" DEVOPS_ARTIFACT_STAGE= \
-      "$DIR_BIN/sh" -eu -c "$body" sh "$url" "$digest" \
-      "$stage/$digest" "$DEVOPS_UPSTREAM_DOWNLOAD_TIMEOUT_SECONDS") || exit "$?"
-    if [ "$capture" = true ]; then
-      installer_artifact_publish_verified "$digest" "$destination" 2147483648 ||
-        installer_warn "optional Rust CLI archive capture failed digest=$digest" || :
-    fi
-  fi
-  chmod 0444 "$destination"
-)
-
 devops_install_pinned_rust_cli_binaries() (
   set -eu
-  mode=$(source_installation_mode_effective) || exit 1
-  public_stage=; helper_owned=false; retained=false
+  helper_owned=false; retained=false
   cleanup_rust_cli() {
     rc=$?
     trap - 0
@@ -463,63 +351,12 @@ devops_install_pinned_rust_cli_binaries() (
     if [ "$helper_owned" = true ]; then
       rm -f -- "$helper_host_path" || exit 76
     fi
-    if [ -n "$public_stage" ]; then
-      chmod 0700 "$public_stage" && rm -rf -- "$public_stage" || exit 76
-    fi
     exit "$rc"
   }
   trap cleanup_rust_cli 0
   trap 'retained=true; exit 129' HUP
   trap 'retained=true; exit 130' INT
   trap 'retained=true; exit 143' TERM
-  stage_arg=
-  # installer_artifact_directory also accepts the per-install local spool.
-  # That spool can supply verified input, but is not persistent cache media.
-  # Admit persistent capture once, and let publication revalidate its mount
-  # and digest for every actual write. An unavailable store is not a failed
-  # archive installation or three separate failed capture attempts.
-  capture=false
-  if [ "$mode" != offline ]; then
-    if [ "${EXTERNAL_CACHE_ARTIFACTS:-true}" != true ]; then
-      installer_info "Rust CLI persistent artifact capture disabled" || :
-    elif external_artifact_directory >/dev/null; then
-      capture=true
-    else
-      installer_info "Rust CLI persistent artifact store unavailable; retaining verified installation path without persistent capture" || :
-    fi
-  fi
-  prepare_rust_cli_stage() {
-    parent=$target_root$DIR_VAR_TMP
-    [ -d "$parent" ] && installer_apt_safe_path "$parent" || return 1
-    public_stage=$(umask 077; mktemp -d "$parent/.installer-rust-cli.XXXXXX") || return 1
-    stage_arg=${public_stage#"$target_root"}
-    devops_stage_rust_cli_archive "$stage_arg" "$DEVOPS_CARGO_BINSTALL_SHA256" "$DEVOPS_CARGO_BINSTALL_URL" "$mode" "$capture" || return "$?"
-    if [ "$DEVOPS_DOTSLASH_SOURCE_BUILD" = 0 ]; then
-      devops_stage_rust_cli_archive "$stage_arg" "$DEVOPS_DOTSLASH_SHA256" "$DEVOPS_DOTSLASH_URL" "$mode" "$capture" || return "$?"
-    fi
-    if [ "$DEVOPS_UV_SOURCE_BUILD" = 0 ]; then
-      devops_stage_rust_cli_archive "$stage_arg" "$DEVOPS_UV_SHA256" "$DEVOPS_UV_URL" "$mode" "$capture" || return "$?"
-    fi
-    chmod 0711 "$public_stage"
-  }
-  if [ "$capture" = true ] || installer_artifact_directory >/dev/null; then
-    stage_status=0
-    prepare_rust_cli_stage || stage_status=$?
-    case "$stage_status" in
-      0) ;;
-      76|124|125|129|130|137|143) retained=true; exit "$stage_status" ;;
-      *)
-        [ "$mode" != offline ] || exit "$stage_status"
-        if [ -n "$public_stage" ]; then
-          chmod 0700 "$public_stage" && rm -rf -- "$public_stage" || exit 76
-        fi
-        public_stage=; stage_arg=
-        installer_warn "optional Rust CLI cache stage unavailable; using native online installation"
-        ;;
-    esac
-  else
-    [ "$mode" != offline ] || devops_fatal "required offline Rust CLI archives unavailable"
-  fi
   helper_repo_path=$(installer_repo_file_value scripts/late/devops-rust-tools.py)
   helper_target_path=/tmp/installer-devops-rust-tools.py
   helper_host_path="${target_root}${helper_target_path}"
@@ -540,7 +377,6 @@ devops_install_pinned_rust_cli_binaries() (
     "validate and install selected pinned Rust CLI archives" \
     __INSTALLER_PATH_DIR_USR_BIN__/python3 "$helper_target_path" \
       --install-root "$CARGO_INSTALL_ROOT" \
-      --artifact-stage "$stage_arg" \
       --download-timeout-seconds "$DEVOPS_UPSTREAM_DOWNLOAD_TIMEOUT_SECONDS" \
       --max-archive-members "$DEVOPS_UPSTREAM_MAX_ARCHIVE_MEMBERS" \
       --max-extracted-bytes "$DEVOPS_UPSTREAM_MAX_EXTRACTED_BYTES" \
@@ -569,228 +405,21 @@ devops_install_pinned_rust_cli_binaries() (
   [ "$status" -eq 0 ] || exit "$status"
 )
 
-
-# Let native Rustup install the original distribution packages from a local
-# file mirror. Capture is optional online; strict replay has no fallback.
 devops_install_rustup_toolchain() (
   set -eu
-  mode=$(source_installation_mode_effective) || exit 1
-  work=; retain=false; prepared=false
-  trap 'if [ -n "$work" ] && [ "$retain" = false ]; then rm -rf -- "$work" || exit 76; fi' 0
-  trap 'retain=true; exit 129' HUP
-  trap 'retain=true; exit 130' INT
-  trap 'retain=true; exit 143' TERM
-  if [ "$mode" = offline ] || external_artifact_directory >/dev/null 2>&1; then
-    parent=$target_root$DIR_VAR_TMP
-    [ -d "$parent" ] && installer_apt_safe_path "$parent" || exit 1
-    new_dependency_stage() {
-      work=$(umask 077; mktemp -d "$parent/.installer-rustup-dist.XXXXXX") || exit 1
-      inside=${work#"$target_root"}
-      bootstrap_fetch_seed_file "$seed_base" \
-        "$(installer_repo_file_value scripts/late/rustup-dist.py)" \
-        "$work/prepare.py" 0600 "Rustup public distribution preparer" || exit 1
-    }
-    new_dependency_stage
-    action=capture
-    if [ "$mode" = offline ]; then
-      installer_offline_restore_dependency rustup-dist "$work/inputs.zip" ||
-        devops_fatal "required offline Rustup distribution unavailable"
-      action=restore
-    elif installer_prefer_restore_dependency rustup-dist "$work/inputs.zip"; then
-      action=restore
-    fi
-    while :; do
-      status=0
-      # Preparation is recoverable before any account/toolchain mutation.
-      # run_in_target would publish a permanent first-failure even if fallback succeeds.
-      (attempt_in_target "prepare native Rustup distribution mirror" \
-        "$DIR_USR_BIN/python3" -I -B "$inside/prepare.py" "$action" \
-        "$inside/mirror" "$inside/inputs.zip" "$DEVOPS_RUSTUP_TOOLCHAIN" \
-        "$DEVOPS_RUSTUP_TARGET_TRIPLE" "$DIR_USR_BIN/curl") || status=$?
-      case "$status" in
-        76|124|125|129|130|137|143) retain=true; exit "$status" ;;
-      esac
-      if [ "$status" -ne 0 ] && [ "$mode" != offline ] && [ "$action" = restore ]; then
-        installer_warn "preferred rustup-dist inputs rejected; capturing fresh native inputs"
-        rm -rf -- "$work" || { retain=true; exit 76; }
-        work=
-        new_dependency_stage
-        action=capture
-      else
-        break
-      fi
-    done
-    if [ "$status" -eq 0 ]; then
-      prepared=true
-      chmod 0711 "$work"
-    elif [ "$mode" = offline ]; then
-      exit "$status"
-    else
-      installer_warn "optional Rustup distribution capture unavailable; using native online installation"
-    fi
-  fi
-  # The root preparer authenticated the complete closure. Retain it before
-  # running the account-owned installer; a later build failure cannot
-  # invalidate these already verified public inputs.
-  if [ "$prepared" = true ] && [ "$mode" != offline ]; then
-    if [ "$action" = restore ]; then
-      installer_prefer_retain_dependency rustup-dist || :
-    else
-      installer_offline_publish_dependency rustup-dist "$work/inputs.zip" ||
-        installer_warn "optional Rustup distribution capture failed"
-    fi
-  fi
-  set --
-  if [ "$prepared" = true ]; then
-    set -- "$DIR_USR_BIN/env" "RUSTUP_DIST_SERVER=file://$inside/mirror"
-  fi
-  status=0
   devops_run_as_account "initialize Rustup toolchain and selected components" \
-    "$@" "$DIR_USR_BIN/timeout" --signal=TERM --kill-after=30s 1200s \
+    "$DIR_USR_BIN/timeout" --signal=TERM --kill-after=30s 1200s \
     "$DEVOPS_RUSTUP_BINARY_PATH" -y --no-modify-path \
     --default-toolchain "$DEVOPS_RUSTUP_TOOLCHAIN" \
-    --profile minimal --component rustfmt,rust-src || status=$?
-  case "$status" in 76|124|125|129|130|137|143) retain=true ;; esac
-  [ "$status" -eq 0 ] || exit "$status"
-
+    --profile minimal --component rustfmt,rust-src
 )
 
-
-# The native upstream release archive is suitable for direct offline replay;
-# never retain opaque cargo-binstall caches or CPU-specific fallback builds.
 devops_install_bpf_linker() (
   set -eu
-  mode=$(source_installation_mode_effective) || exit 1
-  work=; retain=false; prepared=false
-  trap 'if [ -n "$work" ] && [ "$retain" = false ]; then rm -rf -- "$work" || exit 76; fi' 0
-  trap 'retain=true; exit 129' HUP
-  trap 'retain=true; exit 130' INT
-  trap 'retain=true; exit 143' TERM
-  if [ "$mode" = offline ] || external_artifact_directory >/dev/null 2>&1; then
-    parent=$target_root$DIR_VAR_TMP
-    [ -d "$parent" ] && installer_apt_safe_path "$parent" || exit 1
-    new_dependency_stage() {
-      work=$(umask 077; mktemp -d "$parent/.installer-bpf-linker.XXXXXX") || exit 1
-      inside=${work#"$target_root"}
-      bootstrap_fetch_seed_file "$seed_base" \
-        "$(installer_repo_file_value scripts/late/bpf-linker-release.py)" \
-        "$work/prepare.py" 0600 "BPF linker upstream release preparer" || exit 1
-    }
-    new_dependency_stage
-    action=capture
-    if [ "$mode" = offline ]; then
-      installer_offline_restore_dependency bpf-linker-release "$work/inputs.zip" ||
-        devops_fatal "required offline BPF linker release unavailable"
-      action=restore
-    elif installer_prefer_restore_dependency bpf-linker-release "$work/inputs.zip"; then
-      action=restore
-    fi
-    while :; do
-      status=0
-      # Preparation is recoverable before any account/toolchain mutation.
-      # run_in_target would publish a permanent first-failure even if fallback succeeds.
-      (attempt_in_target "prepare verified BPF linker release" "$DIR_USR_BIN/python3" -I -B \
-        "$inside/prepare.py" "$action" "$inside" "$DIR_USR_BIN/curl" "$DIR_USR_BIN/zstd") || status=$?
-      case "$status" in
-        76|124|125|129|130|137|143) retain=true; exit "$status" ;;
-      esac
-      if [ "$status" -ne 0 ] && [ "$mode" != offline ] && [ "$action" = restore ]; then
-        installer_warn "preferred bpf-linker-release inputs rejected; capturing fresh native inputs"
-        rm -rf -- "$work" || { retain=true; exit 76; }
-        work=
-        new_dependency_stage
-        action=capture
-      else
-        break
-      fi
-    done
-    if [ "$status" -eq 0 ]; then
-      prepared=true
-      chmod 0711 "$work"
-    elif [ "$mode" = offline ]; then
-      exit "$status"
-    else
-      installer_warn "optional BPF linker release capture unavailable; using native online installation"
-    fi
-  fi
-  # The root preparer authenticated the complete closure. Retain it before
-  # running the account-owned installer; a later build failure cannot
-  # invalidate these already verified public inputs.
-  if [ "$prepared" = true ] && [ "$mode" != offline ]; then
-    if [ "$action" = restore ]; then
-      installer_prefer_retain_dependency bpf-linker-release || :
-    else
-      installer_offline_publish_dependency bpf-linker-release "$work/inputs.zip" ||
-        installer_warn "optional BPF linker release capture failed"
-    fi
-  fi
-  status=0
-  if [ "$prepared" = true ]; then
-    # Publish only as the managed account, with no overwrite of a competing
-    # path. The source is root-owned, read-only and independently verified.
-    devops_run_as_account "install verified upstream BPF linker" "$DIR_BIN/sh" -eu -c '
-      directory=$CARGO_INSTALL_ROOT/bin
-      [ -d "$directory" ] && [ ! -L "$directory" ] || exit 1
-      destination=$directory/bpf-linker
-      [ ! -e "$destination" ] && [ ! -L "$destination" ] || exit 1
-      temp=$(mktemp "$directory/.bpf-linker.XXXXXX") || exit 1
-      trap "rm -f -- \"\$temp\"" 0
-      install -m 0755 "$1" "$temp" &&
-        ln -- "$temp" "$destination"
-    ' sh "$inside/bpf-linker" || status=$?
-  else
-    [ "$mode" != offline ] || exit 1
-    devops_run_as_account "install BPF linker using cargo-binstall" \
-      "$DIR_USR_BIN/env" CARGO_NET_RETRY=3 "$DIR_USR_BIN/timeout" \
-      --signal=TERM --kill-after=30s 3600s cargo binstall \
-      --no-confirm --locked --root "$CARGO_INSTALL_ROOT" bpf-linker || status=$?
-  fi
-  case "$status" in 76|124|125|129|130|137|143) retain=true ;; esac
-  [ "$status" -eq 0 ] || exit "$status"
-
-)
-
-# Copy only a completed account-created public bundle into root-owned staging.
-# The account must not control the root publication path or any ancestor of
-# the opened input directory. No chmod/chown of an account-controlled inode.
-devops_copy_account_public_bundle() (
-  directory=$1; leaf=$2; destination=$3; uid=$4
-  # Cache handoff happens only after the producer completed a verified
-  # closure and all account-owned operations have stopped definitively.
-  # Failure is advisory unless the caller cannot establish the outcome.
-  (attempt_in_target "stage completed public dependency bundle" "$DIR_USR_BIN/python3" -I -B -c '
-import os, stat, sys
-directory, leaf, destination, uid = sys.argv[1:]
-uid = int(uid)
-if uid <= 0 or leaf not in ("capture.tar.gz", "inputs.zip"):
-    raise SystemExit("invalid account artifact handoff")
-parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-try:
-    info = os.fstat(parent)
-    if info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
-        raise SystemExit("unsafe account capture directory")
-    fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
-    try:
-        before = os.fstat(fd)
-        if (not stat.S_ISREG(before.st_mode) or before.st_uid != uid or before.st_nlink != 1
-                or before.st_mode & 0o077 or not 0 < before.st_size <= 2147483648):
-            raise SystemExit("unsafe account public bundle")
-        total = 0
-        out = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(out, "wb") as target, os.fdopen(os.dup(fd), "rb") as source:
-            while block := source.read(1024 * 1024):
-                total += len(block)
-                if total > before.st_size:
-                    raise SystemExit("account public bundle grew")
-                target.write(block)
-        after = os.fstat(fd)
-        if total != before.st_size or (before.st_mtime_ns, before.st_ctime_ns, before.st_size) != (after.st_mtime_ns, after.st_ctime_ns, after.st_size):
-            raise SystemExit("account public bundle changed")
-    finally:
-        os.close(fd)
-finally:
-    os.close(parent)
-' "$directory" "$leaf" "$destination" "$uid")
+  devops_run_as_account "install BPF linker using cargo-binstall" \
+    "$DIR_USR_BIN/env" CARGO_NET_RETRY=3 "$DIR_USR_BIN/timeout" \
+    --signal=TERM --kill-after=30s 3600s cargo binstall \
+    --no-confirm --locked --root "$CARGO_INSTALL_ROOT" bpf-linker
 )
 
 devops_install_source_rust_cli() (
@@ -798,13 +427,9 @@ devops_install_source_rust_cli() (
   tool=$1; version=$2; repository=$3; commit=$4; seconds=$5
   case "$tool" in dotslash|uv) ;; *) exit 1 ;; esac
   case "$seconds" in 3600|7200) ;; *) exit 1 ;; esac
-  mode=$(source_installation_mode_effective) || exit 1
   work=; retain=false
   trap 'if [ -n "$work" ] && [ "$retain" = false ]; then rm -rf -- "$work" || exit 76; fi' 0
   trap 'retain=true; exit 76' HUP INT TERM
-  action=online
-  # The helper is always authenticated installer source, and the account
-  # never receives access to the private removable cache itself.
   parent=$target_root$DIR_VAR_TMP
   [ -d "$parent" ] && installer_apt_safe_path "$parent" || exit 1
   work=$(umask 077; mktemp -d "$parent/.installer-cargo-source.XXXXXX") || exit 1
@@ -812,42 +437,12 @@ devops_install_source_rust_cli() (
   bootstrap_fetch_seed_file "$seed_base" \
     "$(installer_repo_file_value scripts/late/cargo-source-closure.py)" \
     "$work/helper.py" 0444 "native locked Cargo source preparer" || exit 1
-  uid=${account_ids%%:*}; gid=${account_ids#*:}
-  case "$uid:$gid" in 0:*|:*|*:|*[!0-9:]*) exit 1 ;; esac
-  install -d -m 0700 -o "$uid" -g "$gid" "$work/output" || exit 1
-  if [ "$mode" = offline ]; then
-    installer_offline_restore_dependency "cargo-$tool" "$work/input.tar.gz" ||
-      devops_fatal "required offline Cargo source closure unavailable: $tool"
-    action=offline
-  elif installer_prefer_restore_dependency "cargo-$tool" "$work/input.tar.gz"; then
-    action=prefer
-  elif external_artifact_directory >/dev/null 2>&1; then
-    action=capture
-  fi
-  if [ "$action" = offline ] || [ "$action" = prefer ]; then
-    chmod 0444 "$work/input.tar.gz" || exit 1
-  fi
   chmod 0711 "$work"
   status=0
   devops_run_as_account "install selected locked Cargo source: $tool" \
     "$DIR_USR_BIN/timeout" --signal=TERM --kill-after=30s "${seconds}s" \
-    "$DIR_USR_BIN/python3" -I -B "$inside/helper.py" "$action" "$tool" "$version" \
-    "$repository" "$commit" "$inside/input.tar.gz" "$inside/output" || status=$?
+    "$DIR_USR_BIN/python3" -I -B "$inside/helper.py" online "$tool" "$version" \
+    "$repository" "$commit" || status=$?
   case "$status" in 76|124|125|129|130|137|143) retain=true; exit "$status" ;; esac
-  install_status=$status
-  if [ "$action" = prefer ] && [ -f "$work/output/reused" ] && [ ! -L "$work/output/reused" ]; then
-    installer_prefer_retain_dependency "cargo-$tool" || :
-  elif [ "$mode" != offline ] && [ -f "$work/output/capture.tar.gz" ] && [ ! -L "$work/output/capture.tar.gz" ]; then
-    if devops_copy_account_public_bundle "$inside/output" capture.tar.gz "$inside/capture.tar.gz" "$uid"; then
-      installer_offline_publish_dependency "cargo-$tool" "$work/capture.tar.gz" ||
-        installer_warn "optional Cargo source closure publication failed: $tool"
-    else
-      status=$?
-      case "$status" in
-        76|124|125|129|130|137|143) retain=true; exit "$status" ;;
-      esac
-      installer_warn "optional Cargo source closure staging failed: $tool"
-    fi
-  fi
-  exit "$install_status"
+  exit "$status"
 )

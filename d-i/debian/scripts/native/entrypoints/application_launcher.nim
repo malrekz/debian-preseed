@@ -28,8 +28,8 @@ static int launcher_trusted(const char *anchor, const char *path) {
 """.}
 proc trustedRaw(anchor, path: cstring): cint {.importc: "launcher_trusted", nodecl.}
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError, "invalid managed desktop launch")
+proc reject(reason = "invalid managed desktop launch") {.noreturn.} =
+  raise newException(ValueError, reason)
 
 func validId(id: string): bool =
   if id.len notin 9..255 or not id.endsWith(".desktop") or
@@ -159,33 +159,42 @@ proc main() =
   let label = launcherConfinementLabel()
   if args.len > 0 and args[0] in ["--internal-generic", "--generic-reentry"]:
     for marker in markers:
-      if getEnv(marker).len != 0: reject()
-    if label == "labwc-app (enforce)\n":
+      if getEnv(marker).len != 0: reject("nested session marker forbidden")
+    if matchesConfinementBase(label, "labwc-app"):
       # The only self-exec transition from the named parent enters the
       # narrower, unattached generic profile; it cannot reenter named policy.
-      if args[0] != "--internal-generic": reject()
+      if args[0] != "--internal-generic": reject("invalid generic self-exec argument")
       replace(launcher,@["--generic-reentry"] & args[1..^1])
-    if not validGenericDispatchLabel(label): reject()
+    if isUnconfinedOrAbsent(label):
+      stderr.writeLine("labwc-app: warning: running without AppArmor enforcement")
+    elif not validGenericDispatchLabel(label):
+      reject("unexpected AppArmor confinement label for generic launch")
     runGenericPreparation(args[1..^1])
-  if label notin ["labwc-app (enforce)\n", "labwc-chatgpt (enforce)\n",
-                  "labwc-app//app-bwrap (enforce)\n"]: reject()
+  if isUnconfinedOrAbsent(label):
+    stderr.writeLine("labwc-app: warning: running without AppArmor enforcement")
+  elif not (matchesConfinementBase(label, "labwc-app") or
+            matchesConfinementBase(label, "labwc-chatgpt") or
+            matchesConfinementBase(label, "labwc-app//app-bwrap")):
+    reject("unexpected AppArmor confinement label")
   if args.len > 0 and args[0]=="--chatgpt-capture":
     runChatgptCapture(args)
   if args.len > 0 and args[0]=="--session-reentry":
-    if label == "labwc-app//app-bwrap (enforce)\n": reject()
+    if matchesConfinementBase(label, "labwc-app//app-bwrap"):
+      reject("nested sandbox cannot reenter named session")
     if nativeNamedRequest(args): runNamedPreparation(args)
-    reject()
+    reject("invalid named session reentry request")
   when defined(webappEnabled):
     if args.len > 0 and args[0] == "--webapp-reentry":
-      if label != "labwc-app (enforce)\n": reject()
+      if not matchesConfinementBase(label, "labwc-app") and not isUnconfinedOrAbsent(label):
+        reject("webapp reentry requires labwc-app confinement")
       runWebAppPreparation(args)
   for marker in markers:
-    if getEnv(marker).len != 0: reject()
+    if getEnv(marker).len != 0: reject("nested session marker forbidden")
   let request = parseRequest(args)
   runPublicLaunch(@["--desktop-launch",request.id,request.action,"--"] & request.payload)
 
 try:
   main()
-except CatchableError:
-  stderr.writeLine("labwc-app: managed application admission rejected")
+except CatchableError as exc:
+  stderr.writeLine("labwc-app: " & exc.msg)
   quit(1)

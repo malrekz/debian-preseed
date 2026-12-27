@@ -131,13 +131,6 @@ finally:
 os.execv(sys.argv[3], sys.argv[3:])
 ' "${account_input%/*}" "$account_input" "$@"
   fi
-  mode=$(source_installation_mode_effective) || exit 1
-  if [ "$mode" = offline ]; then
-    # Enter the namespace before dropping privileges. All account-owned
-    # native package/toolchain children inherit the no-egress boundary.
-    account_unshare=$(target_real_unshare_command) || exit $?
-    set -- "$account_unshare" --net -- "$@"
-  fi
   run_in_target "$run_label" "$@"
 )
 

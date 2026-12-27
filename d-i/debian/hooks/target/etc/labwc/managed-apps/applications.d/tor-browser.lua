@@ -6,6 +6,7 @@ return {
   mode = "intel", -- auto | launch | intel | nvidia | pure-privacy | temporary
   actions = {
     Launch = true,
+    Normal = true,
     IntelAccelerated = true,
     NvidiaAccelerated = true,
     PurePrivacy = true, -- mapped from desktop ANOM action

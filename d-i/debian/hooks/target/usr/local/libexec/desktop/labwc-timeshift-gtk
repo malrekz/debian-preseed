@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+
+PATH=__INSTALLER_PATH_DIR_USR__/bin:/bin
+LC_ALL=C.UTF-8
+export PATH LC_ALL
+umask 077
+
+fatal() {
+  printf 'fatal: %s\n' "$*" >&2
+  exit 1
+}
+
+uid=$(__INSTALLER_PATH_DIR_USR__/bin/id -u)
+[ "$uid" -ne 0 ] || fatal "labwc-timeshift-gtk must run as the unprivileged desktop user"
+
+display=${WAYLAND_DISPLAY:-}
+case "$display" in
+  wayland-[0-9]*)
+    suffix=${display#wayland-}
+    case "$suffix" in
+      ''|*[!0-9]*) fatal "invalid Wayland display: $display" ;;
+    esac
+    ;;
+  *)
+    fatal "managed Wayland display is unavailable"
+    ;;
+esac
+
+runtime="__INSTALLER_PATH_DIR_RUN_USER__/${uid}"
+socket="${runtime}/${display}"
+[ -d "$runtime" ] && [ ! -L "$runtime" ] || fatal "invalid desktop runtime directory"
+[ -S "$socket" ] && [ ! -L "$socket" ] || fatal "invalid Wayland display socket"
+
+exec __INSTALLER_PATH_DIR_USR__/bin/pkexec \
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-timeshift-gtk-root "$display"

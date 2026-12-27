@@ -28,7 +28,8 @@ profile labwc-desktop-appearance __INSTALLER_PATH_DIR_USR_LOCAL__/{bin/labwc-des
   __INSTALLER_PATH_DIR_RUN_USER__/ r,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/ r,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/systemd/{,**} rw,
-  dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (send) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (receive) bus=session path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),
   __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-desktop-appearance mrix,
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-appearance-editor-worker mr,
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-appearance-native-editor rPx -> labwc-appearance-native-editor,
@@ -96,7 +97,8 @@ profile labwc-desktop-appearance __INSTALLER_PATH_DIR_USR_LOCAL__/{bin/labwc-des
   owner @{HOME}/.local/{,state/} rw,
   owner @{HOME}/.local/state/labwc-appearance/{,**} rwkl,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/dconf/{,**} rwkl,
-  dbus (send, receive) bus=session peer=(name=ca.desrt.dconf),
+  dbus (send) bus=session peer=(name=ca.desrt.dconf),
+  dbus (receive) bus=session path=/ca/desrt/dconf{,/**} peer=(label=unconfined),
   dbus (send, receive) bus=session peer=(name=org.freedesktop.DBus),
   signal (send, receive) peer=labwc-appearance-auth,
   signal (send, receive) peer=labwc-fuzzel,
@@ -191,7 +193,9 @@ profile labwc-appearance-native-editor __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/
   dbus (receive) bus=session path=/org/freedesktop/portal/desktop/session/**
     interface=org.freedesktop.portal.Session member=Closed
     peer=(label=unconfined),
-  dbus (send, receive) bus=session peer=(name=org.labwc.DesktopAppearance),
+  dbus (send) bus=session peer=(name=org.labwc.DesktopAppearance),
+  dbus (receive) bus=session path=/org/labwc/DesktopAppearance{,/**}
+    peer=(label=labwc-appearance-native-editor),
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-appearance-editor-worker rPx -> labwc-desktop-appearance,
   unix (send, receive) type=stream addr=none peer=(label=labwc-desktop-appearance, addr=none),
   signal (send) set=(kill term) peer=labwc-desktop-appearance,

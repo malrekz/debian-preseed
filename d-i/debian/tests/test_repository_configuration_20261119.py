@@ -35,7 +35,6 @@ EXPECTED = {'REPOSITORY_FAMILIES': 'desktop server',
  'DEBIAN_DEFAULT_CLASSES': 'site/prod;network/dhcp',
  'DIR_REPO_ROOT': '.',
  'DIR_REPO_BUILD_STATE': '.build',
- 'DIR_OFFLINE_WORK': '.build/offline-work',
  'DIR_CATALOG': 'catalog',
  'DIR_CATALOG_COMPILED': 'catalog/compiled',
  'DIR_FRONTENDS': 'frontends',
@@ -255,7 +254,7 @@ fi
                                      'unsafe repository root')
 
     def test_external_or_forward_parent_is_not_expanded(self):
-        for parent in ('UNDECLARED_PARENT', 'DIR_OFFLINE_WORK'):
+        for parent in ('UNDECLARED_PARENT', 'DIR_CATALOG'):
             with self.subTest(parent=parent):
                 self.assert_rejected(
                     self.replace('DIR_REPO_BUILD_STATE', '${' + parent + '}/child'),

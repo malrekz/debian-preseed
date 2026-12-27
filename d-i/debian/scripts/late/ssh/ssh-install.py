@@ -447,27 +447,6 @@ def clone(destination: Path, stage: Path, agent_env: dict[str, str], *,
             f'mode 0700; found uid={parent.st_uid}, '
             f'mode={stat.S_IMODE(parent.st_mode):04o}, '
             f'directory={stat.S_ISDIR(parent.st_mode)}')
-    if policy.get('offline') == 'true':
-        bundle = stage/'repository.bundle'
-        st = bundle.lstat()
-        if (not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_nlink != 1
-                or stat.S_IMODE(st.st_mode) != 0o600 or not 0 < st.st_size <= 2147483648):
-            raise InstallError('private Git bundle staging metadata is unsafe')
-        # The installer has verified the operator-supplied digest against the
-        # private staged copy. Only Git's file protocol is enabled for this
-        # transaction, including any unexpected auxiliary transport.
-        env = dict(BASE_ENV, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='__INSTALLER_PATH_DIR_DEV__/null',
-                   GIT_TERMINAL_PROMPT='0', GIT_ALLOW_PROTOCOL='file')
-        checked(['__INSTALLER_PATH_DIR_USR_BIN__/git', '-c', 'core.hooksPath=__INSTALLER_PATH_DIR_DEV__/null',
-                 'clone', '--template=', '--no-hardlinks', '--single-branch',
-                 '--branch', branch, '--no-tags', '--', str(bundle), str(destination)],
-                env=env, timeout=300, umask=0o022)
-        # Preserve the selected installed-system remote and branch tracking;
-        # never persist a removable-media path or an offline-only Git config.
-        checked(['__INSTALLER_PATH_DIR_USR_BIN__/git', '-C', str(destination),
-                 'remote', 'set-url', 'origin', url], env=env)
-        verify_clone_tracking(destination, branch, env)
-        return
     ssh_config = stage/'ssh_config'
     template = read_direct(Path(__file__).with_name('clone.conf.tmpl'), 16384).decode('utf-8')
     marker = '__' + 'INSTALLER_'
@@ -489,26 +468,6 @@ def clone(destination: Path, stage: Path, agent_env: dict[str, str], *,
              '--no-tags', '--', url, str(destination)], env=env, timeout=300,
             umask=0o022)
     verify_clone_tracking(destination, branch, env)
-    if policy.get('capture_bundle') == 'true':
-        bundle = stage/'repository.capture.bundle'
-        try:
-            local_env = dict(BASE_ENV, GIT_CONFIG_NOSYSTEM='1',
-                             GIT_CONFIG_GLOBAL='__INSTALLER_PATH_DIR_DEV__/null',
-                             GIT_TERMINAL_PROMPT='0', GIT_ALLOW_PROTOCOL='file')
-            checked(['__INSTALLER_PATH_DIR_USR_BIN__/git', '-C', str(destination),
-                     'bundle', 'create', str(bundle), 'refs/heads/' + branch],
-                    env=local_env, timeout=300, umask=0o077, file_limit=2147483648)
-            info = bundle.lstat()
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
-                    or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 2147483648):
-                raise InstallError('private Git capture metadata is unsafe')
-            checked(['__INSTALLER_PATH_DIR_USR_BIN__/git', '-C', str(destination),
-                     'bundle', 'verify', str(bundle)], env=local_env, timeout=30)
-        except CleanupUnknown:
-            raise
-        except (OSError, ValueError, subprocess.SubprocessError):
-            bundle.unlink(missing_ok=True)
-            print('ssh-install: optional private Git bundle capture unavailable', file=sys.stderr)
     # -c core.hooksPath is process-only; no installer agent/config path persists.
 
 
@@ -706,8 +665,6 @@ def main() -> int:
     parser.add_argument('--gpg-fingerprint', help='full desktop primary fingerprint; required for seal')
     parser.add_argument('--repository-url', help='approved SSH source; required for clone-netscape')
     parser.add_argument('--repository-branch', help='approved branch; required for clone-netscape')
-    parser.add_argument('--offline', action='store_true', help='clone the privately staged verified Git bundle only')
-    parser.add_argument('--capture-bundle', action='store_true', help='capture an online clone in private staging')
     args = parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.umask(0o077)
@@ -715,14 +672,6 @@ def main() -> int:
         signal.signal(signum, lambda number, _frame: sys.exit(128 + number))
     try:
         policy = repository_policy(args.action) if args.action.startswith('clone-') else {}
-        if args.offline:
-            if not args.action.startswith('clone-'):
-                raise InstallError('offline Git replay is valid only for a clone action')
-            policy['offline'] = 'true'
-        if args.capture_bundle:
-            if args.offline or not args.action.startswith('clone-'):
-                raise InstallError('bundle capture is valid only for online clone actions')
-            policy['capture_bundle'] = 'true'
         if (args.action == 'seal') != (args.gpg_fingerprint is not None):
             raise InstallError('--gpg-fingerprint is required only for the seal action')
         if args.action == 'clone-netscape':
@@ -753,19 +702,15 @@ def main() -> int:
         encrypted_openssh(private)
         if len(public.splitlines()) != 1 or not public.startswith(b'ssh-ed25519 '):
             raise InstallError('exactly one Ed25519 public key is required')
-        # No SSH agent or remote authentication is needed to clone a bundle.
-        # The existing private key/passphrase contract is retained for the
-        # provision and seal actions and future installed-system Git usage.
-        agent = contextlib.nullcontext(BASE_ENV) if args.offline else temporary_agent(args.stage, secret)
-        with agent as env:
+        with temporary_agent(args.stage, secret) as env:
             if args.action == 'provision':
                 publish_pair(home,private,public,account.pw_uid,account.pw_gid)
             elif args.action == 'seal':
                 # Reject mismatched staging versus already-provisioned identity.
                 if read_direct(home/'.local/share/ssh/private/id_git_ed25519', 16384, account.pw_uid) != private:
-                    raise InstallError('installed SSH identity differs from the initrd identity')
+                    raise InstallError('installed SSH identity differs from the staged USB identity')
                 if read_direct(home/'.ssh/id_git_ed25519.pub', 4096, account.pw_uid, public=True) != public:
-                    raise InstallError('installed SSH public key differs from initrd')
+                    raise InstallError('installed SSH public key differs from staged USB secrets')
                 seal(account, home, secret, args.gpg_fingerprint)
             elif args.action == 'clone-codex':
                 if args.destination is None:
@@ -774,7 +719,7 @@ def main() -> int:
                       url=policy['codex_url'], branch=policy['codex_branch'], policy=policy)
             else:
                 if read_direct(home/'.local/share/ssh/private/id_git_ed25519', 16384, account.pw_uid) != private:
-                    raise InstallError('installed SSH identity differs from the initrd identity')
+                    raise InstallError('installed SSH identity differs from the staged USB identity')
                 if args.action == 'clone-netscape':
                     clone_netscape(account, home, args.stage, env,
                                    url=args.repository_url, branch=args.repository_branch,

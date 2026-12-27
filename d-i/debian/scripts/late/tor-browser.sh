@@ -3,9 +3,6 @@
 # Sourced only by the Software installer after its class/architecture gates.
 
 software_install_tor_media_runtime() {
-  if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
-    installer_deployment_late_requests_record tor-media libavcodec62 libavutil60 libswresample6 || exit 1
-  fi
   # Forky's unversioned libavcodec-extra now selects FFmpeg 9 / ABI 63.
   # The pinned Firefox ESR 140 browser supports ABI 62, not ABI 63. Keep
   # the versioned compatibility libraries alongside the current system FFmpeg.

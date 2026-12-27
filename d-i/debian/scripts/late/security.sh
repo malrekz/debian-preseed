@@ -1886,10 +1886,9 @@ configure_target_stubby() (
   dns_stage_host="$stubby_stage_host"
   stage_managed_dns_ca_input
   stubby_ca_input="$dns_ca_input"
-  dns_installation_mode=$(source_installation_mode_effective)
   run_in_target "authenticate DNS certificate identities and configure Stubby" \
     __INSTALLER_PATH_DIR_USR_BIN__/python3 -I -B "$stubby_stage/configure.py" \
-    --installation-mode "$dns_installation_mode" \
+    --installation-mode online \
     "$stubby_stage/stubby.yml.tmpl" "$stubby_stage/policy.map" "$stubby_ca_input"
   installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/stubby/stubby.yml.tmpl)" \
     "${DIR_ETC_STUBBY}/stubby.yml" template 0644
@@ -1910,8 +1909,7 @@ stage_target_native_managed_network_identities() {
 
 # Native engine acquisition (and optional source compilation) are
 # installation-only. Prepare these executables independently of
-# configuration/runtime activation. The same cache and release selector
-# serve online and offline installation.
+# configuration/runtime activation.
 stage_target_native_hev_engines() (
   set -eu
   umask 077
@@ -1952,20 +1950,13 @@ stage_target_native_hev_engines() (
     installer_hev_source_select "$hev_role" || installer_fatal 'invalid HEV release pin'
     if [ "$hev_source_build" = 1 ]; then
       hev_archive="$hev_stage/$hev_name.tar.xz"
-      hev_cached=false
-      if installer_artifact_restore_wait "$hev_digest" "$hev_host/$hev_name.tar.xz" \
-          "$hev_archive_max" "$hev_url"; then
-        hev_cached=true
-      else
-        source_network_acquisition_allowed || installer_fatal "offline HEV source unavailable: $hev_name"
-        run_in_target "download pinned $hev_name source" \
-          __INSTALLER_PATH_DIR_USR_BIN__/env -i HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C \
-          PATH=__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_USR_SBIN__:__INSTALLER_PATH_DIR_BIN__:__INSTALLER_PATH_DIR_SBIN__ \
-          __INSTALLER_PATH_DIR_USR_BIN__/curl --disable --fail --silent --show-error --location \
-          --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
-          --max-redirs 4 --retry 2 --retry-all-errors --retry-max-time 180 \
-          --max-filesize "$hev_archive_max" --output "$hev_archive" --url "$hev_url" || exit $?
-      fi
+      run_in_target "download pinned $hev_name source" \
+        __INSTALLER_PATH_DIR_USR_BIN__/env -i HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C \
+        PATH=__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_USR_SBIN__:__INSTALLER_PATH_DIR_BIN__:__INSTALLER_PATH_DIR_SBIN__ \
+        __INSTALLER_PATH_DIR_USR_BIN__/curl --disable --fail --silent --show-error --location \
+        --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
+        --max-redirs 4 --retry 2 --retry-all-errors --retry-max-time 180 \
+        --max-filesize "$hev_archive_max" --output "$hev_archive" --url "$hev_url" || exit $?
       [ -f "$hev_host/$hev_name.tar.xz" ] && [ ! -L "$hev_host/$hev_name.tar.xz" ] || exit 1
       case "$(installer_metadata_value "$hev_host/$hev_name.tar.xz" uid_gid_mode_links)" in
         0:0:600:1|0:0:644:1) ;;
@@ -1977,10 +1968,6 @@ stage_target_native_hev_engines() (
         __INSTALLER_PATH_DIR_USR_BIN__/python3 -IB "$hev_stage/source-build.py" extract \
         "$hev_archive" "$hev_stage/$hev_name" "$hev_name" "$hev_version" "$hev_digest" \
         "$hev_archive_max" "$hev_extracted_max" || exit $?
-      if [ "$hev_cached" = false ]; then
-        installer_artifact_publish_verified "$hev_digest" "$hev_host/$hev_name.tar.xz" \
-          "$hev_archive_max" "$hev_url" || :
-      fi
       if [ -z "$hev_unshare" ]; then
         hev_unshare=$(target_real_unshare_command) || exit $?
         hev_jobs=$(LC_ALL=C awk '/^processor[[:space:]]*:/ { count++ } END { if (count < 1) count = 2; else if (count > 8) count = 8; print count }' /proc/cpuinfo 2>__INSTALLER_PATH_DIR_DEV__/null || printf '2\n')
@@ -2001,20 +1988,13 @@ stage_target_native_hev_engines() (
     else
       hev_download="$hev_stage/$hev_name-linux-x86_64"
       hev_download_host="$hev_host/$hev_name-linux-x86_64"
-      hev_cached=false
-      if installer_artifact_restore_wait "$hev_digest" "$hev_download_host" \
-          "$hev_archive_max" "$hev_url"; then
-        hev_cached=true
-      else
-        source_network_acquisition_allowed || installer_fatal "offline HEV binary unavailable: $hev_name"
-        run_in_target "download pinned $hev_name binary" \
-          __INSTALLER_PATH_DIR_USR_BIN__/env -i HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C \
-          PATH=__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_USR_SBIN__:__INSTALLER_PATH_DIR_BIN__:__INSTALLER_PATH_DIR_SBIN__ \
-          __INSTALLER_PATH_DIR_USR_BIN__/curl --disable --fail --silent --show-error --location \
-          --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
-          --max-redirs 4 --retry 2 --retry-all-errors --retry-max-time 180 \
-          --max-filesize "$hev_archive_max" --output "$hev_download" --url "$hev_url" || exit $?
-      fi
+      run_in_target "download pinned $hev_name binary" \
+        __INSTALLER_PATH_DIR_USR_BIN__/env -i HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C \
+        PATH=__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_USR_SBIN__:__INSTALLER_PATH_DIR_BIN__:__INSTALLER_PATH_DIR_SBIN__ \
+        __INSTALLER_PATH_DIR_USR_BIN__/curl --disable --fail --silent --show-error --location \
+        --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
+        --max-redirs 4 --retry 2 --retry-all-errors --retry-max-time 180 \
+        --max-filesize "$hev_archive_max" --output "$hev_download" --url "$hev_url" || exit $?
       [ -f "$hev_download_host" ] && [ ! -L "$hev_download_host" ] || exit 1
       case "$(installer_metadata_value "$hev_download_host" uid_gid_mode_links)" in
         0:0:600:1|0:0:644:1) ;;
@@ -2025,10 +2005,6 @@ stage_target_native_hev_engines() (
         __INSTALLER_PATH_DIR_USR_BIN__/timeout --signal=TERM --kill-after=5s 90s \
         __INSTALLER_PATH_DIR_USR_BIN__/python3 -IB "$hev_stage/source-build.py" binary \
         "$hev_download" "$hev_name" "$hev_digest" "$hev_archive_max" || exit $?
-      if [ "$hev_cached" = false ]; then
-        installer_artifact_publish_verified "$hev_digest" "$hev_download_host" \
-          "$hev_archive_max" "$hev_url" || :
-      fi
     fi
   done
   # Never replace a different existing executable. An exact previously
@@ -2114,10 +2090,9 @@ configure_target_fresh_managed_network() (
   dns_stage="$network_stage"
   dns_stage_host="$network_stage_host"
   stage_managed_dns_ca_input || exit $?
-  dns_installation_mode=$(source_installation_mode_effective) || exit $?
   run_in_target "validate and initialize eight native managed-network files" \
     __INSTALLER_PATH_DIR_USR_BIN__/python3 -I -B "$network_stage/configure.py" \
-    --installation-mode "$dns_installation_mode" \
+    --installation-mode online \
     --fresh-network "$network_stage/config" "$network_stage/policy.map" "$dns_ca_input" || exit $?
   installer_target_ownership_record "$(installer_repo_file_value hooks/target/etc/labwc/managed-network/defaults.lua)" \
     "${DIR_ETC}/labwc/managed-network/defaults.lua" plain 0644 || exit $?

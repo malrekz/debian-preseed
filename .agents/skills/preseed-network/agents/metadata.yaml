@@ -1,3 +1,0 @@
-interface:
-  display_name: "Preseed Network"
-  short_description: "Manage network profiles, routing and enforcement"

@@ -1846,57 +1846,6 @@ EOF
         ;;
     esac
   fi
-  # Resolve an external identity only when the validated cache and automatic
-  # authority are available. Without external media, the compiler resolves
-  # the local identity in its normal single invocation.
-  native_cache_root=; native_key=; native_cache_dir=
-  native_cache_slots=cache
-  [ "$native_kind" != help-gtk ] || native_cache_slots='cache audit-cache'
-  if [ "${EXTERNAL_CACHE_ARTIFACTS:-true}" = true ] &&
-      native_cache_root=$(external_cache_mount_root) &&
-      external_private_directory "$native_cache_root/artifacts"; then
-    native_secret=$(external_cache_auth_key "$native_cache_root") || native_secret=
-    native_prepare_status=skipped
-    if [ -n "$native_secret" ] &&
-        external_copy_secret "$native_secret" "$native_host/cache.secret" 65; then
-      native_prepare_status=0
-      native_worker_uncertain=true
-      installer_run_bounded 60 chroot "$TARGET_ROOT" "$DIR_USR_BIN/env" -i \
-        HOME="$native_stage" TMPDIR="$native_stage" PATH="$DIR_USR_BIN:$DIR_BIN" LC_ALL=C \
-        "$DIR_USR_BIN/python3" -I -B "$native_stage/build.py" "$native_kind" "$native_output" prepare ||
-        native_prepare_status=$?
-      case "$native_prepare_status" in
-        0|1|2|126|127) native_worker_uncertain=false ;;
-      esac
-      # The Python preparer handles optional fingerprint misses itself (zero
-      # exit, no key). A nonzero result is a failed required input admission
-      # or an interrupted/uncertain worker, never a cache miss to retry.
-      if [ "$native_prepare_status" -ne 0 ]; then
-        [ "$native_worker_uncertain" = true ] || installer_asset_batch_finish || exit $?
-        installer_fatal_status "$native_prepare_status" "native input preparation failed ($native_kind, exit=$native_prepare_status)"
-        exit "$native_prepare_status"
-      fi
-    fi
-    if [ "$native_prepare_status" = 0 ] &&
-        external_private_file "$native_host/cache-key"; then
-      native_cache_dir="$native_cache_root/artifacts/compiled"
-      for native_slot in $native_cache_slots; do
-        external_private_file "$native_host/$native_slot-key" || continue
-        IFS= read -r native_key <"$native_host/$native_slot-key" || continue
-        external_digest_valid "$native_key" || continue
-        if external_private_directory "$native_cache_dir"; then
-          native_record="$native_cache_dir/$native_key"
-          if external_private_file "$native_record" &&
-              [ "$(external_regular_size "$native_record")" -le 16777472 ]; then
-            # Bound actual copy as well as pre-read metadata. Authentication
-            # and exact size checks happen on the private target copy.
-            (umask 077; head -c 16777473 "$native_record" >"$native_host/$native_slot.incoming") ||
-              rm -f "$native_host/$native_slot.incoming"
-          fi
-        fi
-      done
-    fi
-  fi
   # Never execute a production action or touch a real device for build
   # acceptance. The compiler publishes only after its synthetic checks.
   # Stream compiler diagnostics to tty4 and preserve their complete redacted
@@ -1934,46 +1883,6 @@ EOF
   [ -f "$native_host/release" ] && [ ! -L "$native_host/release" ] &&
     [ "$(installer_metadata_value "$native_host/release" uid_gid_mode_links)" = 0:0:644:1 ] ||
       { installer_fatal 'native build output has unsafe metadata'; exit 1; }
-  # Strict offline mode remains read-only, including retention timestamps.
-  # Each fixed slot has its own prepared identity and authenticated record.
-  if [ -n "$native_cache_dir" ] &&
-      source_network_acquisition_allowed &&
-      [ "$(external_cache_mount_root)" = "$native_cache_root" ] &&
-      external_private_directory "$native_cache_root/artifacts"; then
-    for native_slot in $native_cache_slots; do
-      external_private_file "$native_host/$native_slot-key" || continue
-      IFS= read -r native_key <"$native_host/$native_slot-key" || continue
-      external_digest_valid "$native_key" || continue
-      if external_private_file "$native_host/$native_slot.hit" &&
-          [ "$(external_regular_size "$native_host/$native_slot.hit")" -eq 65 ] &&
-          [ "$(cat "$native_host/$native_slot.hit")" = "$native_key" ] &&
-          external_private_directory "$native_cache_dir" &&
-          external_private_file "$native_cache_dir/$native_key"; then
-        # The private compiler receipt proves the exact record was admitted.
-        # Avoid rewriting a potentially multi-megabyte warm record.
-        touch -c "$native_cache_dir/$native_key" ||
-          installer_warn 'optional native cache retention refresh unavailable' || :
-        continue
-      fi
-      external_private_file "$native_host/$native_slot.outgoing" &&
-        external_cache_space_allows "$native_cache_root" "$(external_regular_size "$native_host/$native_slot.outgoing")" || continue
-      (
-        umask 077
-        [ "$(external_cache_mount_root)" = "$native_cache_root" ] || exit 1
-        if [ ! -e "$native_cache_dir" ] && [ ! -L "$native_cache_dir" ]; then
-          mkdir -m 0700 "$native_cache_dir" || exit 1
-        fi
-        external_private_directory "$native_cache_dir" || exit 1
-        native_record="$native_cache_dir/$native_key"
-        [ ! -L "$native_record" ] && { [ ! -e "$native_record" ] || external_private_file "$native_record"; } || exit 1
-        incoming=$(mktemp "$native_cache_dir/.native.XXXXXX") || exit 1
-        trap 'rm -f "$incoming"' 0
-        trap 'exit 1' HUP INT TERM
-        cp "$native_host/$native_slot.outgoing" "$incoming" && chmod 0600 "$incoming" &&
-          mv -f "$incoming" "$native_record"
-      ) || installer_warn 'optional native cache export unavailable' || :
-    done
-  fi
   native_input=$(mktemp "$INSTALLER_ASSET_BATCH_WORK/input.XXXXXX") || exit $?
   cat "$native_host/release" >"$native_input" || exit $?
   if [ "$native_kind" = help-gtk ]; then
@@ -2239,64 +2148,13 @@ installer_run_target_setup() (
   }
   trap setup_cleanup 0
   trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
-  setup_capture=false
-  setup_mode=online
   if [ "$setup_selector" = scripts/server/setup.py.tmpl ]; then
-    setup_mode=$(source_installation_mode_effective) || exit 1
-    case "${1:-}" in
-      install|profile-packages)
-        if [ "$setup_mode" = offline ] || external_artifact_directory >/dev/null 2>&1; then
-          setup_capture=true
-        fi ;;
-    esac
     SERVER_SELECTED_ROLES=$INSTALLER_ROLE_IDS
     SERVER_CODEX_ENABLE=$(installer_plan_value codex_enable) || exit "$?"
     set -- --defaults-root "${DIR_INSTALLER_TARGET_DEFAULTS}/server" "$@"
   fi
   installer_stage_profile_file "$setup_selector" "$setup_program" 0600
-  if [ "$setup_capture" = true ]; then
-    mkdir -m 0700 "$setup_stage/artifacts" || exit 1
-    installer_run_bounded 30 chroot "$TARGET_ROOT" "${DIR_USR_BIN}/python3" -I -B "$setup_program" \
-      --acquisition-plan "$@" >"$setup_stage/artifact-plan" || exit 1
-    while IFS='|' read -r algorithm expected url extra; do
-      [ -z "$extra" ] || exit 1
-      case "$algorithm" in
-        sha256) external_digest_valid "$expected" || exit 1 ;;
-        sha512) [ "${#expected}" -eq 128 ] || exit 1
-          case "$expected" in *[!a-f0-9]*) exit 1 ;; esac ;;
-        *) exit 1 ;;
-      esac
-      offline_public_request_key artifact "$url" >/dev/null || exit 1
-      candidate=$setup_stage/artifacts/input-$expected
-      if [ "$setup_mode" = offline ]; then
-        if [ "$algorithm" = sha256 ]; then
-          installer_artifact_stage_candidate "$expected" "$candidate" 2147483648 ||
-            installer_offline_restore_public artifact "$url" "$candidate" "$expected" || exit 1
-        else
-          installer_offline_restore_public artifact "$url" "$candidate" || exit 1
-        fi
-      elif [ "$algorithm" = sha256 ]; then
-        installer_artifact_stage_candidate "$expected" "$candidate" 2147483648 || :
-      else
-        installer_prefer_cached_public artifact "$url" "$candidate" || :
-      fi
-    done <"$setup_stage/artifact-plan"
-    set -- --artifact-stage "$@"
-  fi
-  if [ "$setup_mode" = offline ]; then set -- --offline "$@"; fi
   run_in_target "$setup_context" "${DIR_USR_BIN}/python3" -I -B "$setup_program" "$@"
-  if [ "$setup_capture" = true ] && [ "$setup_mode" != offline ]; then
-    while IFS='|' read -r algorithm expected url extra; do
-      [ -z "$extra" ] || exit 1
-      output=$setup_stage/artifacts/output-$expected
-      if [ -f "$output" ] && [ ! -L "$output" ]; then
-        pin=
-        [ "$algorithm" != sha256 ] || pin=$expected
-        installer_offline_record_public artifact "$url" "$output" "$pin" ||
-          installer_warn 'optional server artifact capture failed'
-      fi
-    done <"$setup_stage/artifact-plan"
-  fi
 )
 
 installer_stage_offline_unit_link() (
@@ -2348,9 +2206,6 @@ EOF
     if [ -L "$link" ]; then [ "$(readlink "$link")" = "$unit_path" ] || installer_fatal 'competing unit owner'
     elif [ -e "$link" ]; then installer_fatal 'unit activation is not a link'
     else ln -s "$unit_path" "$link"; fi
-    if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
-      installer_target_ownership_record "$unit_path" "${link#"$TARGET_ROOT"}" unit-link 0777 || exit 1
-    fi
   done <<EOF
 $entries
 EOF

@@ -123,8 +123,7 @@ class CudaLifecycleTests(unittest.TestCase):
                                shlex.quote(str(listing)), self.env)
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
 
-    def key_fixture(self, mode, *, cached='miss', network='valid', repeat=False,
-                    refresh=False):
+    def key_fixture(self, *, network='valid', repeat=False, refresh=False):
         # No fixture command can acquire network data or execute target GPG.
         # Supply only an executable admission marker and intercept the
         # bounded chroot call, checking the production argv and stdin.
@@ -137,7 +136,6 @@ class CudaLifecycleTests(unittest.TestCase):
         code = r'''
 installer_info() { :; }
 installer_warn() { printf '%s\n' "$*" >&2; }
-source_installation_mode_effective() { printf '%s\n' "$FIXTURE_MODE"; }
 fixture_key() {
     case "$1" in
       valid|wrong)
@@ -147,25 +145,11 @@ fixture_key() {
       *) return 1 ;;
     esac
 }
-offline_apt_target_https_key() {
+installer_target_https_key() {
     printf 'network\n' >>"$FIXTURE_TRACE"
-    [ "$FIXTURE_MODE" != offline ] || return 76
     [ "$1" = "${CUDA_LEGACY_REPOSITORY_URL}3bf863cc.pub" ] &&
       [ "$3:$4" = 20:8 ] && [ "$TARGET_ROOT" = "$INSTALLER_TARGET_DIR" ] || return 76
     fixture_key "$FIXTURE_NETWORK" "$2"
-}
-installer_artifact_hint_candidate() {
-    printf 'cache\n' >>"$FIXTURE_TRACE"
-    external_artifact_hint_key_valid "$1" &&
-      [ "$1" = "cuda-legacy-key-$FIXTURE_HINT" ] &&
-      [ "$3" = 32768 ] || return 76
-    fixture_key "$FIXTURE_CACHED" "$2"
-}
-installer_artifact_hint_publish() {
-    printf 'publish\n' >>"$FIXTURE_TRACE"
-    [ "$1" = "cuda-legacy-key-$FIXTURE_HINT" ] && [ "$4" = 32768 ] || return 76
-    actual=$(source_sha256 <"$3") || return 76
-    [ "${actual%% *}" = "$2" ]
 }
 installer_run_bounded() (
     printf 'inspect\n' >>"$FIXTURE_TRACE"
@@ -205,20 +189,18 @@ if [ "$FIXTURE_REFRESH" = yes ]; then
     installer_cuda_refresh_target_apt
 fi
 '''
-        result = shell(code, {**self.env, 'FIXTURE_MODE': mode,
-                              'FIXTURE_CACHED': cached, 'FIXTURE_NETWORK': network,
+        result = shell(code, {**self.env, 'FIXTURE_NETWORK': network,
                               'FIXTURE_REPEAT': 'yes' if repeat else 'no',
                               'FIXTURE_REFRESH': 'yes' if refresh else 'no',
                               'FIXTURE_TRACE': str(trace),
-                              'FIXTURE_FINGERPRINT': KEY_FINGERPRINT,
-                              'FIXTURE_HINT': KEY_FINGERPRINT.lower()})
+                              'FIXTURE_FINGERPRINT': KEY_FINGERPRINT})
         return result, trace.read_text().splitlines()
 
     @skip_unless_installer_apt_ancestry
-    def test_online_key_is_validated_cached_and_reused_for_late_refresh(self):
-        result, calls = self.key_fixture('online', repeat=True, refresh=True)
+    def test_online_key_is_validated_and_reused_for_late_refresh(self):
+        result, calls = self.key_fixture(repeat=True, refresh=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ['network', 'inspect', 'publish', 'inspect', 'refresh'])
+        self.assertEqual(calls, ['network', 'inspect', 'inspect', 'refresh'])
         key = self.root / KEY_PATH.lstrip('/')
         self.assertEqual(key.read_text().splitlines()[1], 'valid')
         self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o644)
@@ -227,53 +209,16 @@ fi
         self.assertFalse(list(key.parent.glob('.cuda-legacy-key.*')))
 
     @skip_unless_installer_apt_ancestry
-    def test_prefer_offline_key_cache_hit_never_fetches(self):
-        result, calls = self.key_fixture('prefer-offline', cached='valid')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ['cache', 'inspect'])
-        self.assertEqual(payload_read_text(self.source), rendered_source(keyed=True))
-
-    @skip_unless_installer_apt_ancestry
-    def test_wrong_cached_fingerprint_falls_back_to_upstream(self):
-        result, calls = self.key_fixture('prefer-offline', cached='wrong')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ['cache', 'inspect', 'network', 'inspect', 'publish'])
-        self.assertEqual(payload_read_text(self.source), rendered_source(keyed=True))
-
-    @skip_unless_installer_apt_ancestry
-    def test_offline_missing_key_never_contacts_network(self):
-        result, calls = self.key_fixture('offline', cached='miss')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ['cache'])
-        self.assertEqual(payload_read_text(self.source), rendered_source())
-        self.assertFalse((self.root / KEY_PATH.lstrip('/')).exists())
-
-    @skip_unless_installer_apt_ancestry
-    def test_offline_wrong_key_is_not_published_or_downloaded(self):
-        result, calls = self.key_fixture('offline', cached='wrong')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ['cache', 'inspect'])
-        self.assertEqual(payload_read_text(self.source), rendered_source())
-        self.assertFalse((self.root / KEY_PATH.lstrip('/')).exists())
-
-    @skip_unless_installer_apt_ancestry
-    def test_offline_valid_key_is_scoped_without_network(self):
-        result, calls = self.key_fixture('offline', cached='valid')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ['cache', 'inspect'])
-        self.assertEqual(payload_read_text(self.source), rendered_source(keyed=True))
-
-    @skip_unless_installer_apt_ancestry
     def test_online_invalid_key_does_not_block_legacy_source(self):
-        result, calls = self.key_fixture('online', network='wrong')
+        result, calls = self.key_fixture(network='wrong')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ['network', 'inspect', 'cache'])
+        self.assertEqual(calls, ['network', 'inspect'])
         self.assertEqual(payload_read_text(self.source), rendered_source())
         self.assertFalse((self.root / KEY_PATH.lstrip('/')).exists())
 
     @skip_unless_installer_apt_ancestry
     def test_uncertain_key_worker_is_not_mistaken_for_optional_miss(self):
-        result, calls = self.key_fixture('online', network='uncertain')
+        result, calls = self.key_fixture(network='uncertain')
         self.assertEqual(result.returncode, 76, result.stderr)
         self.assertEqual(calls, ['network'])
         self.assertFalse(self.source.exists())

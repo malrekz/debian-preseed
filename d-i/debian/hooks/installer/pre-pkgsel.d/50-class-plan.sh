@@ -25,18 +25,11 @@ else
   class_plan_status=$?
   installer_fatal_status "$class_plan_status" 'pre-pkgsel host policy could not be loaded'
 fi
-# Validate every stage before any optional cache transaction or target mutation.
+# Validate every stage before any target mutation.
 stage_file="$(installer_runtime_state_dir)/pre-pkgsel-stages.list"
 installer_plan_stage_records pre-pkgsel >"$stage_file" ||
   installer_fatal 'invalid pre-pkgsel stage record'
 
-# Use the actual APT solver against current suite/vendor policy to stage
-# the requested package closure before the selected DKMS/toolchain hooks.
-# Unknown native selection contracts retain the ordinary cache path.
-installer_info 'pre-pkgsel: starting initial APT cache selection checkpoint'
-installer_operation_context_repo scripts/common/modules/external-apt-cache.sh 1 pre_pkgsel_initial_apt_cache
-installer_external_apt_checkpoint_optional "$TARGET_ROOT" selection
-installer_info 'pre-pkgsel: initial APT cache selection checkpoint returned'
 # The DKMS framework reads its drop-ins before native compilation and signing.
 # Set a temporary hardware-bounded budget; do not replace vendor make commands.
 installer_dkms_budget_prepare || installer_warn 'optional DKMS build budget unavailable'
@@ -118,15 +111,7 @@ installer_prepare_cursor_alternatives() (
     cursor_probe_status=$?
     [ "$cursor_probe_status" -eq 42 ] || exit "$cursor_probe_status"
   fi
-  # The initial cache checkpoint already staged the selected package closure.
-  # Strict offline mode must not gain a network path through this prerequisite.
-  cursor_mode=$(source_installation_mode_effective) || exit 1
   set -- -q -y --no-remove --no-install-recommends
-  case "$cursor_mode" in
-    online|prefer-offline) ;;
-    offline) set -- "$@" --no-download ;;
-    *) exit 125 ;;
-  esac
   installer_info 'initializing native Adwaita cursor alternatives before pkgsel'
   # A fully configured provider with a missing group needs its own native
   # configure script again, not a fabricated alternative or forced selection.
@@ -170,9 +155,6 @@ if installer_plan_package_selected adwaita-icon-theme &&
     [ "$cursor_status" -eq 1 ] || installer_fatal_status "$cursor_status" 'cannot claim cursor alternatives prerequisite'
   fi
 fi
-# Only a stage that changes APT acquisition state can require another restore.
-# Unknown future stages are conservatively treated as mutators.
-post_stage_checkpoint=capture
 while IFS='|' read -r stage_id stage_phase stage_selector || [ -n "$stage_id" ]; do
   if installer_phase_stage_begin pre-pkgsel "$stage_id"; then
     installer_info "starting pre-pkgsel stage ${stage_id} (${stage_selector})"
@@ -193,18 +175,5 @@ while IFS='|' read -r stage_id stage_phase stage_selector || [ -n "$stage_id" ];
     [ "$stage_status" -eq 1 ] || installer_fatal_status "$stage_status" 'cannot claim pre-pkgsel stage ownership'
     installer_info "pre-pkgsel stage already completed: ${stage_id}"
   fi
-  # Include previously completed mutators in the final checkpoint decision.
-  case "$stage_id" in
-    installer.firmware|installer.os-prober|installer.namespace|installer.dkms) ;;
-    *) post_stage_checkpoint=selection-both ;;
-  esac
 done <"$stage_file"
-# Report the remaining work separately from the last stage completion.
-installer_info "pre-pkgsel: stages complete; starting final APT cache checkpoint action=$post_stage_checkpoint"
-installer_operation_context_repo scripts/common/modules/external-apt-cache.sh 1 pre_pkgsel_final_apt_cache
-installer_external_apt_checkpoint_optional "$TARGET_ROOT" "$post_stage_checkpoint"
-installer_info 'pre-pkgsel: final APT cache checkpoint returned; starting optional offline APT index capture'
-installer_operation_context_repo scripts/common/modules/offline-apt.sh 1 pre_pkgsel_offline_apt_metadata
-installer_offline_capture_apt_metadata "$TARGET_ROOT" pre-pkgsel ||
-  installer_warn 'optional offline pre-pkgsel APT metadata capture failed'
 installer_info 'pre-pkgsel: handoff to native pkgsel; APT dependency resolution, downloads and package configuration may follow'

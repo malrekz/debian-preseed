@@ -19,6 +19,10 @@ owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/systemd/private rw,
 owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/bus rw,
 network unix stream,
 include if exists <abstractions/dbus-session-strict>
-dbus (send, receive)
+dbus (send)
   bus=session
   peer=(name=org.freedesktop.systemd1),
+dbus (receive)
+  bus=session
+  path=/org/freedesktop/systemd1{,/**}
+  peer=(label=unconfined),

@@ -75,10 +75,6 @@ def assignment_data(text: str, values: dict[str, str], provenance: dict[str, str
         name, raw = match.groups()
         if source.startswith('hosts/profiles/') and name.startswith(('DIR_', 'FILE_', 'INSTALLER_', 'TARGET_', 'REPOSITORY_')):
             raise ValueError(f'{source}:{number}: profile cannot override an invariant path, suite or repository owner')
-        if (name == 'INSTALLATION_MODE' and source != 'hosts/profiles/shared.env'
-                and not (literals and re.fullmatch(
-                    r'catalog/compiled/(?:forky|trixie)/profiles/(?:desktop|server)/[^/]+\.env', source))):
-            raise ValueError(f'{source}:{number}: INSTALLATION_MODE is owned by hosts/profiles/shared.env')
         if name in seen:
             raise ValueError(f'{source}:{number}: duplicate assignment {name}')
         seen.add(name)
@@ -117,28 +113,9 @@ def assignment_data(text: str, values: dict[str, str], provenance: dict[str, str
             raise ValueError(f'{source}:{number}: profile data requires ordinary variable references, not template tokens')
         if any(ord(char) < 32 for char in value) or len(value) > 65536:
             raise ValueError(f'{source}:{number}: invalid data value')
-        if name == 'INSTALLATION_MODE' and value not in {'online', 'prefer-offline', 'offline'}:
-            raise ValueError(f'{source}:{number}: INSTALLATION_MODE must be online, prefer-offline or offline')
         if not defaults_only or name not in values:
             values[name] = value
             provenance[name] = f'{source}:{number}'
-
-
-def installation_mode_default(sources: dict[str, bytes]) -> str:
-    """Read the single global boot policy from the captured authored data.
-
-    The preseed needs it before any payload/profile fetch. Do not resolve
-    profile-dependent values or evaluate environment/shell code here.
-    """
-    source = 'hosts/profiles/shared.env'
-    lines = sources[source].decode('utf-8').splitlines()
-    mode_lines = '\n'.join(line if line.startswith('INSTALLATION_MODE=') else ''
-                           for line in lines)
-    values: dict[str, str] = {}
-    assignment_data(mode_lines, values, {}, source, literals=True)
-    if 'INSTALLATION_MODE' not in values:
-        raise ValueError(f'{source}: INSTALLATION_MODE must be explicitly configured')
-    return values['INSTALLATION_MODE']
 
 
 def repository_data(text: str, suite: str, supported: set[str]) -> dict[str, str]:
@@ -271,7 +248,6 @@ def apply_zram_policy(values: dict[str, str], provenance: dict[str, str],
 def compile_profiles(sources: dict[str, bytes], selection: dict, suite: str,
                      suite_runtime: dict[str, str]) -> dict[str, bytes]:
     outputs = {}
-    mode = installation_mode_default(sources)
     zram_policy = json.loads(sources['hosts/profiles/zram-policy.json'].decode())
     if zram_policy.get('schema_version') != 2:
         raise ValueError('unsupported canonical zram policy schema')
@@ -297,8 +273,6 @@ def compile_profiles(sources: dict[str, bytes], selection: dict, suite: str,
                 text = '\n'.join(line if line.startswith('DIR_') == directories else ''
                                  for line in text.splitlines()) + '\n'
             assignment_data(text, values, provenance, name, defaults_only=name in {'hosts/profiles/shared.env', 'hosts/installer/identity.env', 'hosts/installer/boot.env'})
-        if values.get('INSTALLATION_MODE') != mode:
-            raise ValueError(profile['id'] + ': composed acquisition default differs from boot policy')
         # Suite ownership is immutable even when preserved profile data names a
         # former build target. It does not alter vendor archive channel labels.
         for name, value in suite_runtime.items():
@@ -326,6 +300,19 @@ def compile_profiles(sources: dict[str, bytes], selection: dict, suite: str,
             raise ValueError(profile['id'] + ': PERFORMANCE_DKMS_JOBS must be auto or 1..16')
         if values.get('PERFORMANCE_CONFIG_PREPARE_WORKERS') not in {'auto', '1', '2', '3', '4'}:
             raise ValueError(profile['id'] + ': PERFORMANCE_CONFIG_PREPARE_WORKERS must be auto or 1..4')
+        usb_part = values.get('USB_ARTIFACT_PART', '')
+        if re.fullmatch(r'[1-9][0-9]{0,2}', usb_part) is None or not 1 <= int(usb_part) <= 128:
+            raise ValueError(profile['id'] + ': USB_ARTIFACT_PART must be 1..128')
+        if values.get('USB_ARTIFACT_SNAPSHOT_ENABLE') not in {'true', 'false'}:
+            raise ValueError(profile['id'] + ': USB_ARTIFACT_SNAPSHOT_ENABLE requires an explicit boolean')
+        if values.get('USB_ARTIFACT_SNAPSHOT_MODE') not in {'snapshot', 'restore'}:
+            raise ValueError(profile['id'] + ': USB_ARTIFACT_SNAPSHOT_MODE must be snapshot or restore')
+        for usb_path_key in ('USB_ARTIFACT_SECRETS_PATH', 'USB_ARTIFACT_SNAPSHOT_PATH'):
+            usb_path = values.get(usb_path_key, '')
+            if (not usb_path or len(usb_path) > 200 or usb_path.startswith('/') or usb_path.endswith('/')
+                    or re.fullmatch(r'[A-Za-z0-9_./-]+', usb_path) is None
+                    or any(part in {'', '.', '..'} for part in usb_path.split('/'))):
+                raise ValueError(profile['id'] + ': invalid ' + usb_path_key)
         for name in ('HARDWARE_CPU_SCHEDULER_SCX_ENABLE',):
             if values.get(name) not in {'true', 'false'}:
                 raise ValueError(profile['id'] + ': ' + name + ' requires an explicit boolean')

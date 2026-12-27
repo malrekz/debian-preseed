@@ -39,8 +39,9 @@
 #define WINDOW_SIZE 129U
 #define PROFILE_SIZE 65U
 #define ALLOWED_PROFILES_LIMIT 16U
-#define ARG_COUNT_LIMIT 16U
-#define ARG_LIMIT 256U
+#define ALIAS_COUNT_LIMIT 16U
+#define ARG_COUNT_LIMIT 64U
+#define ARG_LIMIT 1024U
 #define APP_ID_LIMIT 64U
 #define DESKTOP_ID_LIMIT 255U
 #define DESKTOP_MAP_LIMIT 1024U
@@ -55,9 +56,9 @@
 #define ABSOLUTE_MAP_LIMIT 64U
 #define INTEGRATION_MAP_LIMIT 64U
 
-#define INSTRUCTION_LIMIT 150000
+#define INSTRUCTION_LIMIT 300000
 #define MEMORY_LIMIT (256U * 1024U * 1024U)
-#define PARENT_TIMEOUT_MS 4000
+#define PARENT_TIMEOUT_MS 8000
 #define REAP_TIMEOUT_MS 1000
 
 #define MEM_MIN_BYTES UINT64_C(67108864)
@@ -125,13 +126,15 @@
 #define PORTAL_SERVICE_EXT_COUNT 2U
 #define OFF_NET_ALLOWED_PRESENT 304U
 #define OFF_OVERLAY_FLAGS 305U
+#define OFF_ACTION_NORMAL 306U
 
 /* Keep the fixed ABI sizes consistent with their maximum admitted data. */
 _Static_assert(OFF_WINDOW_ID + WINDOW_SIZE <= OFF_PORTAL_SERVICES_EXT, "preference header layout");
 _Static_assert(OFF_OVERLAY_FLAGS + 1U <= PREF_VAR_OFFSET, "extended preference header layout");
+_Static_assert(OFF_ACTION_NORMAL < PREF_VAR_OFFSET, "normal action offset");
 _Static_assert(OFF_PORTAL_SERVICES + PORTAL_SERVICE_COUNT <= OFF_DIAG_ENABLED, "portal services layout");
 _Static_assert(MAP_OUTPUT_SIZE >= DESKTOP_ID_LIMIT + 1U, "desktop identity frame");
-_Static_assert(ALIAS_OUTPUT_SIZE >= 1U + ARG_COUNT_LIMIT * (DESKTOP_ID_LIMIT + 1U),
+_Static_assert(ALIAS_OUTPUT_SIZE >= 1U + ALIAS_COUNT_LIMIT * (DESKTOP_ID_LIMIT + 1U),
                "desktop alias frame");
 
 #if defined(__x86_64__) && !defined(__ILP32__)
@@ -919,19 +922,22 @@ static void parse_diagnostics(lua_State *s, pref_state *st) {
 static void parse_transient_arguments(lua_State *s, pref_state *st, int application) {
     require_table(s);
     int table = lua_gettop(s);
-    unsigned seen = 0, count = 0;
+    uint64_t seen = 0;
+    unsigned count = 0;
     lua_pushnil(s);
     while (lua_next(s, table)) {
         if (!application || lua_type(s, -2) != LUA_TNUMBER || lua_type(s, -1) != LUA_TSTRING) fail();
         lua_Number n = lua_tonumber(s, -2);
         if (!(n >= 1 && n <= ARG_COUNT_LIMIT)) fail();
         unsigned index = (unsigned)n;
-        if ((lua_Number)index != n || (seen & (1U << (index - 1U)))) fail();
-        seen |= 1U << (index - 1U);
+        if ((lua_Number)index != n || (seen & (UINT64_C(1) << (index - 1U)))) fail();
+        seen |= UINT64_C(1) << (index - 1U);
         ++count;
         lua_pop(s, 1);
     }
-    if (seen != ((count == 0U) ? 0U : ((1U << count) - 1U))) fail();
+    uint64_t expected = (count == 0U) ? UINT64_C(0)
+        : ((count == 64U) ? ~UINT64_C(0) : ((UINT64_C(1) << count) - UINT64_C(1)));
+    if (seen != expected) fail();
     if (!application) return;
     st->arg_count = count;
     st->header[OFF_TR_FLAGS] |= (1U << 3);
@@ -1016,12 +1022,16 @@ static void parse_group_table(lua_State *state, int table_idx, pref_state *st,
             unsigned acount = 0;
             lua_pushnil(state);
             while (lua_next(state, table)) {
-                if (++acount > 5U) fail();
-                unsigned i;
-                for (i = 0; i < 5U; ++i)
-                    if (equals(state, -2, actions[i])) break;
-                if (i == 5U) fail();
-                st->header[OFF_ACTIONS + i] = parse_gate(state);
+                if (++acount > 6U) fail();
+                if (equals(state, -2, "Normal")) {
+                    st->header[OFF_ACTION_NORMAL] = parse_gate(state);
+                } else {
+                    unsigned i;
+                    for (i = 0; i < 5U; ++i)
+                        if (equals(state, -2, actions[i])) break;
+                    if (i == 5U) fail();
+                    st->header[OFF_ACTIONS + i] = parse_gate(state);
+                }
                 lua_pop(state, 1);
             }
         } else if (equals(state, -2, "display")) {
@@ -1275,7 +1285,7 @@ static void aliases(lua_State *state, const char *source, size_t size,
         const char *desktop = lua_tolstring(state, -2, &desktop_size);
         const char *id = lua_tolstring(state, -1, &id_size);
         if (id_size == app_size && !memcmp(id, app, app_size)) {
-            if (result[0] >= 16U || cursor + desktop_size + 1U > ALIAS_OUTPUT_SIZE) fail();
+            if (result[0] >= ALIAS_COUNT_LIMIT || cursor + desktop_size + 1U > ALIAS_OUTPUT_SIZE) fail();
             ++result[0];
             memcpy(result + cursor, desktop, desktop_size);
             cursor += desktop_size + 1U;
@@ -1328,7 +1338,7 @@ static void worker(pid_t parent, int output, int mapping,
         prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) ||
         !limit_resource(RLIMIT_CORE, 0) ||
         !limit_resource(RLIMIT_AS, MEMORY_LIMIT) ||
-        !limit_resource(RLIMIT_CPU, 2)) worker_failure();
+        !limit_resource(RLIMIT_CPU, 5)) worker_failure();
     (void)close(STDIN_FILENO);
     (void)close(STDERR_FILENO);
     struct sigaction action = {0};
@@ -1337,7 +1347,7 @@ static void worker(pid_t parent, int output, int mapping,
     if (sigemptyset(&action.sa_mask) || sigaction(SIGALRM, &action, NULL) ||
         sigemptyset(&mask) || sigaddset(&mask, SIGALRM) ||
         sigprocmask(SIG_UNBLOCK, &mask, NULL)) worker_failure();
-    alarm(3);
+    alarm(7);
     lua_State *state = luaL_newstate();
     if (!state) worker_failure();
     lua_atpanic(state, panic_exit);

@@ -69,30 +69,6 @@ class RepositoryFileModes(unittest.TestCase):
             self.assertIn('catalog/placeholder-registry.tsv', source_inputs)
             self.assertEqual(before, {path: path.read_bytes() for path in before})
 
-    def test_acquisition_mode_changes_frontend_without_invalidating_payload(self):
-        with builder.SourceCapture(ROOT) as capture:
-            sources, compiler = capture.read()
-            capture.verify()
-        name = 'hosts/profiles/shared.env'
-        variants = {}
-        import re
-        for mode in ('online', 'prefer-offline', 'offline'):
-            variant = dict(sources)
-            variant[name] = re.sub(rb'^INSTALLATION_MODE=[^\r\n]*',
-                                   ('INSTALLATION_MODE="' + mode + '"').encode(),
-                                   sources[name], flags=re.MULTILINE)
-            release, products, frontends = builder.serialize(variant, compiler)
-            receipt = json.loads(products['receipt.json'])
-            self.assertEqual(receipt['installation_mode'], mode)
-            self.assertEqual(receipt['source_inputs'][name], builder.sha(variant[name]))
-            for suite in ('forky', 'trixie'):
-                self.assertIn(('source_installation_mode_freeze ' + mode).encode(),
-                              re.sub(rb'\\\n[ \t]*', b'', frontends[suite + '/preseed.cfg']))
-            variants[mode] = (release, {key: value for key, value in products.items()
-                                      if key != 'receipt.json'})
-        self.assertEqual(variants['online'], variants['prefer-offline'])
-        self.assertEqual(variants['online'], variants['offline'])
-
     def test_every_python_test_and_fixture_checks_isolation_before_runtime_imports(self):
         import ast
         paths = sorted((ROOT / 'd-i/debian/tests').rglob('*.py')) + sorted((ROOT / 'tools/tests').rglob('*.py'))

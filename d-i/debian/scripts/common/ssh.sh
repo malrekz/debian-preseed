@@ -76,22 +76,30 @@ write_authorized_keys_from_public_key() {
   chmod 0600 "$dest"
 }
 
-# Resolve only the initrd root input or a member of the authenticated payload.
+# Resolve strictly from staged USB partition secrets or a member of the authenticated payload.
 # Missing keys are an expected pending-authorization state, never a fetch error.
 installer_stage_lan_public_key() (
   set -eu
   key_destination=$1
-  key_source=${FILE_INSTALLER_SSH_LAN_PUBLIC_KEY:?initrd LAN public key interface required}
-  if [ "$key_source" = /lan_ed25519.pub ]; then
-    key_source=$(installer_secret_asset_path lan_ed25519.pub) || exit 2
+  key_source=
+  if key_source=$(installer_secret_asset_path lan_ed25519.pub); then
+    :
+  else
+    key_lookup_status=$?
+    [ "$key_lookup_status" -eq 1 ] || exit 2
+    key_source=
   fi
-  if [ ! -e "$key_source" ] && [ ! -L "$key_source" ]; then
+  if [ -z "$key_source" ] && [ -n "${FILE_INSTALLER_SSH_LAN_PUBLIC_KEY:-}" ] &&
+     [ "${FILE_INSTALLER_SSH_LAN_PUBLIC_KEY}" != /lan_ed25519.pub ]; then
+    key_source=$FILE_INSTALLER_SSH_LAN_PUBLIC_KEY
+  fi
+  if [ -z "$key_source" ] || { [ ! -e "$key_source" ] && [ ! -L "$key_source" ]; }; then
     key_payload=$(installer_repo_file_value ssh/lan_ed25519.pub) || exit "$?"
     key_seed=$(installer_seed_base "") || exit "$?"
     key_source=$(installer_seed_cache_path "$key_seed" "$key_payload") || exit "$?"
   fi
   if [ ! -e "$key_source" ] && [ ! -L "$key_source" ]; then
-    installer_info 'LAN SSH public key absent from initrd and payload; key authorization remains pending'
+    installer_info 'LAN SSH public key absent from staged USB secrets and payload; key authorization remains pending'
     exit 1
   fi
   # The metadata check uses real BusyBox interfaces, not stat or target tools.
@@ -536,14 +544,11 @@ managed_git_ssh_target_action() (
     [ -d "$target/tmp" ] && [ ! -L "$target/tmp" ] ||
     installer_fatal "private SSH target and its /tmp must be real directories"
   validate_target_ssh_user || exit 1
-  # Fixed source contract: do not permit a seed URL or target-side substitute.
-  [ "${GIT_SSH_PRIVATE_KEY_INITRD:-/git_ed25519}" = /git_ed25519 ] &&
-    [ "${GIT_SSH_PUBLIC_KEY_INITRD:-/git_ed25519.pub}" = /git_ed25519.pub ] ||
-    installer_fatal "Git SSH inputs must use the fixed private initrd paths"
+  # Fixed source contract: resolve strictly from staged USB partition secrets.
   git_private_source=$(installer_secret_asset_path git_ed25519) ||
-    installer_fatal 'unsafe profile-specific Git SSH key selection'
+    installer_fatal 'missing or unsafe Git SSH private key in staged USB secrets'
   git_public_source=$(installer_secret_asset_path git_ed25519.pub) ||
-    installer_fatal 'unsafe profile-specific Git SSH public key selection'
+    installer_fatal 'missing or unsafe Git SSH public key in staged USB secrets'
   preseed_env_check_file "$git_private_source" || installer_fatal "missing/unsafe private Git SSH key"
   preseed_env_check_file "$git_public_source" || installer_fatal "missing/unsafe private Git SSH public key"
   [ "$(wc -c <"$git_private_source")" -le 16384 ] || installer_fatal "Git SSH private key exceeds size limit"
@@ -603,7 +608,7 @@ managed_git_ssh_target_action() (
   done
   install -m 0600 "$git_private_source" "$stage/private" &&
     install -m 0600 "$git_public_source" "$stage/public" ||
-    installer_fatal "cannot stage the private initrd Git SSH identity"
+    installer_fatal "cannot stage the private USB Git SSH identity"
   secret=$(installer_cmdline_password_value git_ssh_passphrase) ||
     installer_fatal "git_ssh_passphrase or PRESEED_GIT_SSH_PASSPHRASE is required in installer credential input"
   case "$secret" in ''|*[![:print:]]*) installer_fatal "Git SSH passphrase must be nonempty printable single-line text" ;; esac
@@ -628,32 +633,6 @@ managed_git_ssh_target_action() (
   # stdin, then a sealed Linux memfd used by SSH_ASKPASS, never a disk file.
   case "$action" in
     clone-*)
-      mode=$(source_installation_mode_effective) ||
-        installer_fatal 'invalid installation mode for private Git acquisition'
-      capture_bundle=false
-      if [ "$mode" = offline ]; then
-        if installer_offline_stage_git_bundle "${action#clone-}" "$stage"; then
-          set -- "$@" --offline
-        else
-          bundle_status=$?
-          [ "$bundle_status" -ne 76 ] || exit 76
-          installer_fatal 'required trusted private Git bundle is unavailable; network fallback is forbidden'
-        fi
-      elif [ "$(source_installation_mode_requested)" = prefer-offline ]; then
-        if installer_private_git_bundle prefer "${action#clone-}" "$stage"; then
-          set -- "$@" --offline
-        else
-          bundle_status=$?
-          [ "$bundle_status" -ne 76 ] || exit 76
-          if installer_private_git_cache_enabled; then
-            capture_bundle=true
-            set -- "$@" --capture-bundle
-          fi
-        fi
-      elif installer_private_git_cache_enabled; then
-        capture_bundle=true
-        set -- "$@" --capture-bundle
-      fi
       case "$action" in
         clone-codex)
           : "${DEVOPS_CODEX_REPOSITORY_URL:?shared Codex repository URL is required}"
@@ -684,15 +663,6 @@ managed_git_ssh_target_action() (
       DEVOPS_CODEX_ROOT="${DEVOPS_CODEX_ROOT:-}" \
       /usr/bin/python3 -I -B "${stage#"$target"}/ssh-install.py" \
       "$action" "$ACCOUNT_USERNAME" "${stage#"$target"}" "$@" || exit "$?"
-      if [ "$capture_bundle" = true ]; then
-        if installer_private_git_bundle capture "${action#clone-}" "$stage"; then
-          installer_info 'captured private Git repository on authorized secrets media' || :
-        else
-          bundle_status=$?
-          [ "$bundle_status" -ne 76 ] || exit 76
-          installer_warn 'optional private Git bundle capture unavailable' || :
-        fi
-      fi
       ;;
     *)
       printf '%s' "$secret" | chroot "$target" /usr/bin/env -i \

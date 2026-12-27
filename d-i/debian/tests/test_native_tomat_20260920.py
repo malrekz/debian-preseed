@@ -542,6 +542,14 @@ print("GTK3 native menu builders: 5 passed")
         self.assertIn('/home/ r,', tomat_body)
         overlay_body = policy.split('profile labwc-tomat-overlay ', 1)[1].split('\n}\n', 1)[0]
         self.assertIn('signal (send, receive) peer=labwc-tomat-overlay,', overlay_body)
+        dispatch_body = policy.split('profile labwc-tomat-dispatch ', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('/usr/bin/{,**} r,', dispatch_body)
+        self.assertIn('/usr/local/bin/{,**} r,', dispatch_body)
+        self.assertIn('/opt/{,**} r,', dispatch_body)
+        surface_body = policy.split('profile labwc-tomat-surface ', 1)[1].split('\n}', 1)[0]
+        self.assertIn('signal (send, receive) peer=labwc-tomat-surface,', surface_body)
+        self.assertIn('/etc/ssl/openssl.cnf.d/{,*.cnf} r,', surface_body)
+        self.assertIn('owner @{HOME}/.config/ r,', surface_body)
         hook_src = (FORKY / 'scripts/native/labwc-tomat-hook.nim').read_text(encoding='utf-8')
         self.assertIn('readOwned(ctx.config,"config.toml",maxConfig,privateFile=false)', hook_src)
         self.assertIn('readOwned(ctx.state,mediaLeaf,maxOutput,privateFile=true,optional=true)', hook_src)

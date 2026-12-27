@@ -28,18 +28,6 @@ class PlaceholderRegistryContractTests(unittest.TestCase):
             ["__INSTALLER_PATH_A__", "__INSTALLER_PATH_B__"],
         )
 
-    def test_offline_mirror_protocol_is_not_an_installer_placeholder(self):
-        marker = "installer-offline-mirror-pending://unresolved"
-        old = "__" + "installer_offline_mirror_pending" + "__"
-        adapter = (registry_tool.SEED / "scripts/preseed/base-apt-adapter.sh").read_text(encoding="utf-8")
-        helper = (registry_tool.SEED / "scripts/preseed/debootstrap-cache.sh").read_text(encoding="utf-8")
-        self.assertEqual(exact_tokens(marker), [])
-        self.assertIn("installer_local_mirror=" + marker, adapter)
-        self.assertIn(marker + '|"$local_mirror")', helper)
-        for source in (adapter, helper):
-            self.assertNotIn(old, exact_tokens(source))
-        self.assertNotIn(old, {entry["token"] for entry in build_registry()["entries"]})
-
     def test_amd64_seccomp_macros_have_exact_source_ownership(self):
         members = {
             "scripts/native/labwc-appearance/extension_sandbox.c",

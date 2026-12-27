@@ -4,15 +4,6 @@
 configure_target_network_sharing() (
   set -eu
   require_in_target "configure managed network sharing"
-  if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
-    set -f
-    # The Python provider validates these same frozen selections before APT.
-    [ "${NFS_SERVER_ENABLE:-false}" != true ] ||
-      installer_deployment_late_requests_record network-sharing $NFS_SERVER_APT_DEPS || exit 1
-    [ "${NFS_CLIENT_ENABLE:-false}" != true ] ||
-      installer_deployment_late_requests_record network-sharing $NFS_CLIENT_APT_DEPS || exit 1
-    set +f
-  fi
   if [ ! -x ${TARGET_ROOT}${DIR_USR_BIN}/python3 ]; then
     installer_fatal 'the common APT Python baseline is missing before sharing configuration'
   fi

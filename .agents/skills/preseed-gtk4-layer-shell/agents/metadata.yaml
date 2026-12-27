@@ -1,3 +1,0 @@
-interface:
-  display_name: "GTK4 Layer Shell"
-  short_description: "Implement GTK4 layer-shell popups and overlays"

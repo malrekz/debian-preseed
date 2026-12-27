@@ -91,11 +91,7 @@ desktop_digital_assets_install_release_tool() {
   rm -rf -- "${TARGET_ROOT}${tool_work_dir}" "$tool_staged_host"
   install -d -m 0700 "$tool_extract_host"
 
-  tool_cache_hit=false
-  if command -v installer_artifact_restore_wait >/dev/null 2>&1 &&
-     installer_artifact_restore_wait "$tool_sha256" "$tool_archive_host" 536870912; then
-    tool_cache_hit=true
-  elif ! attempt_in_target "download pinned ${tool_name} release" \
+  if ! attempt_in_target "download pinned ${tool_name} release" \
     __INSTALLER_PATH_DIR_USR_BIN__/env -i \
       HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ \
       LC_ALL=C \
@@ -122,19 +118,14 @@ desktop_digital_assets_install_release_tool() {
 
   [ -f "$tool_archive_host" ] && [ ! -L "$tool_archive_host" ] ||
     desktop_digital_assets_fail "downloaded ${tool_name} archive is not a regular file"
-  if [ "$tool_cache_hit" = false ]; then
-    tool_archive_sha256=$(
-      capture_in_target \
-        "hash downloaded ${tool_name} archive" \
-        __INSTALLER_PATH_DIR_USR_BIN__/sha256sum "$tool_archive"
-    ) || desktop_digital_assets_fail "could not hash downloaded ${tool_name} archive"
-    tool_archive_sha256=${tool_archive_sha256%% *}
-    [ "$tool_archive_sha256" = "$tool_sha256" ] ||
-      desktop_digital_assets_fail "downloaded ${tool_name} archive SHA-256 does not match the pinned digest"
-    if command -v installer_artifact_publish_verified >/dev/null 2>&1; then
-      installer_artifact_publish_verified "$tool_sha256" "$tool_archive_host" 536870912 || :
-    fi
-  fi
+  tool_archive_sha256=$(
+    capture_in_target \
+      "hash downloaded ${tool_name} archive" \
+      __INSTALLER_PATH_DIR_USR_BIN__/sha256sum "$tool_archive"
+  ) || desktop_digital_assets_fail "could not hash downloaded ${tool_name} archive"
+  tool_archive_sha256=${tool_archive_sha256%% *}
+  [ "$tool_archive_sha256" = "$tool_sha256" ] ||
+    desktop_digital_assets_fail "downloaded ${tool_name} archive SHA-256 does not match the pinned digest"
 
   # Tar member names can compress exceptionally well. Keep the private member
   # list bounded before parsing it so a malformed archive cannot consume
@@ -414,29 +405,6 @@ desktop_digital_assets_install_python_tools() {
     "$digital_assets_pipx_bin_dir" \
     "$digital_assets_pipx_man_dir"
 
-  digital_assets_wheel_links=
-  digital_assets_offline_mode=$(source_installation_mode_effective) || installer_fatal 'invalid installation mode'
-  digital_assets_no_index=0
-  digital_assets_binary_policy=:none:
-  if [ "$digital_assets_offline_mode" = offline ]; then
-    digital_assets_no_index=1
-    digital_assets_binary_policy=:all:
-  fi
-  if digital_assets_wheel_links=$(desktop_python_wheelhouse_prepare digital-assets isolated \
-      "$digital_assets_build_account" "$digital_assets_build_home" \
-      'pdf2docx==0.5.13' 'pymupdf4llm==1.28.0'); then
-    :
-  else
-    wheel_status=$?
-    [ "$wheel_status" -ne 76 ] || installer_fatal_status 76 'Python wheel acquisition outcome unknown'
-    digital_assets_wheel_links=
-    [ "$digital_assets_offline_mode" != offline ] || installer_fatal 'required offline Python wheelhouse unavailable'
-  fi
-  if desktop_python_wheelhouse_local_only "$digital_assets_wheel_links"; then
-    digital_assets_no_index=1
-    digital_assets_binary_policy=:all:
-  fi
-
   # Build as a dedicated non-login account, not as installer root or the
   # eventual desktop account. It receives a private build home while the
   # root-owned sealing step makes the shared runtime immutable before first
@@ -466,10 +434,7 @@ desktop_digital_assets_install_python_tools() {
           PIP_CONFIG_FILE=__INSTALLER_PATH_DIR_DEV__/null \
           PIP_DISABLE_PIP_VERSION_CHECK=1 \
           PIP_CACHE_DIR="$digital_assets_build_home/cache/pip" \
-          PIP_FIND_LINKS="$digital_assets_wheel_links" \
-          PIP_NO_INDEX="$digital_assets_no_index" \
-          PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE="$digital_assets_no_index" \
-          PIP_ONLY_BINARY="$digital_assets_binary_policy" \
+          PIP_ONLY_BINARY=:none: \
           PIP_NO_INPUT=1 \
           PYTHONNOUSERSITE=1 \
           PIP_DEFAULT_TIMEOUT=30 \
@@ -508,10 +473,7 @@ desktop_digital_assets_install_python_tools() {
           PIP_CONFIG_FILE=__INSTALLER_PATH_DIR_DEV__/null \
           PIP_DISABLE_PIP_VERSION_CHECK=1 \
           PIP_CACHE_DIR="$digital_assets_build_home/cache/pip" \
-          PIP_FIND_LINKS="$digital_assets_wheel_links" \
-          PIP_NO_INDEX="$digital_assets_no_index" \
-          PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE="$digital_assets_no_index" \
-          PIP_ONLY_BINARY="$digital_assets_binary_policy" \
+          PIP_ONLY_BINARY=:none: \
           PIP_NO_INPUT=1 \
           PYTHONNOUSERSITE=1 \
           PIP_DEFAULT_TIMEOUT=30 \
@@ -528,7 +490,6 @@ desktop_digital_assets_install_python_tools() {
   desktop_transient_pipx_build_account_destroy \
     "$digital_assets_build_account" \
     "$digital_assets_build_home"
-  desktop_python_wheelhouse_release "$digital_assets_wheel_links" || desktop_digital_assets_fail "wheelhouse cleanup failed"
   desktop_digital_assets_seal_python_tools \
     "$digital_assets_root" \
     "$digital_assets_pipx_home" \

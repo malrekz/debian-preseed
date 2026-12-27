@@ -24,9 +24,6 @@ for module in scripts/late/core.sh scripts/late/target-assets.sh scripts/common/
   . "$module_file"
 done
 installer_load_primary_account
-if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}:${HARDWARE_CPU_SCHEDULER_SCX_ENABLE:-false}" = true:true ]; then
-  installer_deployment_late_requests_record server-scx scx scx-loader || exit 1
-fi
 installer_run_target_setup scripts/server/setup.py.tmpl 'install profile-controlled pinned scheduler packages without starting services' \
   profile-packages server "$INSTALLER_ARCH_CLASS"
 profile_install_scx_scheduler

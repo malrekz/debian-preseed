@@ -1539,57 +1539,47 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         key = 'a' * 64
-        secret = b'x' * 32
         artifact = bytes(range(128))
-        record = module.encode_cache(key, artifact, secret)
-        self.assertEqual(module.decode_cache(record, key, secret), artifact)
-        for candidate, identity, authority in (
-                (record[:-1] + b'x', key, secret),
-                (record, 'b' * 64, secret),
-                (record, key, b'y' * 32),
-                (record, key, None),
-                (record[:80], key, secret),
-                (module.encode_cache(key, artifact), key, secret)):
+        record = module.encode_cache(key, artifact)
+        self.assertEqual(module.decode_cache(record, key), artifact)
+        for candidate, identity in (
+                (record[:-1] + b'x', key),
+                (record, 'b' * 64),
+                (record[:80], key)):
             with self.assertRaises(ValueError):
-                module.decode_cache(candidate, identity, authority)
+                module.decode_cache(candidate, identity)
 
-    def test_prepared_identity_and_verified_hit_fast_path(self):
+    def test_local_cache_hit_fast_path_skips_redundant_writes(self):
         compiler = SEED / 'scripts/native/build-waybar-run.py'
         spec = importlib.util.spec_from_file_location('native_cache_fast_path_fixture', compiler)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        key, inputs = 'a' * 64, 'b' * 64
+        key = 'a' * 64
         work = Path('/fixture')
-        for data, expected in (((key + '\n' + inputs + '\n').encode(), key),
-                               ((key + '\n' + 'c' * 64 + '\n').encode(), None),
-                               ((key + '\n').encode(), None),
-                               (b'invalid', None)):
-            with self.subTest(data=data), mock.patch.object(module, 'read_private', return_value=data):
-                self.assertEqual(module.prepared_key(work, inputs), expected)
         release = mock.Mock()
         with mock.patch.object(module, 'private_cache_root') as root:
-            module.retain_release(work, key, None, release, restored_from='local')
+            module.retain_release(work, key, release, restored_from='local')
             root.assert_not_called()
             release.read_bytes.assert_not_called()
 
-    def test_cache_hit_loader_fallback_and_external_receipt(self):
+    def test_local_cache_hit_and_loader_fallback(self):
         compiler = SEED / 'scripts/native/build-waybar-run.py'
         spec = importlib.util.spec_from_file_location('native_cache_narrow_fixture', compiler)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         work = Path('/fixture')
-        key, secret = 'a' * 64, b'x' * 32
+        key = 'a' * 64
         artifact = bytes(range(128))
-        record = module.encode_cache(key, artifact, secret)
+        record = module.encode_cache(key, artifact)
         with mock.patch.object(module, 'private_cache_root', return_value=work / 'local'), \
                 mock.patch.object(module, 'read_private', return_value=record) as read, \
                 mock.patch.object(module, 'atomic_bytes'), \
                 mock.patch.object(module, 'verify_elf'):
-            self.assertEqual(module.restore_release(work, 'zram-config', 'amd64', key, secret),
-                             (work / 'release', 'external'))
-            read.assert_called_once_with(work / 'cache.incoming', module.MAX_CACHE_RECORD)
+            self.assertEqual(module.restore_release(work, 'zram-config', 'amd64', key),
+                             (work / 'release', 'local'))
+            read.assert_called_once_with(work / 'local' / key, module.MAX_CACHE_RECORD)
         release = mock.Mock()
-        restored = (release, 'external')
+        restored = (release, 'local')
         with mock.patch.object(module, 'executable_admission_smoke') as loader:
             self.assertEqual(module.admit_restored_release(restored, work, 'zram-config'), restored)
             loader.assert_called_once_with(release, work, 'zram-config')
@@ -1599,14 +1589,6 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
             loader.reset_mock()
             self.assertEqual(module.admit_restored_release(restored, work, 'timeshift-retention'), restored)
             loader.assert_not_called()
-        release.reset_mock()
-        with mock.patch.object(module, 'private_cache_root', side_effect=OSError), \
-                mock.patch.object(module, 'read_private') as read, \
-                mock.patch.object(module, 'atomic_bytes') as write:
-            module.retain_release(work, key, secret, release, restored_from='external')
-            read.assert_not_called()
-            release.read_bytes.assert_not_called()
-            write.assert_called_once_with(work / 'cache.hit', (key + '\n').encode(), durable=False)
 
     def test_native_suite_identity_ignores_point_release_branding(self):
         compiler = SEED / 'scripts/native/build-waybar-run.py'
@@ -1801,7 +1783,7 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
                     cpu.return_value = ((), b'cpu-b')
                     self.assertNotEqual(fingerprint(work, owner, 'amd64'), initial)
 
-    def test_help_auditor_cache_is_separate_and_retains_authenticated_hits(self):
+    def test_help_auditor_cache_is_separate_and_retains_local_records(self):
         compiler = SEED / 'scripts/native/build-waybar-run.py'
         spec = importlib.util.spec_from_file_location('native_help_audit_cache_fixture', compiler)
         module = importlib.util.module_from_spec(spec)
@@ -1810,38 +1792,31 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
         audit_key = module.help_audit_key(key)
         self.assertNotEqual(audit_key, key)
         self.assertNotEqual(audit_key, module.help_audit_key('b' * 64))
-        secret = b'x' * 32
         artifact = bytes(range(128))
-        record = module.encode_cache(audit_key, artifact, secret)
+        record = module.encode_cache(audit_key, artifact)
         with self.assertRaises(ValueError):
-            module.decode_cache(record, key, secret)
+            module.decode_cache(record, key)
         work = Path('/fixture')
-        with mock.patch.object(module, 'private_cache_root', side_effect=OSError), \
+        with mock.patch.object(module, 'private_cache_root', return_value=work / 'local'), \
                 mock.patch.object(module, 'read_private', return_value=record) as read, \
                 mock.patch.object(module, 'atomic_bytes') as write, \
                 mock.patch.object(module, 'verify_elf') as elf, \
                 mock.patch.object(module, 'verify_help_dependencies') as deps:
             release, label = module.restore_release(work, 'help-gtk', 'amd64',
-                                                    audit_key, secret, audit=True)
-            self.assertEqual((release, label), (work / 'library-audit', 'external'))
-            read.assert_called_once_with(work / 'audit-cache.incoming', module.MAX_CACHE_RECORD)
+                                                    audit_key, audit=True)
+            self.assertEqual((release, label), (work / 'library-audit', 'local'))
+            read.assert_called_once_with(work / 'local' / audit_key, module.MAX_CACHE_RECORD)
             write.assert_called_once_with(release, artifact, durable=False)
             elf.assert_called_once_with(release, 'amd64', 'help-gtk')
             deps.assert_called_once_with(release, work, audit=True)
         release = mock.Mock()
         release.read_bytes.return_value = artifact
-        with mock.patch.object(module, 'private_cache_root', side_effect=OSError), \
-                mock.patch.object(module, 'read_private', return_value=record), \
+        with mock.patch.object(module, 'private_cache_root') as root, \
                 mock.patch.object(module, 'atomic_bytes') as write:
-            module.retain_release(work, audit_key, secret, release,
-                                  restored_from='external', audit=True)
-            write.assert_called_once_with(work / 'audit-cache.hit',
-                                          (audit_key + '\n').encode(), durable=False)
-        with mock.patch.object(module, 'private_cache_root', side_effect=OSError), \
-                mock.patch.object(module, 'read_private', return_value=record[:-1] + b'x'), \
-                mock.patch.object(module, 'atomic_bytes') as write:
-            module.retain_release(work, audit_key, secret, release, audit=True)
-            write.assert_called_once_with(work / 'audit-cache.outgoing', record, durable=False)
+            module.retain_release(work, audit_key, release,
+                                  restored_from='local', audit=True)
+            root.assert_not_called()
+            write.assert_not_called()
 
     def test_warm_help_build_reuses_both_executables_but_runs_current_audit(self):
         from contextlib import ExitStack
@@ -1851,7 +1826,7 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         work = Path('/tmp/installer-native-helper.fixture')
-        key, secret = 'a' * 64, b'x' * 32
+        key = 'a' * 64
         audit_key = module.help_audit_key(key)
         manifest = b'{"version":1,"files":[]}\n'
         target = '__' + 'INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-help-gtk'
@@ -1872,10 +1847,9 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
                     st_mode=0o40700, st_uid=0, st_gid=0))
                 patch(module, 'input_fingerprint', return_value=('b' * 64, 'c' * 64))
                 patch(module, 'help_pkgconfig', return_value=())
-                patch(module, 'prepared_key', return_value=key)
-                patch(module, 'signing_key', return_value=secret)
+                patch(module, 'fingerprint', return_value=key)
                 restore = patch(module, 'restore_release', side_effect=[
-                    (release, 'external'), (audit, 'external') if warm_audit else None])
+                    (release, 'local'), (audit, 'local') if warm_audit else None])
                 build = patch(module, 'build', return_value=audit)
                 resources = patch(module, 'prepare_help_resources')
                 elf = patch(module, 'verify_elf')
@@ -1887,8 +1861,8 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
                 retain = patch(module, 'retain_release')
                 module.help_main()
                 self.assertEqual(restore.call_args_list, [
-                    mock.call(work, 'help-gtk', 'amd64', key, secret),
-                    mock.call(work, 'help-gtk', 'amd64', audit_key, secret, audit=True)])
+                    mock.call(work, 'help-gtk', 'amd64', key),
+                    mock.call(work, 'help-gtk', 'amd64', audit_key, audit=True)])
                 resources.assert_not_called()
                 cli.assert_not_called()
                 loader.assert_called_once_with(release, work, 'help-gtk')
@@ -1905,9 +1879,9 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
                                             env=module.environment(work), timeout=15)
                 write.assert_called_once_with(work / 'help-manifest.json', manifest, durable=False)
                 self.assertEqual(retain.call_args_list, [
-                    mock.call(work, key, secret, release, restored_from='external'),
-                    mock.call(work, audit_key, secret, audit,
-                              restored_from='external' if warm_audit else None, audit=True)])
+                    mock.call(work, key, release, restored_from='local'),
+                    mock.call(work, audit_key, audit,
+                              restored_from='local' if warm_audit else None, audit=True)])
 
     def test_cached_help_auditor_failure_rebuilds_once_and_rejects_bad_corpus(self):
         compiler = SEED / 'scripts/native/build-waybar-run.py'
@@ -1925,7 +1899,7 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
                         mock.patch.object(module, 'verify_help_dependencies') as deps, \
                         mock.patch.object(module, 'help_audit_manifest',
                                           side_effect=[failure, b'valid']) as audit:
-                    self.assertEqual(module.admit_help_auditor(work, 'amd64', (cached, 'external')),
+                    self.assertEqual(module.admit_help_auditor(work, 'amd64', (cached, 'local')),
                                      (fresh, None, b'valid'))
                     cached.unlink.assert_called_once_with(missing_ok=True)
                     build.assert_called_once_with(work, 'help-gtk', help_audit=True)
@@ -1943,25 +1917,15 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
             self.assertEqual(audit.call_count, 2)
             build.assert_called_once_with(work, 'help-gtk', help_audit=True)
 
-    def test_external_cache_transport_is_optional_and_read_only_in_offline_mode(self):
+    def test_native_helper_compilation_retains_uncertain_workspace_without_bind_mounts(self):
         source = (SEED / 'scripts/common/modules/target-publication.sh').read_text()
         body = source.split('installer_compile_native_helper() (', 1)[1].split(
             '\ninstaller_primary_default_path()', 1)[0]
-        self.assertIn('external_cache_auth_key "$native_cache_root"', body)
-        self.assertLess(body.index('external_cache_auth_key "$native_cache_root"'),
-                        body.index('"$native_output" prepare'))
-        self.assertIn('head -c 16777473', body)
-        self.assertIn('source_network_acquisition_allowed &&', body)
-        self.assertIn('external_cache_space_allows', body)
-        self.assertIn("native_cache_slots='cache audit-cache'", body)
-        self.assertLess(body.index('source_network_acquisition_allowed &&'),
-                        body.index('touch -c "$native_cache_dir/$native_key"'))
-        self.assertIn('external_private_file "$native_host/$native_slot.hit"', body)
-        self.assertLess(body.index('if [ "$native_prepare_status" -ne 0 ]; then'),
-                        body.index('installer_run_bounded "$native_build_budget"'))
-        self.assertIn('exit "$native_prepare_status"', body)
+        self.assertIn('installer_run_bounded "$native_build_budget"', body)
         self.assertLess(body.index('if [ "$native_worker_uncertain" = true ]; then'),
                         body.index('rm -rf -- "$native_host"'))
+        self.assertNotIn('external_cache_auth_key', body)
+        self.assertNotIn('source_network_acquisition_allowed', body)
         self.assertNotIn('mount --bind', body)
 
     @unittest.skipUnless(shutil.which('nim') == '/usr/bin/nim' and shutil.which('gcc'),

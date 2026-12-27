@@ -5,6 +5,7 @@ return {
   mode = "launch", -- fixed Cairo reader; no hardware-accelerated actions
   actions = {
     Launch = true,
+    Normal = false,
     IntelAccelerated = false,
     NvidiaAccelerated = false,
     PurePrivacy = false,

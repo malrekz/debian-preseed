@@ -1,3 +1,0 @@
-interface:
-  display_name: "Preseed Installer"
-  short_description: "Maintain installer phases and authored publication"

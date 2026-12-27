@@ -639,9 +639,28 @@ require(selectedNetwork(buildLaunchPlan(scopeManaged, "chatgpt", modeLaunch, con
 require(selectedNetwork(buildLaunchPlan(scopeManaged, "chromium", modeLaunch, context)) == networkOffline)
 require(selectedNetwork(buildLaunchPlan(scopeManaged, "chromium", modePurePrivacy, context)) == networkOffline)
 context.nvidiaAvailable = false
-require(rejected(scopeManaged, "chromium", modeNvidia, context))
+# Graceful GPU fallback by default (fallbackSoftware = true), strict rejection when fallbackSoftware = false.
+let fallbackNvidia = buildLaunchPlan(scopeManaged, "chromium", modeNvidia, context)
+require(selectedGraphics(fallbackNvidia) == graphicsIntel)
+var rejectPolicy = defaultEffectiveGraphics(profileFor(scopeManaged, "chromium"), modeNvidia)
+rejectPolicy.fallbackSoftware = false
+var strictNvidiaRejected = false
+try:
+  discard buildLaunchPlan(scopeManaged, "chromium", modeNvidia, context,
+                          hasGraphicsPolicy = true, graphicsPolicy = rejectPolicy)
+except ValueError:
+  strictNvidiaRejected = true
+require(strictNvidiaRejected)
 context.intelAvailable = false
-require(rejected(scopeManaged, "chromium", modeTemporary, context))
+let fallbackTemp = buildLaunchPlan(scopeManaged, "chromium", modeTemporary, context)
+require(selectedGraphics(fallbackTemp) == graphicsDefault)
+var strictTempRejected = false
+try:
+  discard buildLaunchPlan(scopeManaged, "chromium", modeTemporary, context,
+                          hasGraphicsPolicy = true, graphicsPolicy = rejectPolicy)
+except ValueError:
+  strictTempRejected = true
+require(strictTempRejected)
 require(rejected(scopeManaged, "unknown", modeLaunch, context))
 context.availableExecutables = @[]
 require(rejected(scopeManaged, "chromium", modeLaunch, context))

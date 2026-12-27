@@ -128,34 +128,6 @@ if command -v source_fetch_external >/dev/null 2>&1; then exit 95; fi
             '|' + name + '|0600'
             for name in ('wallpapers.tar.gz', 'desktop-themes.tar.gz')])
 
-    def test_cache_hit_skips_vendor_transport(self):
-        result = self.invoke('''installer_artifact_restore() {
-  [ "$1" = "$FIXTURE_SHA256" ] || return 1
-  [ "$4" = https://github.com/mjcramerz/themes/releases/download/wallpapers-v0.0.2/wallpapers.tar.gz ] || return 1
-  cp "$FIXTURE_ARCHIVE" "$2"
-}
-installer_offline_record_public() { printf 'unexpected duplicate receipt\\n' >&2; return 96; }
-desktop_download_release_archive fixture wallpapers-v0.0.2 https://github.com/mjcramerz/themes/releases/download/wallpapers-v0.0.2/wallpapers.tar.gz "$FIXTURE_SHA256" wallpapers.tar.gz "$FIXTURE_DESTINATION"
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.root / 'transfer.log').exists())
-        self.assertIn('reused_verified_release', (self.root / 'events.log').read_text())
-
-    def test_cache_miss_downloads_then_publishes_verified_bytes(self):
-        result = self.invoke('''installer_artifact_restore() { return 1; }
-installer_artifact_publish_verified() {
-  [ "$1" = "$FIXTURE_SHA256" ] || return 1
-  cmp "$2" "$FIXTURE_ARCHIVE" || return 1
-  [ "$4" = https://github.com/mjcramerz/themes/releases/download/wallpapers-v0.0.2/wallpapers.tar.gz ] || return 1
-  printf 'published\\n' >"$FIXTURE_ROOT/cache.log"
-}
-installer_offline_record_public() { printf 'unexpected duplicate receipt\\n' >&2; return 96; }
-desktop_download_release_archive fixture wallpapers-v0.0.2 https://github.com/mjcramerz/themes/releases/download/wallpapers-v0.0.2/wallpapers.tar.gz "$FIXTURE_SHA256" wallpapers.tar.gz "$FIXTURE_DESTINATION"
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.root / 'transfer.log').is_file())
-        self.assertEqual((self.root / 'cache.log').read_text(), 'published\n')
-
     def test_transport_failure_preserves_previous_download_and_stops(self):
         destination = self.root / 'download.tar.gz'
         destination.write_bytes(b'previous owned download')

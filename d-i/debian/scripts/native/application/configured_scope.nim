@@ -33,8 +33,8 @@ type
   PrivateResources* = object
     files*: array[2,cint]
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError, "configured client scope rejected")
+proc reject(reason = "configured client scope rejected") {.noreturn.} =
+  raise newException(ValueError, reason)
 
 proc normalizedPath(path: string): bool =
   if path.len == 0 or path.len > 4096 or path[0] != '/': return false
@@ -198,8 +198,8 @@ proc admitConfigured*(plan: var ConfiguredPlan): ConfiguredAdmission =
     reject()
   let prefs = genericPreferences(ownerAnchor, policyRoot, plan.desktopId,
     allowEnrolledProfile = true)
-  if not prefs.overlayPresent or not hasNetworkSelectors(prefs):
-    reject()
+  if not prefs.overlayPresent or (not hasNetworkSelectors(prefs) and not prefs.networkDisabled()):
+    reject("configured generic app missing overlay or network policy")
   if admittedGenericMode(prefs, plan.mode, allowEnrolledProfile = true) != plan.mode:
     reject()
   admitConfiguredAcceleration(readTrustedFile(ownerAnchor,defaultsPath,65536),plan.mode)
@@ -214,6 +214,20 @@ proc admitConfigured*(plan: var ConfiguredPlan): ConfiguredAdmission =
     for candidate in @[profile.executable,profile.privacyExecutable] &
         profile.candidates & profile.privacyCandidates:
       if candidate.len>0 and sameFileRaw(candidate.cstring,plan.payload[0].cstring)!=0:reject()
+  if prefs.networkDisabled():
+    plan.online = false
+    plan.hostNetwork = false
+    plan.policyRevision = prefs.policyRevision
+    plan.generationDigest = ""
+    plan.profile = "isolated"
+    plan.brokerFd = -1.cint
+    plan.resolver = "# Networking is disabled.\n"
+    return ConfiguredAdmission(
+      preferences: prefs,
+      generation: "",
+      policyRevision: prefs.policyRevision,
+      profile: "isolated",
+    )
   let deadline = deadlineAfter(workloadClientHandoffTimeoutMs)
   let broker = connectWorkload(deadline, @[])
   var transferred = false

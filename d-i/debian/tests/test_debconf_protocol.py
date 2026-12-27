@@ -256,9 +256,6 @@ INSTALLER_FAILURE_OPERATION=prepare_target_payload
         state = self.box.runtime / 'state'
         state.mkdir(mode=0o700, exist_ok=True)
         (state / 'context.env').write_text('INSTALLER_SUITE=forky\n')
-        receipt = state / 'installation-mode-requested'
-        receipt.write_text('prefer-offline\n')
-        receipt.chmod(0o600)
         self.answers('d-i regression/value string partman-entered\n')
         child = self.box.root / 'tmp/partman-fixture'
         child.write_text('#!/bin/sh\nset -eu\n'

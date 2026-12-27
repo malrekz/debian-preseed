@@ -47,17 +47,12 @@ bootstrap_source_common_lib() {
   installer_info() { printf '%s\n' "$*"; }
   installer_warn() { printf '%s\n' "$*" >&2; }
   TARGET_ROOT=$TEST_WORK/target
-  installer_external_apt_checkpoint_optional() {
-    [ "$1" = "$TARGET_ROOT" ] || exit 64
-    printf 'checkpoint:%s\n' "$2" >>"$TEST_WORK/checkpoints"
-  }
   installer_dkms_budget_prepare() { :; }
   installer_target_context_init() { [ "$TARGET_ROOT" = "$TEST_WORK/target" ]; }
   bootstrap_repo_file_value() {
     case "$1" in scripts/common/target.sh) printf '%s\n' "$1" ;; *) printf '%s\n' "$TEST_SOURCE/scripts/common/credential-data.awk" ;; esac
   }
   bootstrap_source_module() { [ "$1" = scripts/common/target.sh ]; }
-  source_installation_mode_effective() { printf '%s\n' offline; }
   installer_run_bounded() {
     shift
     "$@"
@@ -78,7 +73,7 @@ bootstrap_source_common_lib() {
     shift
     case "$TEST_CASE" in
       cursor-bootstrap|cursor-failure)
-        [ "$*" = '/usr/bin/env DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none /usr/bin/apt-get -q -y --no-remove --no-install-recommends --no-download install -- adwaita-icon-theme' ] || return 125
+        [ "$*" = '/usr/bin/env DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none /usr/bin/apt-get -q -y --no-remove --no-install-recommends install -- adwaita-icon-theme' ] || return 125
         [ "$TEST_CASE" != cursor-failure ] || return 39
         ;;
       cursor-reconfigure)
@@ -92,10 +87,6 @@ bootstrap_source_common_lib() {
   DIR_USR_BIN=/usr/bin
   DIR_USR_SBIN=/usr/sbin
   DIR_USR_SHARE=/usr/share
-  installer_offline_capture_apt_metadata() {
-    [ "$1:$2" = "$TARGET_ROOT:pre-pkgsel" ] || exit 64
-    printf 'metadata:%s\n' "$2" >>"$TEST_WORK/checkpoints"
-  }
   installer_repo_file_value() { printf '%s\n' "$1"; }
   installer_error() { printf '%s\n' "$*" >&2; }
   installer_fatal_status() { test_status=$1; shift; printf '%s\n' "$*" >&2; exit "$test_status"; }
@@ -291,7 +282,6 @@ case "$fixture_case" in
     [ "$(cat "$work/launched")" = "$(printf 'first\nsecond')" ]
     [ -f "$work/runtime/state/phase-pre-pkgsel-installer.first.complete" ]
     [ -f "$work/runtime/state/phase-pre-pkgsel-installer.second.complete" ]
-    [ "$(cat "$work/checkpoints")" = "$(printf 'checkpoint:selection\ncheckpoint:selection-both\nmetadata:pre-pkgsel')" ]
     grep -Fq 'pre-pkgsel: handoff to native pkgsel' "$work/stdout"
     ;;
   child-failure)
@@ -322,7 +312,6 @@ case "$fixture_case" in
   completed)
     [ "$status" -eq 0 ]
     [ ! -e "$work/launched" ]
-    [ "$(cat "$work/checkpoints")" = "$(printf 'checkpoint:selection\ncheckpoint:selection-both\nmetadata:pre-pkgsel')" ]
     grep -Fq 'pre-pkgsel: handoff to native pkgsel' "$work/stdout"
     ;;
   fetch-failure)
@@ -342,7 +331,6 @@ case "$fixture_case" in
       unprepared) grep -Fq 'pre-pkgsel requires the target payload prepared' "$work/stderr" ;;
       *)
         grep -Fq 'invalid pre-pkgsel stage record' "$work/stderr"
-        [ ! -e "$work/checkpoints" ]
         [ ! -e "$work/runtime/state/phase-pre-pkgsel-installer.first.running" ]
         ;;
     esac

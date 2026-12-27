@@ -23,6 +23,7 @@ def main():
     functions = {'named_actions', 'managed_exec', 'action_allowed',
                  'managed_exec_recognized', 'dock_projection',
                  'mullvad_desktop_exec', 'application_config', 'named_vendor_tail',
+                 'extract_existing_action_exec', 'resolve_normal_exec',
                  'strip_localized_metadata', 'acceleration_actions', 'vendor_action_groups',
                  'rewrite_desktop', 'related_desktop_names', 'set_alias_nodisplay'}
     nodes = [node for node in tree.body if (
@@ -47,7 +48,19 @@ def main():
         assert not re.search(r'^(Name|Comment|Keywords|GenericName)\[', output, re.M)
         assert 'X-Labwc-ManagedExec' not in output and '--desktop-id=' not in output
         assert rewrite(output, name='code.desktop', allowed_actions=frozenset({'Launch'})) == output
+        assert '[Desktop Action Normal]' not in output
+        normal_out = rewrite(original, name='code.desktop', allowed_actions=frozenset({'Launch', 'Normal'}))
+        assert 'Actions=Launch;Normal;' in normal_out
+        assert '[Desktop Action Normal]\nName=Normal\nExec=/usr/bin/code' + (' ' + suffix if suffix else '') + '\n' in normal_out
+        assert rewrite(normal_out, name='code.desktop', allowed_actions=frozenset({'Launch', 'Normal'})) == normal_out
         assert rewrite(original, name='unregistered.desktop', allowed_actions=None) == original
+    chatgpt_fallback = (
+        '[Desktop Entry]\nType=Application\nName=ChatGPT\n'
+        f'Exec={wrapper} %k -- %U\n'
+    )
+    chatgpt_out = rewrite(chatgpt_fallback, name='chatgpt.desktop', allowed_actions=frozenset({'Launch', 'Normal'}))
+    assert '[Desktop Action Normal]\nName=Normal\nExec=__INSTALLER_PATH_DIR_USR__/lib/chatgpt/ChatGPT %U\n' in chatgpt_out
+    assert rewrite(chatgpt_out, name='chatgpt.desktop', allowed_actions=frozenset({'Launch', 'Normal'})) == chatgpt_out
     for bad in (f'{wrapper} -- %F', f'{wrapper} --desktop-id=code.desktop %k -- %F',
                 f'{wrapper} code.desktop -- %F', f'{wrapper} %k extra -- %F'):
         try:
@@ -75,6 +88,7 @@ def main():
     generic_output = rewrite(generic_entry, name='thunar.desktop')
     assert f'Exec={wrapper} %k -- %F' in generic_output.splitlines()
     assert f'Exec={wrapper} %k --action=IntelAccelerated -- %F' in generic_output.splitlines()
+    assert '[Desktop Action Normal]\nName=Normal\nExec=/usr/bin/thunar %F\n' in generic_output
     assert rewrite(generic_output, name='thunar.desktop') == generic_output
     # Crystal Dock's actual command filter removes everything at first '%'.
     # Its GIO projection must preserve the correct canonical desktop path and
@@ -269,7 +283,7 @@ def main():
     assert wa_aa.count('pipewire-0.3/** mr,') >= 2 and wa_aa.count('spa-0.2/** mr,') >= 2
     assert wa_aa.count('deny __INSTALLER_PATH_DIR_DEV__/snd/{,**} rwklm,') >= 2
     assert '__INSTALLER_PATH_DIR_ETC__/pipewire' in wa_sup and '("GST_REGISTRY_FORK", "no")' in wa_sup
-    assert 'launcherConfinementLabel() != "labwc-app (enforce)\\n"' in disp
+    assert 'matchesConfinementBase(lbl, "labwc-app")' in disp
     assert 'resolveVulkanIcd(' in generic_worker and 'gpuEnvironment(' in generic_worker
     for core_p in (native / 'core/child_process.nim', native / 'core/sandbox_process.nim'):
         assert 'sleep(int(' not in core_p.read_text() and 'signalfd(' in core_p.read_text(), core_p

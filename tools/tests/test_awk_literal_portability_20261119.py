@@ -18,7 +18,6 @@ CHECKER = ROOT / 'tools/post_change_check.py'
 PUBLICATION = ROOT / 'd-i/debian/scripts/common/modules/target-publication.sh'
 CROWDSEC = ROOT / 'd-i/debian/scripts/late/crowdsec.sh'
 PLAN = ROOT / 'd-i/debian/scripts/common/modules/installation-plan.sh'
-INVENTORY = ROOT / 'd-i/debian/scripts/common/modules/deployment-inventory.sh'
 
 
 class AwkLiteralPortabilityTests(unittest.TestCase):
@@ -33,16 +32,15 @@ class AwkLiteralPortabilityTests(unittest.TestCase):
         errors, counts = [], {}
         with mock.patch.object(self.checker['subprocess'], 'run',
                                side_effect=AssertionError('native execution is forbidden')):
-            self.checker['check_awk_literal_portability']([PUBLICATION, CROWDSEC, PLAN, INVENTORY], errors, counts)
+            self.checker['check_awk_literal_portability']([PUBLICATION, CROWDSEC, PLAN], errors, counts)
         self.assertEqual(errors, [])
-        self.assertEqual(counts, {'awk_portable_owner_literals': 4})
+        self.assertEqual(counts, {'awk_portable_owner_literals': 3})
 
     def test_known_raw_class_spellings_fail_before_native_execution(self):
         for path, name, expected in (
                 (PUBLICATION, 'installer_target_ownership_filter', 4),
                 (CROWDSEC, 'crowdsec_stage_logging_overlay', 1),
-                (PLAN, 'installer_plan_stage_records', 1),
-                (INVENTORY, 'deployment_compatibility_key', 1)):
+                (PLAN, 'installer_plan_stage_records', 1)):
             with self.subTest(owner=name):
                 body, _ = self.checker['_function_awk_literal'](path.read_text(), name)
                 self.assertEqual(self.checker['_awk_regex_slash_issues'](body), [])

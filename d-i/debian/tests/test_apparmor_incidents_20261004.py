@@ -613,7 +613,8 @@ class SuppliedDenialTests(unittest.TestCase):
             'owner /run/user/[0-9]*/systemd/ask-password/ask.* r,',
             'owner @{PROC}/@{pid}/fdinfo/[0-9]* r,',
             'owner /run/user/[0-9]*/systemd/ask-password/sck.* w,',
-            'dbus (send, receive) bus=system peer=(name=org.freedesktop.PolicyKit1),',
+            'dbus (send) bus=system peer=(name=org.freedesktop.PolicyKit1),',
+            'dbus (receive) bus=system path=/org/freedesktop/PolicyKit1{,/**} peer=(label=unconfined),',
             'dbus (receive) bus=system interface=org.freedesktop.PolicyKit1.AuthenticationAgent,',
             'signal (send, receive) set=(hup, int, term, kill, chld, cont, stp, ttin, ttou) peer=labwc-network-sharing//systemctl,',
         ):

@@ -29,172 +29,6 @@ class Error(RuntimeError):
     """An installation prerequisite or authenticity check failed."""
 
 
-class PublicInputs:
-    """Capture only native release inputs, never the Packer or GnuPG home."""
-    def __init__(self, path: Path, *, replay: bool):
-        self.path = path
-        self.replay = replay
-        self.bundle = None
-        self.total = 0
-        self.names = set()
-        if replay:
-            regular(path, 2147483648)
-            self.bundle = zipfile.ZipFile(path, "r")
-            infos = self.bundle.infolist()
-            if (not 1 <= len(infos) <= 32
-                    or any(re.fullmatch(r"[a-f0-9]{64}", item.filename) is None
-                           or item.compress_type != zipfile.ZIP_STORED
-                           or not 0 < item.file_size <= 805306368 for item in infos)
-                    or len({item.filename for item in infos}) != len(infos)
-                    or sum(item.file_size for item in infos) > 2147483648):
-                self.bundle.close()
-                raise Error("unsafe Packer public input bundle")
-        else:
-            try:
-                self.bundle = zipfile.ZipFile(path, "x", compression=zipfile.ZIP_STORED)
-                path.chmod(0o600)
-            except OSError:
-                self.disable_capture()
-
-    @staticmethod
-    def key(url: str) -> str:
-        value = urllib.parse.urlsplit(url)
-        if (value.scheme != "https" or not value.hostname or value.username
-                or value.password or value.query or value.fragment
-                or len(url) > 2048):
-            raise Error("non-public Packer acquisition identity")
-        return hashlib.sha256(url.encode("ascii")).hexdigest()
-
-    def restore(self, url: str, destination: Path, maximum: int) -> bool:
-        if not self.replay:
-            return False
-        key = self.key(url)
-        try:
-            item = self.bundle.getinfo(key)
-        except KeyError:
-            raise Error("required offline Packer release input missing") from None
-        if not 0 < item.file_size <= maximum:
-            raise Error("offline Packer input exceeds native size policy")
-        with self.bundle.open(item) as source, destination.open("xb") as target:
-            shutil.copyfileobj(source, target, 1024 * 1024)
-        regular(destination, maximum)
-        if destination.stat().st_size != item.file_size:
-            raise Error("offline Packer input is truncated")
-        return True
-
-    def capture(self, url: str, source: Path) -> None:
-        if self.replay or self.bundle is None:
-            return
-        try:
-            key = self.key(url)
-            if key in self.names:
-                return
-            length = source.stat().st_size
-            self.total += length
-            if len(self.names) >= 32 or self.total > 2147483648 - 1048576:
-                raise ValueError("Packer capture exceeds bounds")
-            self.bundle.write(source, key)
-            self.names.add(key)
-        except (OSError, ValueError, Error, zipfile.LargeZipFile):
-            self.disable_capture()
-
-    def disable_capture(self) -> None:
-        if self.bundle is not None:
-            try:
-                self.bundle.close()
-            except OSError:
-                pass
-            self.bundle = None
-        if not self.replay:
-            try:
-                self.path.unlink(missing_ok=True)
-            except OSError:
-                pass
-            print("warning: optional Packer public input capture failed", file=sys.stderr)
-
-    def finish(self, success: bool) -> None:
-        if self.bundle is not None:
-            try:
-                self.bundle.close()
-            except OSError:
-                success = False
-            self.bundle = None
-        if not self.replay and not success:
-            self.path.unlink(missing_ok=True)
-
-
-class PreferredInputs:
-    """Reuse exact native inputs; create a replacement receipt only on a miss.
-
-    The caller has already authenticated the bundle against its trusted
-    receipt. Each fetched plugin is still authenticated by the native owner.
-    """
-    def __init__(self, source: Path, capture: Path):
-        self.capture_path = capture
-        self.reader = None
-        self.writer = None
-        self.used = set()
-        self.missed = False
-        try:
-            self.reader = PublicInputs(source, replay=True)
-        except (OSError, ValueError, Error, zipfile.BadZipFile):
-            self.start_capture()
-
-    def start_capture(self):
-        if self.missed:
-            return
-        self.missed = True
-        self.writer = PublicInputs(self.capture_path, replay=False)
-        if self.reader is None or self.writer.bundle is None:
-            return
-        try:
-            # A complete hit never makes another zip. After the first miss,
-            # stream only already-consumed members into the replacement.
-            for key in sorted(self.used):
-                item = self.reader.bundle.getinfo(key)
-                if self.writer.total + item.file_size > 2147483648 - 1048576:
-                    raise ValueError("Packer replacement exceeds bound")
-                with self.reader.bundle.open(item) as source, self.writer.bundle.open(
-                        key, "w", force_zip64=True) as target:
-                    shutil.copyfileobj(source, target, 1024 * 1024)
-                self.writer.total += item.file_size
-                self.writer.names.add(key)
-        except (OSError, ValueError, Error, zipfile.BadZipFile, zipfile.LargeZipFile, KeyError):
-            self.writer.disable_capture()
-
-    def restore(self, url, destination, maximum):
-        if self.reader is not None:
-            try:
-                if self.reader.restore(url, destination, maximum):
-                    key = self.reader.key(url)
-                    self.used.add(key)
-                    if self.writer is not None:
-                        self.writer.capture(url, destination)
-                    return True
-            except (OSError, ValueError, Error, zipfile.BadZipFile, KeyError):
-                destination.unlink(missing_ok=True)
-        self.start_capture()
-        return False
-
-    def capture(self, url, source):
-        if self.writer is not None:
-            self.writer.capture(url, source)
-
-    def finish(self, success):
-        if self.reader is not None:
-            self.reader.finish(success)
-        if self.writer is not None:
-            self.writer.finish(success)
-        if success and not self.missed:
-            try:
-                (self.capture_path.parent / "reused").touch(mode=0o600, exist_ok=False)
-            except OSError:
-                print("warning: optional Packer reuse marker unavailable", file=sys.stderr)
-
-
-PUBLIC_INPUTS = None
-
-
 def requirements(text: str) -> tuple[str, dict[str, str]]:
     # This is the intentionally small, managed template grammar, NOT a general
     # HCL parser. Fail closed on interpolation, extra blocks or non-exact pins.
@@ -238,8 +72,6 @@ def directory(path: Path, *, private: bool = False) -> None:
 def fetch(url: str, destination: Path, env: dict[str, str], maximum_bytes: int) -> None:
     if not 0 < maximum_bytes <= 805306368:
         raise Error('invalid Packer local verification byte limit')
-    if PUBLIC_INPUTS is not None and PUBLIC_INPUTS.restore(url, destination, maximum_bytes):
-        return
     subprocess.run(['__INSTALLER_PATH_DIR_USR_BIN__/curl', '--disable', '--fail', '--silent', '--show-error',
                     '--location', '--proto', '=https', '--proto-redir', '=https',
                     '--max-redirs', '4', '--connect-timeout', '15', '--max-time', '180',
@@ -248,8 +80,6 @@ def fetch(url: str, destination: Path, env: dict[str, str], maximum_bytes: int) 
                     '--output', str(destination), '--url', url],
                    env=env, stdin=subprocess.DEVNULL, check=True, timeout=270)
     regular(destination, maximum_bytes)
-    if PUBLIC_INPUTS is not None:
-        PUBLIC_INPUTS.capture(url, destination)
 
 
 def archive_checksum(text: str, name: str, version: str, arch: str) -> tuple[str, str]:
@@ -462,39 +292,18 @@ def main() -> int:
     parser.add_argument('template', type=Path)
     parser.add_argument('packer', type=Path)
     parser.add_argument('plugin_root', type=Path)
-    acquisition = parser.add_mutually_exclusive_group()
-    acquisition.add_argument('--offline-bundle', type=Path)
-    acquisition.add_argument('--prefer-bundle', type=Path)
-    parser.add_argument('--capture', type=Path)
     args = parser.parse_args()
-    if args.offline_bundle is not None and args.capture is not None:
-        parser.error('strict replay may not capture')
-    if args.prefer_bundle is not None and args.capture is None:
-        parser.error('preferred replay requires a replacement capture destination')
     def interrupted(signum, frame):
         raise Error('Packer plugin initialization interrupted')
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)
-    global PUBLIC_INPUTS
     os.umask(0o077)
-    success = False
     try:
-        if args.offline_bundle is not None:
-            PUBLIC_INPUTS = PublicInputs(args.offline_bundle, replay=True)
-        elif args.prefer_bundle is not None:
-            PUBLIC_INPUTS = PreferredInputs(args.prefer_bundle, args.capture)
-        elif args.capture is not None:
-            PUBLIC_INPUTS = PublicInputs(args.capture, replay=False)
         install(args.template, args.packer, args.plugin_root)
-        success = True
         return 0
     except (Error, OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
         print(f'fatal: authenticated Packer plugin initialization failed: {exc}', file=sys.stderr)
         return 1
-    finally:
-        if PUBLIC_INPUTS is not None:
-            PUBLIC_INPUTS.finish(success)
-            PUBLIC_INPUTS = None
 
 
 if __name__ == '__main__':

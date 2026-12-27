@@ -17,13 +17,6 @@ configure_private_runner() (
   set +v
   umask 077
   private_role=$1
-  enrollment_mode=$(source_installation_mode_effective) || installer_fatal 'invalid runner installation mode'
-  if [ "$enrollment_mode" = offline ]; then
-    # Native installation has already published the pending-enrollment state.
-    # Do not read provider tokens or create uncertain remote registration state.
-    installer_info "runner enrollment deferred in offline mode: $private_role"
-    exit 0
-  fi
   case "$private_role" in
     server/github-actions) private_name=ci_github_token ;;
     server/gitlab-cicd) private_name=ci_gitlab_token ;;
@@ -34,7 +27,7 @@ configure_private_runner() (
     :
   else
     private_status=$?
-    [ "$private_status" -eq 1 ] || installer_fatal 'unsafe initrd runner credential input'
+    [ "$private_status" -eq 1 ] || installer_fatal 'unsafe installer runner credential input'
   fi
   private_parent="${TARGET_ROOT}${DIR_VAR_LIB_INSTALLER_STATE}"
   installer_apt_safe_path "$private_parent" || installer_fatal 'unsafe runner input staging ancestry'
@@ -44,7 +37,7 @@ configure_private_runner() (
   printf '%s' "$private_token" >"$private_input"
   unset private_token
   chmod 0600 "$private_input"
-  installer_run_target_setup scripts/server/setup.py.tmpl 'configure the selected runner from private initrd credentials' \
+  installer_run_target_setup scripts/server/setup.py.tmpl 'configure the selected runner from private installer credentials' \
     configure-runner "$private_role" "${private_input#"$TARGET_ROOT"}"
 )
 server_roles=$(installer_plan_roles) || exit "$?"

@@ -35,39 +35,5 @@ installer_queue_profile_file hooks/target/etc/tmpfiles.d/common/86-firmware-work
 installer_queue_profile_file hooks/target/etc/snander/install.json.tmpl "$FILE_SNANDER_POLICY" 0644
 installer_profile_batch_finish || exit $?
 run_in_target 'create selected operator firmware workspaces' "${DIR_USR_BIN}/systemd-tmpfiles" --create "${DIR_TMPFILES_D}/86-firmware-workspace.conf"
-install_snander_with_cache() (
-  artifact_stage=
-  artifact_mode=$(source_installation_mode_effective) || installer_fatal 'invalid firmware installation mode'
-  cleanup_snander_artifact() {
-    status=$?
-    trap - 0
-    case "$status" in
-      76|124|129|130|137|143) ;;
-      *) if [ -n "$artifact_stage" ]; then
-           installer_artifact_target_stage_cleanup "$artifact_stage" ||
-             installer_warn 'optional SNANDer artifact workspace cleanup failed'
-         fi ;;
-    esac
-    exit "$status"
-  }
-  trap cleanup_snander_artifact 0
-  trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
-  if command -v installer_artifact_target_stage_create >/dev/null 2>&1; then
-    artifact_stage=$(installer_artifact_target_stage_create snander) || artifact_stage=
-    if [ -n "$artifact_stage" ]; then
-      installer_artifact_target_prepare "$artifact_stage" "$SNANDER_ARCHIVE_SHA256" 33554432 || :
-    fi
-  fi
-  set --
-  if [ "$artifact_mode" = offline ]; then set -- --offline; fi
-  if [ -n "$artifact_stage" ]; then
-    installer_run_target_setup scripts/common/snander-install.py.tmpl 'install verified SNANDer artifact as data without running it' \
-      "$@" --artifact-stage "$artifact_stage"
-    installer_artifact_target_collect "$artifact_stage" "$SNANDER_ARCHIVE_SHA256" 33554432 ||
-      installer_warn 'optional SNANDer archive cache publication failed'
-  else
-    installer_run_target_setup scripts/common/snander-install.py.tmpl 'install verified SNANDer artifact as data without running it' "$@"
-  fi
-)
-install_snander_with_cache
+installer_run_target_setup scripts/common/snander-install.py.tmpl 'install verified SNANDer artifact as data without running it'
 installer_info 'shared firmware CLI and workspace staged; no programmer or firmware device was accessed'

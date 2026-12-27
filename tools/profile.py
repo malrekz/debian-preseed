@@ -84,6 +84,12 @@ def candidate(sources: dict[str, bytes], filesystem: str, family: str,
                 raise ValueError('registered profile already exists: ' + identifier)
             template_path = paths['DIR_HOSTS_PROFILES_TEMPLATES'] + '/' + filesystem + '-' + selected_family + suffix + '.env'
             template = sources[template_path].decode()
+            template = re.sub(
+                r"^USB_ARTIFACT_SNAPSHOT_PATH=.*$",
+                f"USB_ARTIFACT_SNAPSHOT_PATH='preseed/{selected_family}/snapshot/{identifier}'",
+                template,
+                flags=re.M,
+            )
             # Identity is supplied by the existing installer account contract.
             # Template comments identify provenance without changing policy data.
             env = f'# Generated profile {identifier}; template {template_path}.\n' + template

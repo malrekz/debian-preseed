@@ -62,7 +62,8 @@ profile labwc-notifications __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-notif
   dbus (receive) bus=session path=/org/freedesktop/portal/desktop/session/**
     interface=org.freedesktop.portal.Session member=Closed
     peer=(label=unconfined),
-  dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (send) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (receive) bus=session path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),
   signal (send, receive) peer=labwc-notifications,
   signal (receive) peer={unconfined,waybar},
   signal (send) set=(chld) peer={unconfined,waybar},

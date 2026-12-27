@@ -19,7 +19,9 @@ profile agenda __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/com.github.dahenson.agenda f
   owner __INSTALLER_PATH_DIR_DEV__/shm/** rwkl,
   unix,
   dbus (bind) bus=session name=com.github.dahenson.agenda,
-  dbus (send, receive) bus=session peer=(name=com.github.dahenson.agenda),
+  dbus (send) bus=session peer=(name=com.github.dahenson.agenda),
+  dbus (receive) bus=session path=/com/github/dahenson/agenda{,/**}
+    peer=(label=agenda),
   signal (receive) peer={unconfined,labwc-app},
   # GTK-NoCSD reads the application command line during toolkit startup.
   owner @{PROC}/@{pid}/cmdline r,
@@ -82,7 +84,9 @@ profile calix __INSTALLER_PATH_DIR_OPT__/calix/calix flags=(attach_disconnected,
     interface=org.freedesktop.DBus member={NameAcquired,NameLost,NameOwnerChanged}
     peer=(name=org.freedesktop.DBus),
   dbus (bind) bus=session name=com.ianswope.Calix,
-  dbus (send, receive) bus=session peer=(name=com.ianswope.Calix),
+  dbus (send) bus=session peer=(name=com.ianswope.Calix),
+  dbus (receive) bus=session path=/com/ianswope/Calix{,/**}
+    peer=(label=calix),
   dbus (send, receive) bus=session interface=org.freedesktop.Secret.*,
   # Calendar/GTK initialization reads same-owner process metadata.
   owner @{PROC}/@{pid}/{cmdline,stat} r,
@@ -152,7 +156,8 @@ profile labwc-calendar-popup-control __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/la
   __INSTALLER_PATH_DIR_RUN__/systemd/system/ r,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{,bus,systemd/private,labwc-calendar-popup.env,labwc-calendar-popup.env.[0-9a-f]*.new} rwk,
   unix,
-  dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (send) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (receive) bus=session path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),
   signal (send, receive) peer=labwc-calendar-popup-control,
   signal (receive) peer=unconfined,
   deny network inet,
@@ -300,7 +305,7 @@ profile labwc-calendar-native-network __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/l
   network inet dgram,
   network inet6 dgram,
   network netlink raw,
-  dbus (send, receive) bus=session path=/org/freedesktop/systemd1/unit/labwc_2dkwallet_2dportal_2eservice
+  dbus (send) bus=session path=/org/freedesktop/systemd1/unit/labwc_2dkwallet_2dportal_2eservice
     interface=org.freedesktop.DBus.Properties member=Get peer=(name=org.freedesktop.systemd1),
   dbus (send, receive) bus=session path=/org/freedesktop/DBus
     interface=org.freedesktop.DBus member={GetNameOwner,GetConnectionUnixUser,GetConnectionUnixProcessID}
@@ -364,13 +369,13 @@ profile labwc-calendar-native-notifier __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/
   dbus (send, receive) bus=session path=/org/freedesktop/DBus
     interface=org.freedesktop.DBus member={GetNameOwner,GetConnectionUnixUser,AddMatch,RemoveMatch,NameOwnerChanged}
     peer=(name=org.freedesktop.DBus),
-  dbus (send, receive) bus=session path=/org/freedesktop/Notifications
+  dbus (send) bus=session path=/org/freedesktop/Notifications
     interface=org.freedesktop.Notifications member=Notify peer=(name=org.freedesktop.Notifications),
-  dbus (send, receive) bus=session path=/fr/emersion/Mako
+  dbus (send) bus=session path=/fr/emersion/Mako
     interface=fr.emersion.Mako member=ListModes peer=(name=org.freedesktop.Notifications),
   dbus (receive) bus=session path=/fr/emersion/Mako
     interface=org.freedesktop.DBus.Properties member=PropertiesChanged
-    peer=(name=org.freedesktop.Notifications),
+    peer=(label=session-controls),
   signal (receive) set=(kill term) peer=labwc-calendar-native-coordinator,
   signal (send) set=(chld) peer=labwc-calendar-native-coordinator,
   signal (receive) set=(kill term) peer=unconfined,
@@ -465,8 +470,10 @@ profile labwc-calendar-native-ui __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-
   dbus (receive) bus=session path=/org/freedesktop/portal/desktop/session/**
     interface=org.freedesktop.portal.Session member=Closed
     peer=(label=unconfined),
-  dbus (send, receive) bus=session peer=(name=org.labwc.CalendarActions),
-  dbus (send, receive) bus=session peer=(name=org.labwc.LocalReminders),
+  dbus (send) bus=session peer=(name=org.labwc.CalendarActions),
+  dbus (send) bus=session peer=(name=org.labwc.LocalReminders),
+  dbus (receive) bus=session path=/org/labwc/{CalendarActions,LocalReminders}{,/**}
+    peer=(label=labwc-calendar-native-ui),
   # The second GApplication instance is identified by its unique bus name;
   # it does not own the primary application name. Allow the same confined
   # executable to forward typed launch arguments to the existing window.

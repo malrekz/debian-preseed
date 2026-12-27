@@ -1,0 +1,36 @@
+#!/bin/sh
+# Runs after target normalization and APT finalization, before USB secrets cleanup
+# and 95umount. Strictly non-fatal: any failure logs a warning and exits 0 so
+# the installation never fails due to snapshot capture.
+set -eu
+runtime=${INSTALLER_RUNTIME_DIR:-/tmp/install-runtime}
+# shellcheck disable=SC1090,SC1091
+. "$runtime/bootstrap/common-lib.sh" || exit 0
+exec >>"$(installer_runtime_log_file)" 2>&1
+installer_load_context_if_present || :
+if [ -r "${DIR_INSTALLER_ENV}/host.env" ]; then
+  installer_load_data_env "${DIR_INSTALLER_ENV}/host.env" || {
+    installer_warn 'USB snapshot skipped: unable to load host.env' || :
+    exit 0
+  }
+fi
+if [ -r "${DIR_INSTALLER_ENV}/runtime.env" ]; then
+  # shellcheck disable=SC1090,SC1091
+  . "${DIR_INSTALLER_ENV}/runtime.env" || {
+    installer_warn 'USB snapshot skipped: unable to load runtime.env' || :
+    exit 0
+  }
+fi
+state=$(installer_runtime_state_dir 2>/dev/null || printf '%s\n' "${DIR_INSTALLER_RUNTIME_STATE:-}")
+if [ "${USB_ARTIFACT_SNAPSHOT_ENABLE:-false}" != true ] ||
+   [ "${USB_ARTIFACT_SNAPSHOT_MODE:-snapshot}" != snapshot ] ||
+   [ -n "$state" -a -e "$state/usb-snapshot.restored" ]; then
+  exit 0
+fi
+if installer_usb_snapshot_capture; then
+  installer_info "USB snapshot capture completed (${USB_ARTIFACT_SNAPSHOT_PATH:-unset})" || :
+else
+  snap_rc=$?
+  installer_warn "USB snapshot capture failed (status=${snap_rc}); installation continues normally" || :
+fi
+exit 0

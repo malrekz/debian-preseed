@@ -317,6 +317,9 @@ desktop_stage_target_assets() {
   desktop_stage_role_asset hooks/target/usr/local/libexec/desktop/labwc-admin-action-root __INSTALLER_PATH_DIR_USR_LOCAL__/libexec/labwc-admin-action-root 0755
   desktop_stage_role_asset hooks/target/usr/local/libexec/desktop/labwc-admin-action-worker __INSTALLER_PATH_DIR_USR_LOCAL__/libexec/labwc-admin-action-worker 0755
   desktop_stage_role_asset hooks/target/usr/local/libexec/desktop/labwc-logout-root __INSTALLER_PATH_DIR_USR_LOCAL__/libexec/labwc-logout-root 0755
+  desktop_stage_role_asset hooks/target/usr/local/libexec/desktop/labwc-timeshift-gtk __INSTALLER_PATH_DIR_USR_LOCAL__/libexec/labwc-timeshift-gtk 0755
+  desktop_stage_role_asset hooks/target/usr/local/libexec/desktop/labwc-timeshift-gtk-root __INSTALLER_PATH_DIR_USR_LOCAL__/libexec/labwc-timeshift-gtk-root 0755
+  desktop_stage_role_asset hooks/target/usr/share/polkit-1/actions/org.labwc.timeshift-gtk.policy __INSTALLER_PATH_DIR_USR_SHARE__/polkit-1/actions/org.labwc.timeshift-gtk.policy 0644
   desktop_stage_role_asset hooks/target/usr/local/libexec/desktop/labwc-session-state.tmpl __INSTALLER_PATH_DIR_USR_LOCAL__/libexec/labwc-session-state 0755
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/systemd/user/labwc-session-state@.service __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/systemd/user/labwc-session-state@.service 0644
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/systemd/user/labwc-session-state@prepare.service.d/retain-result.conf __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/systemd/user/labwc-session-state@prepare.service.d/retain-result.conf 0644

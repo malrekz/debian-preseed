@@ -51,11 +51,6 @@ dispatch_host_env="${RUNTIME_DIR}/bootstrap/dispatch-host.env"
 installer_fetch_host_env "$seed_base" "$host_profile" "$dispatch_host_env" 0600
 # shellcheck disable=SC1090,SC1091
 installer_load_data_env "$dispatch_host_env"
-if [ -e "$DIR_INSTALLER_RUNTIME_STATE/deployment-personal.selected" ] ||
-   [ -L "$DIR_INSTALLER_RUNTIME_STATE/deployment-personal.selected" ]; then
-  "$RUNTIME_DIR/bootstrap/personal-recovery.sh" late
-  exit $?
-fi
 # pkgsel has completed its preset operations. The two vendor units must now
 # remain masked, including on restored systems. The managed home.arpa service
 # is the only supported listener. Keep the preset and start guard as well.
@@ -80,7 +75,6 @@ if installer_plan_package_selected caddy; then
   ) || installer_fatal 'cannot safely seal vendor Caddy masks after pkgsel'
   installer_info 'sealed vendor Caddy service masks after pkgsel'
 fi
-installer_external_apt_checkpoint_optional "$TARGET_ROOT" late
 
 late_dispatch_module_source() {
   case "$1" in
@@ -194,16 +188,12 @@ installer_operation_context_repo scripts/late/dispatch.sh 166 prepare_late_accou
 installer_prepare_late_account_env "$seed_base" "$INSTALLER_LATE_ACCOUNT_ENV"
 bootstrap_source_common_support_libs "$seed_base" "${DIR_INSTALLER_LATE_ENV}/account-provisioning" target
 installer_stage_account_creation
-installer_deployment_late_requests_start ||
-  installer_warn 'late package ownership journal unavailable; retaining previous packages'
 while IFS='|' read -r stage_id stage_phase stage_selector || [ -n "$stage_id" ]; do
   if installer_phase_stage_begin "$stage_phase" "$stage_id"; then
     :
   else
     stage_status=$?
     if [ "$stage_status" = 1 ]; then
-      installer_deployment_late_requests_disable ||
-        installer_fatal 'cannot invalidate incomplete late package ownership'
       continue
     fi
     installer_fatal_status "$stage_status" 'cannot claim late phase stage ownership'
@@ -233,8 +223,6 @@ while IFS='|' read -r stage_id stage_phase stage_selector || [ -n "$stage_id" ];
   installer_info "completed selected stage ${stage_id}"
 done <"$plan_stages"
 
-installer_deployment_late_requests_finish ||
-  installer_fatal_status "$?" 'late package reconciliation failed'
 finalize_desktop_broker_package_hook
 if [ "$INSTALLER_HOST_VARIANT" = desktop ] &&
    [ -x "${TARGET_ROOT}${DIR_USR_LOCAL_LIBEXEC}/apparmor-modes-run" ]; then
@@ -242,8 +230,6 @@ if [ "$INSTALLER_HOST_VARIANT" = desktop ] &&
     "${DIR_USR_LOCAL_LIBEXEC}/apparmor-modes-run" --no-reload ||
     installer_fatal_status "$?" 'final desktop AppArmor mode reconciliation failed'
 fi
-installer_deployment_personal_publish_mounts ||
-  installer_fatal_status "$?" 'cannot publish restored Btrfs mount policy'
 
 # All selected stages have consumed their private rendered payload inputs.
 # Keep them on failure for diagnosis; no installed application consumes them.

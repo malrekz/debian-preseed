@@ -82,7 +82,4 @@ installer_run_supervised in-target env LC_ALL=C DEBIAN_FRONTEND=noninteractive \
   -o Acquire::http::Timeout=45 -o Acquire::https::Timeout=45 update
 installer_apt_snapshot_sources "$target" ||
   installer_lifecycle_abort 125 base-network-apt 'failed to capture the authenticated APT source set before apt-setup'
-installer_external_apt_checkpoint_optional "$target" both
-installer_offline_capture_apt_metadata "$target" bootstrap ||
-  installer_warn 'optional offline bootstrap APT metadata capture failed'
 installer_lifecycle_complete

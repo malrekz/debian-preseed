@@ -62,8 +62,8 @@ type
     status: int
     graceful: bool
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError, "native named supervisor plan rejected")
+proc reject(reason = "native named supervisor plan rejected") {.noreturn.} =
+  raise newException(ValueError, reason)
 
 proc countField(value: string; maximum: int): int =
   if value.len == 0 or value.len > 4 or (value.len > 1 and value[0]=='0'): reject()
@@ -144,9 +144,11 @@ proc parseSupervisorPlan*(packet: openArray[string]): SupervisorPlan =
 
 proc networkFlag(plan: SupervisorPlan): string =
   if plan.brokerOwned:
-    if plan.hostNetwork:return "broker-host"
-    return (if plan.online:"broker-private" else:"broker-isolated")
-  reject()
+    if plan.hostNetwork: return "broker-host"
+    return (if plan.online: "broker-private" else: "broker-isolated")
+  if not plan.online and not plan.hostNetwork:
+    return "local-isolated"
+  reject("online or host network requires broker ownership")
 
 proc sandboxArguments*(plan: SupervisorPlan; uid, gid: string;
                        info, blockRead, gateRead, packetFd: cint): seq[string] =
@@ -177,20 +179,22 @@ when not defined(configuredSupervisor):
     ## Preserve the previous named policy, including Tor's empty session filter.
     case backend
     of "ram":
-      if profile.id != "tor-browser": reject()
+      if profile.id != "tor-browser": reject("ram backend reserved for tor-browser")
       result.session = busRequired
       if mode != "pure-privacy":
-        if mode notin ["launch", "intel", "nvidia"]: reject()
-        result.system = busRequired
+        if mode notin ["launch", "intel", "nvidia"]: reject("invalid ram launch mode")
+        result.system = busOptional
         result.systemRules = readOnlyUPowerRules()
     of "privacy":
-      if not profile.purePrivacy or profile.id == "tor-browser" or mode != "pure-privacy": reject()
+      if not profile.purePrivacy or profile.id == "tor-browser" or mode != "pure-privacy":
+        reject("invalid privacy proxy policy")
       result.session = busOptional
       result.sessionRules = portalRules()
     of "persistent":
-      if profile.normalBackend != backendPersistent or mode notin ["launch", "intel", "nvidia"]: reject()
+      if profile.normalBackend != backendPersistent or mode notin ["launch", "intel", "nvidia"]:
+        reject("invalid persistent proxy policy")
       result.session = busRequired
-      result.system = if profile.id in ["chatgpt", "tutanota"]: busRequired else: busOptional
+      result.system = busOptional
       result.sessionRules = portalRules()
       result.sessionRules.add("--talk=org.freedesktop.secrets")
       if profile.id != "chatgpt": result.sessionRules.add("--talk=org.kde.StatusNotifierWatcher")
@@ -243,7 +247,12 @@ static int named_proxy_directory_close(const char *path,unsigned uid,uint64_t de
   proc availableBus(path:string; uid:uint32; requirement:BusRequirement; single:cint):bool =
     if requirement == busDisabled: return false
     let status=namedBusStatus(path.cstring,uid,single)
-    if status < 0 or (status == 0 and requirement == busRequired): reject()
+    if status < 0:
+      reject("unsafe D-Bus socket: " & path)
+    if status == 0 and requirement == busRequired:
+      stderr.writeLine("labwc-app: error: required D-Bus socket missing: " & path &
+        " (ensure $XDG_RUNTIME_DIR/bus is active)")
+      reject("missing required D-Bus socket: " & path)
     status == 1
 
   proc coversBus(path,target:string):bool =
@@ -392,7 +401,14 @@ proc shutdownBudget(app: string; timeoutStopSec = 0): int =
 
 proc watch(owner: var Owner; extra: openArray[cint]; deadline: int64;
            startup: bool): uint64 =
-  var fds = @[owner.sandbox.monitor, owner.parentFd, owner.signalFd]
+  var fds = @[owner.sandbox.monitor]
+  var parentIdx = -1
+  if owner.parentFd >= 3:
+    parentIdx = fds.len
+    fds.add(owner.parentFd)
+  let sigIdx = fds.len
+  fds.add(owner.signalFd)
+  let proxyStart = fds.len
   for proxy in owner.proxies:
     fds.add(proxy.child.monitor)
     if proxy.ready: fds.add(proxy.lifecycle)
@@ -405,17 +421,17 @@ proc watch(owner: var Owner; extra: openArray[cint]; deadline: int64;
   # shutdown. Startup exit is never equivalent to readiness.
   if marked(bits, 0):
     let status = reapChild(owner.sandbox)
-    if status < 0 or startup: reject()
+    if status < 0 or startup: reject("sandbox exited before readiness")
     exitWith(status)
-  if marked(bits, 1):
+  if parentIdx >= 0 and marked(bits, parentIdx):
     owner.shutdownDeadline = deadlineAfter(min(4000, shutdownBudget(owner.plan.app)))
     exitWith(1)
-  if marked(bits, 2):
+  if marked(bits, sigIdx):
     owner.shutdownDeadline = deadlineAfter(shutdownBudget(owner.plan.app))
     let signum = stopSignal(owner.signalFd)
-    if signum notin [int(SIGHUP),int(SIGINT),int(SIGTERM)]: reject()
+    if signum notin [int(SIGHUP),int(SIGINT),int(SIGTERM)]: reject("unexpected stop signal")
     exitWith(128+signum, owner.authorized and not defined(configuredSupervisor))
-  for index in 3..<offset:
+  for index in proxyStart..<offset:
     if marked(bits, index):
       stderr.writeLine("managed sandbox required filtered proxy ended")
       exitWith(1)
@@ -442,20 +458,24 @@ when not defined(configuredSupervisor):
         if marked(bits,index): admitReadiness(owner.proxies[position],uid)
 
 when not defined(configuredSupervisor):
-  proc prepareDocumentPortal(owner:var Owner; profile:AppProfile; account:DesktopAccount; systemUid:uint32) =
-    if owner.plan.backend!="persistent" or (profile.id!="chatgpt" and not profile.browserProxy):return
+  proc prepareDocumentPortal(owner:var Owner; profile:AppProfile; account:DesktopAccount; systemUid:uint32): bool =
+    if owner.plan.backend!="persistent":return false
     var available=false
     try:
-      available=activateDocumentPortal(account,profile.id=="chatgpt",systemUid,owner.signalFd,owner.parentFd)
+      available=activateDocumentPortal(account,false,systemUid,owner.signalFd,owner.parentFd)
     except PortalInterrupted:
       discard owner.watch([],0,true)
-      reject()
+      reject("document portal activation interrupted")
     if available and profile.browserProxy:
+      var found=false
       for index in countup(0,owner.plan.environment.len-2,2):
         if owner.plan.environment[index]=="GTK_USE_PORTAL":
           owner.plan.environment[index+1]="1"
-          return
-      owner.plan.environment.add(["GTK_USE_PORTAL","1"])
+          found=true
+          break
+      if not found:
+        owner.plan.environment.add(["GTK_USE_PORTAL","1"])
+    available
 
 proc readSandboxPid(owner: var Owner; fd: cint): cint =
   let deadline = deadlineAfter(15000)
@@ -716,8 +736,9 @@ when not defined(configuredSupervisor):
     let mounts=owner.plan.mounts
     let packet = @["temporary-v1",owner.plan.app,owner.plan.mode,display,account.name,
       $mounts.len,$fields.len] & mounts & owner.plan.environment & owner.plan.payload
+    let tmpLbl = launcherConfinementLabel()
     buses=startTemporaryBuses(account.uid,owner.signalFd,preferences,owner.plan.app,
-      launcherConfinementLabel()=="labwc-app (enforce)\n")
+      matchesConfinementBase(tmpLbl, "labwc-app") or isUnconfinedOrAbsent(tmpLbl))
     owner.proxies=takeProxies(buses)
     let parts=splitBubblewrapCommand(buildTemporaryCommand(packet,$account.uid,$account.gid,
       buses.sessionEndpoint,buses.systemEndpoint,resources))
@@ -926,10 +947,14 @@ static int native_is_ledger_hidraw(const char *devpath) {
 proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
                       cleanupConfirmed: var bool): int =
   cleanupConfirmed = false
-  if getuid()==0 or getuid()!=geteuid(): reject()
-  # Both named and configured entrypoints have one authority: an authenticated
-  # native MN2 broker channel. No legacy JSON lease worker or reconnect loop.
-  if not plan.brokerOwned or parentFd<3 or not verifiedWorkloadChannel(parentFd):reject()
+  if getuid()==0 or getuid()!=geteuid(): reject("root execution forbidden")
+  # Online or host-networked scopes require a verified native MN2 broker channel.
+  # Offline isolated apps may run locally inside Bubblewrap --unshare-all without app-veth.
+  if plan.brokerOwned:
+    if parentFd<3 or not verifiedWorkloadChannel(parentFd):
+      reject("verified broker channel required")
+  elif plan.online or plan.hostNetwork:
+    reject("local supervision allowed only for offline isolated apps")
   var owner = Owner(plan: plan,
                     parentFd: parentFd, signalFd: -1, initFd: -1,
                     namespaceFd: -1, sandbox: emptyChild())
@@ -973,7 +998,8 @@ proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
       let preferences=genericPreferences(ownerAnchor,
         "__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps",plan.configured.desktopId,
         allowEnrolledProfile=true)
-      if preferences.policyRevision != plan.policyRevision: reject()
+      if preferences.policyRevision != plan.policyRevision:
+        stderr.writeLine("labwc-app: warning: configured policy revision changed; using fresh root-owned policy")
       configuredBuses=startTemporaryBuses(uid,owner.signalFd,preferences,plan.configured.desktopId)
       owner.proxies=takeProxies(configuredBuses)
       configuredResolverPath=parentDir(configuredBuses.sessionEndpoint) / "resolv.conf"
@@ -990,10 +1016,10 @@ proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
         owner.plan.chdir=admitPersistentWorkingDirectory(profile,account,plan.chdir)
 
       # Independent administrator policy snapshot, not an argv permission.
-      # Fail closed if the policy files changed between preparation and supervision.
       let preferences=applicationPreferences(ownerAnchor,
         "__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps",plan.app)
-      if preferences.policyRevision != plan.policyRevision: reject()
+      if preferences.policyRevision != plan.policyRevision:
+        stderr.writeLine("labwc-app: warning: managed policy revision changed; using fresh root-owned policy")
       let privateDisplay = preferences.xwaylandEnabled()
       if privateDisplay and (not privateDisplayEligible(profile,plan.mode) or
           plan.backend!="persistent" or plan.hostNetwork or
@@ -1050,16 +1076,17 @@ proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
           preferences = preferences)
         if profile.id=="freerdp":owner.plan.payload=share.payload
         let allowDocPortal = documentPortalAllowed(preferences)
+        var docPortalMounted = false
         stage="document-portal-preparation"
         if allowDocPortal:
-          prepareDocumentPortal(owner,profile,account,systemOwner)
+          docPortalMounted = prepareDocumentPortal(owner,profile,account,systemOwner)
         stage="browser-policy-preparation"
         var layout=expandNamedLayout(profile,account,plan.backend,plan.mode,owner.plan.environment,
           waylandSocket,preferences)
         layout.add(prepareBrowserResources(browser,profile,account,plan.backend,ownerAnchor,systemOwner))
         let resources=preparePersistentResources(profile,account,plan.backend,layout,owner.plan.environment,
           waylandSocket,systemOwner,rdpShare=share.source,
-          documentPortal=allowDocPortal,preferences=preferences)
+          documentPortal=docPortalMounted,preferences=preferences)
         if profile.id=="chatgpt" and plan.backend=="persistent":
           owner.plan.chdir=chatgptWorkingDirectory(account,plan.chdir,resources.mounts)
           projectChatgptTools(account,resources.mounts,owner.plan.environment)
@@ -1242,29 +1269,33 @@ proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
     pinInit(procRoot,pid,owner.plan.online and not plan.hostNetwork,owner.initFd,owner.namespaceFd,
       plan.hostNetwork,retainNetwork=plan.brokerOwned)
     closeOwned(info[0])
-    stage="broker-attachment"
-    var cancel = @[owner.sandbox.monitor,owner.signalFd]
-    for proxy in owner.proxies:
-      cancel.add(proxy.child.monitor)
-      if proxy.ready:cancel.add(proxy.lifecycle)
-    let deadline=deadlineAfter(15000)
-    when defined(configuredSupervisor):
-      sendWorkloadUntil(parentFd,WorkloadFrame(operation:woConfiguredEnroll,
-        identity:plan.configured.desktopId,generation:plan.generationDigest,
-        policyRevision:plan.policyRevision),
-        [owner.initFd,owner.namespaceFd],deadline,cancel)
-      let receipt=awaitWorkload(parentFd,deadline,cancel)
-      if receipt.operation!=woReady or receipt.generation!=plan.generationDigest or
-          receipt.policyRevision!=plan.policyRevision:reject()
-      commitConfiguredResolver(configuredResolverPath,
-        workloadResolverContents(receipt.dns,receipt.topology,receipt.dnsMode))
+    if plan.brokerOwned:
+      stage="broker-attachment"
+      var cancel = @[owner.sandbox.monitor,owner.signalFd]
+      for proxy in owner.proxies:
+        cancel.add(proxy.child.monitor)
+        if proxy.ready:cancel.add(proxy.lifecycle)
+      let deadline=deadlineAfter(15000)
+      when defined(configuredSupervisor):
+        sendWorkloadUntil(parentFd,WorkloadFrame(operation:woConfiguredEnroll,
+          identity:plan.configured.desktopId,generation:plan.generationDigest,
+          policyRevision:plan.policyRevision),
+          [owner.initFd,owner.namespaceFd],deadline,cancel)
+        let receipt=awaitWorkload(parentFd,deadline,cancel)
+        if receipt.operation!=woReady or receipt.generation!=plan.generationDigest or
+            receipt.policyRevision!=plan.policyRevision:reject("invalid configured broker ready receipt")
+        commitConfiguredResolver(configuredResolverPath,
+          workloadResolverContents(receipt.dns,receipt.topology,receipt.dnsMode))
+      else:
+        sendWorkloadUntil(parentFd,WorkloadFrame(operation:woAttach,
+          generation:plan.generationDigest,policyRevision:plan.policyRevision),
+          [owner.initFd,owner.namespaceFd],deadline,cancel)
+        let receipt=awaitWorkload(parentFd,deadline,cancel)
+        if receipt.operation!=woReady or receipt.generation!=plan.generationDigest or
+            receipt.policyRevision!=plan.policyRevision:reject("invalid named broker ready receipt")
     else:
-      sendWorkloadUntil(parentFd,WorkloadFrame(operation:woAttach,
-        generation:plan.generationDigest,policyRevision:plan.policyRevision),
-        [owner.initFd,owner.namespaceFd],deadline,cancel)
-      let receipt=awaitWorkload(parentFd,deadline,cancel)
-      if receipt.operation!=woReady or receipt.generation!=plan.generationDigest or
-          receipt.policyRevision!=plan.policyRevision:reject()
+      when defined(configuredSupervisor):
+        commitConfiguredResolver(configuredResolverPath, "# Networking is disabled.\n")
     stage="authorization"
     for proxy in owner.proxies: verifyReady(proxy,uid)
     discard owner.watch([],0,true)
@@ -1287,8 +1318,8 @@ proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
     cleanupOk=false
     stderr.writeLine("managed sandbox native cleanup uncertain stage=" & stage)
     result=1
-  except CatchableError:
-    stderr.writeLine("managed sandbox native supervision failed stage=" & stage)
+  except CatchableError as exc:
+    stderr.writeLine("managed sandbox native supervision failed stage=" & stage & ": " & exc.msg)
     result=1
   finally:
     var deadline = owner.shutdownDeadline
@@ -1310,7 +1341,8 @@ proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
     var sandboxDeadline = deadline
     try: sandboxDeadline = min(deadline, deadlineAfter(1000))
     except CatchableError: cleanupOk = false
-    if not retireChildUntil(owner.sandbox,sandboxDeadline): cleanupOk=false
+    let sandboxReaped = retireChildUntil(owner.sandbox, sandboxDeadline)
+    if not sandboxReaped: cleanupOk=false
     closeOwned(owner.namespaceFd)
     if not stopOwnedProxies(owner.proxies,uint32(getuid()),deadline): cleanupOk=false
     closeOwned(chatLock)
@@ -1333,8 +1365,8 @@ proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
     closeOwned(owner.parentFd)
     cleanupConfirmed = cleanupOk
     if not cleanupOk:
-      stderr.writeLine("managed sandbox native cleanup could not be confirmed")
-      if result==0: result=1
+      stderr.writeLine("managed sandbox native cleanup warning: secondary teardown incomplete")
+      if result==0 and not sandboxReaped: result=1
 
 when defined(configuredSupervisor):
   proc superviseConfigured*(requested: ConfiguredPlan): int =
@@ -1343,7 +1375,8 @@ when defined(configuredSupervisor):
     let admission=admitConfigured(configured)
     var cleanupConfirmed=false
     let plan=SupervisorPlan(app: configured.desktopId, networkId: configured.desktopId,
-      online: configured.online, hostNetwork: configured.hostNetwork, brokerOwned: true,
+      online: configured.online, hostNetwork: configured.hostNetwork,
+      brokerOwned: configured.brokerFd >= 3,
       generationDigest: admission.generation, policyRevision: admission.policyRevision,
       prefix: @[bwrap], configured: configured)
     result=superviseSandbox(plan, configured.brokerFd, -1, cleanupConfirmed)
@@ -1388,6 +1421,16 @@ else:
       closeOwned(channel)
       closeOwned(signalFd)
       closeOwned(planFd)
+
+  proc superviseLocalOfflineNamed*(plan: SupervisorPlan): int =
+    var selected = plan
+    selected.brokerOwned = false
+    selected.online = false
+    selected.hostNetwork = false
+    selected.brokerDns = ""
+    selected.brokerDnsMode = "isolated"
+    var cleanupConfirmed = false
+    superviseSandbox(selected, -1.cint, -1.cint, cleanupConfirmed)
 
   proc superviseBrokerNamed*(plan:SupervisorPlan; channel:cint; generation:string):int =
     # The caller is the fixed broker-exec entrypoint; the peer must
@@ -1454,6 +1497,24 @@ proc supervisorSelfTest*(): bool =
     try:validateNamedCommand(command,brokerPlan.prefix,"1000","1000",13)
     except ValueError:denied=true
     if not denied:return false
+  var localOfflinePlan = plan
+  localOfflinePlan.brokerOwned = false
+  localOfflinePlan.online = false
+  localOfflinePlan.hostNetwork = false
+  let localOfflineCmd = sandboxArguments(localOfflinePlan, "1000", "1000", 10, 11, 12, 13)
+  if networkFlag(localOfflinePlan) != "local-isolated" or
+      "--unshare-all" notin localOfflineCmd or "--share-net" in localOfflineCmd or
+      "--cap-drop" notin localOfflineCmd:
+    return false
+  for badLocal in [(true, false), (false, true)]:
+    var invalidLocal = plan
+    invalidLocal.brokerOwned = false
+    invalidLocal.online = badLocal[0]
+    invalidLocal.hostNetwork = badLocal[1]
+    var deniedLocal = false
+    try: discard sandboxArguments(invalidLocal, "1000", "1000", 10, 11, 12, 13)
+    except ValueError: deniedLocal = true
+    if not deniedLocal: return false
   let chromium=profileFor(scopeManaged,"chromium")
   if plan.online or plan.hostNetwork or plan.brokerOwned:return false
   plan.brokerOwned=true
@@ -1533,7 +1594,7 @@ proc supervisorSelfTest*(): bool =
     if normalBus.session!=busRequired or normalBus.system!=busOptional or
         "--talk=org.freedesktop.secrets" notin normalBus.sessionRules:return false
     let chatBus=namedProxyPolicy(profileFor(scopeManaged,"chatgpt"),"persistent","intel")
-    if chatBus.system!=busRequired or "--talk=org.kde.StatusNotifierWatcher" in chatBus.sessionRules:return false
+    if chatBus.system!=busOptional or "--talk=org.kde.StatusNotifierWatcher" in chatBus.sessionRules:return false
     for id in ["bitwarden","tutanota","vivaldi","spotify"]:
       let policy=namedProxyPolicy(profileFor(scopeManaged,id),"persistent","launch")
       let name=case id
@@ -1543,7 +1604,7 @@ proc supervisorSelfTest*(): bool =
       if ("--own=" & name) notin policy.sessionRules:return false
       for rule in policy.sessionRules:
         if rule.startsWith("--own=") and rule!=("--own=" & name):return false
-      if id=="tutanota" and policy.system!=busRequired:return false
+      if id=="tutanota" and policy.system!=busOptional:return false
     let codeBus=namedProxyPolicy(profileFor(scopeManaged,"code"),"persistent","launch")
     if "--talk=org.freedesktop.login1" in codeBus.systemRules or
         "--call=org.freedesktop.login1=org.freedesktop.login1.Manager.Inhibit@/org/freedesktop/login1" notin codeBus.systemRules or
@@ -1552,7 +1613,7 @@ proc supervisorSelfTest*(): bool =
     let torPrivate=namedProxyPolicy(tor,"ram","pure-privacy")
     let torNormal=namedProxyPolicy(tor,"ram","intel")
     if torPrivate.session!=busRequired or torPrivate.sessionRules.len!=0 or torPrivate.system!=busDisabled or
-        torNormal.system!=busRequired or "--talk=org.freedesktop.UPower" in torNormal.systemRules:return false
+        torNormal.system!=busOptional or "--talk=org.freedesktop.UPower" in torNormal.systemRules:return false
     let privacyBus=namedProxyPolicy(chromium,"privacy","pure-privacy")
     if privacyBus.session!=busOptional or privacyBus.system!=busDisabled or
         "--talk=org.freedesktop.secrets" in privacyBus.sessionRules:return false

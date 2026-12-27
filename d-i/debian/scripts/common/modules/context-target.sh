@@ -527,7 +527,7 @@ installer_cuda_key_fingerprint_matches() (
 
 installer_cuda_validate_key() (
   target=$1; work=$2; input=$3
-  offline_apt_key_size_valid "$input" || exit 1
+  installer_key_size_valid "$input" || exit 1
   IFS= read -r header <"$input" || exit 1
   [ "$header" = '-----BEGIN PGP PUBLIC KEY BLOCK-----' ] || exit 1
   # Display without importing into a trust database. Both base closures
@@ -541,7 +541,7 @@ installer_cuda_validate_key() (
 )
 
 # Optional preparation, shared by initial pkgsel and later CUDA repair.
-# Every cache candidate is inspected against the authored fingerprint.
+# Every candidate is inspected against the authored fingerprint.
 # No apt-key, additional package install, global crypto policy or APT
 # transaction is needed for this acquisition.
 installer_cuda_prepare_key() (
@@ -556,16 +556,7 @@ installer_cuda_prepare_key() (
     [ -f "$key" ] && [ ! -L "$key" ] &&
       [ "$(installer_metadata_value "$key" links)" = 1 ] || exit 1
   fi
-  mode=$(source_installation_mode_effective) || exit 1
-  case "$mode" in
-    online) origins='network cache' ;;
-    prefer-offline) origins='cache network' ;;
-    offline) origins=cache ;;
-    *) exit 1 ;;
-  esac
   repository=$(installer_cuda_repository_url) || exit 1
-  fingerprint=$(installer_cuda_key_fingerprint) || exit 1
-  hint=cuda-legacy-key-$(printf '%s' "$fingerprint" | tr A-F a-f) || exit 1
   install -d -m 0755 "${key%/*}" || exit 1
   work=$(mktemp -d "${key%/*}/.cuda-legacy-key.XXXXXX") || exit 1
   retained=false
@@ -584,41 +575,27 @@ installer_cuda_prepare_key() (
       case "$status" in 76|129|130|137|143) retained=true; exit "$status" ;; esac
     fi
   fi
-  for origin in $origins; do
-    rm -f "$work/key.asc" || exit 1
-    status=0
-    case "$origin" in
-      cache) installer_artifact_hint_candidate "$hint" "$work/key.asc" 32768 || status=$? ;;
-      network) TARGET_ROOT="$target" offline_apt_target_https_key \
-        "${repository}3bf863cc.pub" "$work/key.asc" 20 8 || status=$? ;;
-    esac
-    case "$status" in
-      0) ;;
-      76|129|130|137|143) retained=true; exit "$status" ;;
-      *) continue ;;
-    esac
-    if installer_cuda_validate_key "$target" "$work" "$work/key.asc"; then
-      :
-    else
-      status=$?
-      case "$status" in 76|129|130|137|143) retained=true; exit "$status" ;; esac
-      installer_warn "CUDA legacy: rejected $origin key candidate (format or fingerprint)" || :
-      continue
-    fi
-    if [ "$origin" = network ]; then
-      if sum=$(source_sha256 <"$work/key.asc") &&
-         installer_artifact_hint_publish "$hint" "${sum%% *}" "$work/key.asc" 32768; then
-        :
-      else
-        installer_info 'CUDA legacy: optional persistent key cache unavailable' || :
-      fi
-    fi
-    installer_apt_safe_path "$key" || exit 1
-    chmod 0644 "$work/key.asc" && mv -fT -- "$work/key.asc" "$key" || exit 1
-    installer_info "CUDA legacy: staged fingerprint-checked key source=$origin" || :
-    exit 0
-  done
-  exit 1
+  rm -f "$work/key.asc" || exit 1
+  status=0
+  TARGET_ROOT="$target" installer_target_https_key \
+    "${repository}3bf863cc.pub" "$work/key.asc" 20 8 || status=$?
+  case "$status" in
+    0) ;;
+    76|129|130|137|143) retained=true; exit "$status" ;;
+    *) exit 1 ;;
+  esac
+  if installer_cuda_validate_key "$target" "$work" "$work/key.asc"; then
+    :
+  else
+    status=$?
+    case "$status" in 76|129|130|137|143) retained=true; exit "$status" ;; esac
+    installer_warn 'CUDA legacy: rejected network key candidate (format or fingerprint)' || :
+    exit 1
+  fi
+  installer_apt_safe_path "$key" || exit 1
+  chmod 0644 "$work/key.asc" && mv -fT -- "$work/key.asc" "$key" || exit 1
+  installer_info 'CUDA legacy: staged fingerprint-checked key source=network' || :
+  exit 0
 )
 
 # Reuse the exact variant staged by the common publisher. Never accept a
@@ -910,12 +887,6 @@ installer_cuda_refresh_target_apt() (
       "Dir::Etc::preferencesparts \"$refresh_parts_path\";"
     printf 'Dir::Etc::sourcelist "%s";\n' "$refresh_source_path"
   } >"$refresh_config" || exit "$?"
-  # A private APT_CONFIG intentionally excludes normal fragments. In offline
-  # mode it must explicitly inherit the current local-only acquire transport.
-  cuda_mode=$(source_installation_mode_effective) || exit 1
-  if [ "$cuda_mode" = offline ]; then
-    installer_offline_apt_render_config "$target" >>"$refresh_config" || exit "$?"
-  fi
   chmod 0600 "$refresh_config" || exit "$?"
   installer_warn 'CUDA-legacy ONLY: signature or metadata-date rejection is non-fatal by explicit class selection; HTTPS and package checksums remain enabled'
   # APT reads configuration fragments before it applies command-line options.

@@ -161,20 +161,9 @@ def verify_public(upstreams: list[dict], ca_file: str = PUBLIC_CA) -> None:
 
 
 def verify_public_for_installation(upstreams: list[dict], mode: str) -> None:
-    if mode == 'online':
-        verify_public(upstreams)
-        return
-    if mode not in ('offline', 'prefer-offline'):
+    if mode != 'online':
         raise ValueError('invalid installation mode')
-    # No socket, resolver or HTTP access is needed to validate cached trust
-    # material. Runtime Stubby still requires authenticated TLS and the
-    # native broker must qualify its actual upstream before admission.
-    pem = read_owned(Path(PUBLIC_CA), 2 * 1024 * 1024).decode('ascii')
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_verify_locations(cadata=pem)
-    if not context.get_ca_certs():
-        raise ValueError('public DNS CA bundle contains no trust anchors')
-    print('event=stubby-upstream status=local-trust-verified peer-authentication=deferred-to-runtime', flush=True)
+    verify_public(upstreams)
 
 
 def render(template: str, values: dict[str, str], upstreams: list[dict]) -> bytes:
@@ -372,7 +361,7 @@ def initialize_native_network(source: Path, raw_map: bytes, ca_input: str, *, mo
     import ctypes
     import subprocess
 
-    if mode not in ('online', 'prefer-offline', 'offline'):
+    if mode != 'online':
         raise ValueError('invalid installation mode')
     destination = DNS_POLICY_OUTPUT.parent
     directory(destination.parent)
@@ -484,7 +473,7 @@ def initialize_native_network(source: Path, raw_map: bytes, ca_input: str, *, mo
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2 or argv[0] != '--installation-mode' or argv[1] not in ('online', 'prefer-offline', 'offline'):
+    if len(argv) < 2 or argv[0] != '--installation-mode' or argv[1] != 'online':
         raise ValueError('explicit valid installation mode is required')
     mode, argv = argv[1], argv[2:]
     if len(argv) == 4 and argv[0] == '--fresh-network':

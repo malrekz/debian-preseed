@@ -245,7 +245,6 @@ hook_resolve_install_disk() {
   explicit_install_disk=${DEV_INSTALL_DISK:-}
   installer_resolve_install_target_defaults
   hook_storage_probe_settle
-  # Disk authorization must be able to identify reserved cache/secrets media.
   # BusyBox blkid lacks -p -o export, so verify util-linux blkid capability.
   hook_ensure_util_linux_blkid
   storage_class=$(hook_selected_storage_class)
@@ -255,8 +254,7 @@ hook_resolve_install_disk() {
   # internal SATA targets. Prefer NVMe-only candidates first when an eligible
   # internal NVMe exists (avoiding ambiguity with secondary SATA data drives),
   # but keep the full normalized candidate set when the only NVMe present is
-  # reserved DEBIAN_CACHE/DEBIAN_SECRETS or external media and the real install
-  # disk is SATA (/dev/sd*).
+  # external removable media and the real install disk is SATA (/dev/sd*).
   detected_disk=
   if [ "$storage_class" = nvme ] && [ -z "$explicit_install_disk" ]; then
     nvme_candidates=$(hook_nvme_install_disk_candidates "$disk_candidates")

@@ -6,8 +6,8 @@ from std/unicode import validateUtf8
 import native_app_capabilities, native_app_plan, native_family_arguments
 import native_help_contract
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError, "named sandbox payload rejected")
+proc reject(reason = "named sandbox payload rejected") {.noreturn.} =
+  raise newException(ValueError, reason)
 
 proc parseMode(value: string): LaunchMode =
   case value
@@ -62,10 +62,11 @@ proc admitOrdinaryNamed(app, modeName, backendName, networkId, networkFlag: stri
       if app notin ["agenda", "calix"]: reject()
       backendDirect
     else: reject()
-  if networkFlag notin ["broker-host","broker-private","broker-isolated"] or payload.len == 0: reject()
-  let online = networkFlag != "broker-isolated"
+  if networkFlag notin ["broker-host","broker-private","broker-isolated","local-isolated"] or payload.len == 0:
+    reject("invalid sandbox network flag or empty payload")
+  let online = networkFlag notin ["broker-isolated", "local-isolated"]
   let profile = profileFor(scopeManaged, app)
-  if networkId != profile.id: reject()
+  if networkId != profile.id: reject("network identity mismatch")
   # Ordinary named workloads consume only the broker-selected topology and
   # approved executable, not an app-local proxy-session or tunnel prefix.
   let index = 0
@@ -79,14 +80,16 @@ proc admitOrdinaryNamed(app, modeName, backendName, networkId, networkFlag: stri
   let plan = buildLaunchPlan(scopeManaged, app, mode, context,
     hasGraphicsPolicy = hasGraphics, graphicsPolicy = graphics)
   if selectedBackend(plan) != backend or selectedExecutable(plan) != payload[index]:
-    reject()
+    reject("sandbox backend or executable mismatch")
   if online:
     if backend == backendDirect:
-      if selectedNetwork(plan) notin {networkLeaseRequired, networkDelegated}: reject()
+      if selectedNetwork(plan) notin {networkLeaseRequired, networkDelegated}:
+        reject("online direct sandbox requires delegated or leased network")
     elif selectedNetwork(plan) != networkLeaseRequired or
-        selectedNetworkId(plan) != networkId: reject()
-  elif backend != backendDirect and selectedNetwork(plan) != networkOffline:
-    reject()
+        selectedNetworkId(plan) != networkId:
+      reject("online sandbox requires broker network lease")
+  elif selectedNetwork(plan) != networkOffline:
+    reject("offline sandbox requires offline network plan")
   (plan, index)
 
 proc prepareNamedRendererArguments*(app, modeName, backendName, networkId, networkFlag: string;

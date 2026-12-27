@@ -98,76 +98,47 @@ if [ "$id" = hook-finish-99reboot ]; then
     grep -Fqx "${hook##*/}" "$LC_STATE/finish-hooks.list" || installer_lifecycle_abort 125 "$id" 'finish hook inventory changed'
   done
 fi
-# Establish the next native index set before apt-setup's first generator or
-# finish-install's package operations, never while an APT child is active.
-guard_mode=$(source_installation_mode_effective) ||
-  installer_lifecycle_abort 125 "$id" 'invalid frozen installation mode'
-# A selected personal generation has its own lifecycle. Never run the
-# selected installer's APT, pkgsel or late provisioning against that image.
-recovery=false
-recovery_action=
-if [ -e "$LC_STATE/deployment-personal.selected" ] || [ -L "$LC_STATE/deployment-personal.selected" ]; then
-  recovery=true
+# When a USB snapshot was restored immediately after partitioning, skip base
+# bootstrap, APT setup, pkgsel, late_command provisioning, and APT/GPU cleanup
+# hooks, and run fresh-install identity + bootloader finalization during
+# grub-installer.postinst.
+snapshot_restored=false
+if [ -f "$LC_STATE/usb-snapshot.restored" ] && [ ! -L "$LC_STATE/usb-snapshot.restored" ]; then
+  snapshot_restored=true
   case "$id" in
-    hook-component-bootstrap-base.postinst) recovery_action=restore ;;
-    hook-component-apt-setup-udeb.postinst|hook-component-pkgsel.postinst) recovery_action=verify ;;
-    hook-component-grub-installer.postinst) recovery_action=boot ;;
-    hook-finish-00-installer-guard|hook-finish-07preseed|hook-finish-94zz-05-external-storage|hook-finish-94zz-10-normalize-finish|hook-finish-94zz-40-deployment-inventory|hook-finish-94zz-99-archive-logs|hook-finish-95umount|hook-finish-99reboot) ;;
-    hook-finish-*) recovery_action=preserve ;;
+    hook-component-bootstrap-base.postinst|hook-component-apt-setup-udeb.postinst|hook-component-pkgsel.postinst)
+      printf '[usb-snapshot] skipping %s (target restored from USB snapshot)\n' "$id" >&2
+      installer_lifecycle_complete
+      trap - 0
+      exit 0
+      ;;
+    hook-finish-07preseed)
+      printf '[usb-snapshot] skipping late_command provisioning (target restored from USB snapshot)\n' >&2
+      : >"$LC_STATE/late.done"
+      installer_lifecycle_complete
+      trap - 0
+      exit 0
+      ;;
+    hook-finish-09-cuda-legacy-cleanup|hook-finish-10-nvidia-legacy-cleanup|hook-finish-94zz-20-normalize-apt|hook-finish-94zz-30-custom-apt|hook-finish-94zz-40-usb-snapshot)
+      printf '[usb-snapshot] skipping %s on restored target\n' "$id" >&2
+      installer_lifecycle_complete
+      trap - 0
+      exit 0
+      ;;
+    hook-component-grub-installer.postinst)
+      printf '[usb-snapshot] finalizing restored target identity, initramfs, and GRUB/EFI\n' >&2
+      . "$runtime/bootstrap/common-lib.sh" ||
+        installer_lifecycle_abort 125 "$id" 'cannot load USB snapshot finalization owner'
+      if installer_usb_snapshot_finalize_restored_target; then
+        installer_lifecycle_complete
+        trap - 0
+        exit 0
+      else
+        finalize_rc=$?
+        installer_lifecycle_abort "$finalize_rc" "$id" 'USB snapshot target finalization failed'
+      fi
+      ;;
   esac
-fi
-# Prepare keys once at their native import waypoint on ordinary installation.
-# External capture is optional; network-enabled misses retain original answers.
-if [ "$recovery" = false ] && [ "$id" = hook-component-apt-setup-udeb.postinst ]; then
-  . "$runtime/bootstrap/common-lib.sh" ||
-    installer_lifecycle_abort 125 "$id" 'cannot load APT key acquisition owner'
-  installer_load_data_env "$DIR_INSTALLER_ENV/host.env" ||
-    installer_lifecycle_abort 125 "$id" 'cannot load APT key acquisition policy'
-  if [ "$guard_mode" = offline ]; then
-    installer_offline_apply_repository_keys ||
-      installer_lifecycle_abort 125 "$id" 'required offline repository keys unavailable'
-  else
-    if installer_offline_stage_repository_keys "$guard_mode"; then
-      installer_offline_apply_repository_keys ||
-        installer_lifecycle_abort 125 "$id" 'cannot apply prepared repository keys'
-    else
-      key_status=$?
-      case "$key_status" in
-        76|129|130|137|143)
-          installer_lifecycle_abort "$key_status" "$id" 'APT key preparation interrupted' ;;
-      esac
-      installer_warn 'optional APT key preparation unavailable; using original repository key URLs'
-    fi
-  fi
-fi
-if [ "$recovery" = false ] && [ "$guard_mode" = offline ]; then
-  replay_phase=
-  case "$id" in
-    hook-component-apt-setup-udeb.postinst) replay_phase=pre-pkgsel ;;
-    hook-component-finish-install.postinst) replay_phase=finish ;;
-  esac
-  if [ -n "$replay_phase" ]; then
-    . "$runtime/bootstrap/common-lib.sh" ||
-      installer_lifecycle_abort 125 "$id" 'cannot load offline APT replay owner'
-    installer_load_data_env "$DIR_INSTALLER_ENV/host.env" ||
-      installer_lifecycle_abort 125 "$id" 'cannot load offline APT target policy'
-    installer_offline_apt_activate_phase "$TARGET_ROOT" "$replay_phase" ||
-      installer_lifecycle_abort 125 "$id" 'cannot activate the required offline APT phase'
-  fi
-fi
-# Optional read-only package evidence brackets the real native component.
-# Isolate library variables and traps from the lifecycle supervisor. No
-# metadata failure can authorize skipping pkgsel or synthesize completion.
-guard_pkgsel_capture() (
-  trap - 0
-  [ -r "$DIR_INSTALLER_ENV/host.env" ] || exit 0
-  . "$runtime/bootstrap/common-lib.sh" || exit 1
-  installer_load_data_env "$DIR_INSTALLER_ENV/host.env" || exit 1
-  installer_deployment_pkgsel_capture "$1"
-)
-if [ "$recovery" = false ] && [ "$id" = hook-component-pkgsel.postinst ] && [ "$guard_mode" != offline ]; then
-  printf '%s\n' '[pkgsel] collecting optional pre-install package inventory' >&2
-  guard_pkgsel_capture before || printf '%s\n' 'optional pre-pkgsel package inventory unavailable' >&2
 fi
 if [ "$id" = hook-component-pkgsel.postinst ]; then
   # Use d-i logging, never the debconf reply channel.
@@ -229,7 +200,7 @@ guard_component_stderr_flush() {
 }
 # Verify mounted target preconditions before native grub-installer runs so a
 # missing target mount or absent /target/run directory produces a clear cause.
-if [ "$recovery" = false ] && [ "$id" = hook-component-grub-installer.postinst ]; then
+if [ "$snapshot_restored" = false ] && [ "$id" = hook-component-grub-installer.postinst ]; then
   if [ -n "${TARGET_ROOT:-}" ] && [ "$TARGET_ROOT" != / ]; then
     awk -v p="$TARGET_ROOT" '$2==p {found=1} END {exit !found}' /proc/mounts ||
       installer_lifecycle_abort 125 "$id" "target root is not mounted before grub-installer: ${TARGET_ROOT}"
@@ -250,15 +221,7 @@ command -v installer_failure_guard_arm >/dev/null 2>&1 || {
   guard_component_log 'incompatible bootstrap lifecycle: missing component guard'
   installer_lifecycle_abort 125 "$id" 'bootstrap lifecycle lacks the required native component guard'
 }
-if [ -n "$recovery_action" ]; then
-  script=$runtime/bootstrap/personal-recovery.sh
-  [ -f "$script" ] && [ -x "$script" ] && [ ! -L "$script" ] ||
-    installer_lifecycle_abort 125 "$id" 'missing exact personal recovery phase owner'
-  set -- "$recovery_action"
-  guard_component_log "starting supervised personal recovery: $recovery_action"
-else
-  guard_component_log 'starting supervised native component'
-fi
+guard_component_log 'starting supervised native component'
 guard_stderr=
 case "$id" in
   hook-component-*)
@@ -278,13 +241,6 @@ guard_component_log "native component returned status=$rc"
 guard_component_stderr_flush "$guard_stderr" "$rc"
 if [ "$id" = hook-component-pkgsel.postinst ]; then
   printf '[pkgsel] native package-selection component returned status=%s\n' "$rc" >&2
-fi
-if [ "$recovery" = false ] && [ "$id" = hook-component-pkgsel.postinst ] && [ "$rc" -eq 0 ]; then
-  # Package retirement is deferred until the complete late-provider request ledger.
-  if [ "$guard_mode" != offline ]; then
-    printf '%s\n' '[pkgsel] collecting optional post-install package inventory' >&2
-    guard_pkgsel_capture after || printf '%s\n' 'optional post-pkgsel package inventory unavailable' >&2
-  fi
 fi
 case "$id:$rc" in
   hook-finish-99reboot:11)

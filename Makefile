@@ -1,7 +1,7 @@
 PYTHON ?= python3
 .DEFAULT_GOAL := build
 
-.PHONY: build offline profile check check-perl test test-bootstrap test-debconf test-cuda audit validate themes test-isolation post-change-check static-check validate-runtime
+.PHONY: build profile check check-perl test test-bootstrap test-debconf test-cuda audit validate themes test-isolation post-change-check static-check validate-runtime
 
 # Check before unittest discovery, including newly added test modules.
 test-isolation:
@@ -10,10 +10,6 @@ test-isolation:
 check check-perl test test-bootstrap test-debconf test-cuda audit validate validate-runtime: test-isolation
 build:
 	$(PYTHON) -B tools/build.py
-
-# Independent bundle: public metadata only; normal products remain untouched.
-offline:
-	$(PYTHON) -I -B tools/offline.py
 
 # Authored profile generation only; templates and candidate contracts are data.
 profile:

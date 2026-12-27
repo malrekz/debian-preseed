@@ -72,18 +72,32 @@ class LauncherSynchronizationTests(unittest.TestCase):
         self.desktop.write_text('[Desktop Entry]\nName=Code\nType=Application\n')
 
     def test_tor_actions_follow_target_gpu_availability_and_keep_anom(self):
-        config = next(item for item in self.launcher.APP_CONFIG if item['action_app'] == 'tor-browser')
+        wrapper = load_script(
+            SHARED / 'usr/local/libexec/labwc-wrap-desktop-files',
+            'tested_labwc_wrap_desktop_files_tor',
+        )
         source = payload_read_text(SHARED / 'usr/local/share/applications/tor-browser.desktop')
         self.assertNotIn('nvidia', source.lower())
+        self.assertIn('[Desktop Action Normal]', source)
         for intel, nvidia in ((False, False), (True, False), (False, True), (True, True)):
             with self.subTest(intel=intel, nvidia=nvidia):
+                gpu_actions = tuple(
+                    action for action, ok in (
+                        ('IntelAccelerated', intel),
+                        ('NvidiaAccelerated', nvidia),
+                    ) if ok
+                )
+                allowed = frozenset({'Launch', 'Normal', 'ANOM', 'PurePrivacy', *gpu_actions})
+                rendered = wrapper.rewrite_desktop(
+                    source,
+                    name='tor-browser.desktop',
+                    actions=gpu_actions,
+                    allowed_actions=allowed,
+                )
                 parser = self.launcher.configparser.ConfigParser(interpolation=None)
                 parser.optionxform = str
-                parser.read_string(source)
-                self.launcher.add_actions(parser, 'tor-browser', config['field_code'],
-                    self.launcher.available_actions(config['actions'], {'intel': intel, 'nvidia': nvidia}),
-                    config['policy_actions'])
-                expected = ['ANOM']
+                parser.read_string(rendered)
+                expected = ['ANOM', 'Launch', 'Normal']
                 if intel:
                     expected.append('IntelAccelerated')
                 if nvidia:
@@ -91,16 +105,18 @@ class LauncherSynchronizationTests(unittest.TestCase):
                 self.assertEqual(parser['Desktop Entry']['Actions'], ';'.join(expected) + ';')
                 self.assertEqual(parser.has_section('Desktop Action NvidiaAccelerated'), nvidia)
                 self.assertEqual(parser.has_section('Desktop Action IntelAccelerated'), intel)
+                self.assertEqual(parser['Desktop Action Normal']['Exec'],
+                                 '/usr/local/libexec/tor-browser-run %u')
                 self.assertEqual(parser['Desktop Action ANOM']['Exec'],
-                                 '/usr/local/bin/labwc-app pure-privacy tor-browser')
+                                 '/usr/local/bin/labwc-app %k --action=ANOM --')
                 action_name = parser['Desktop Action ANOM']['Name']
                 self.assertEqual(action_name, 'ANOM (temporary state, Safest security)')
                 menu_name = parser['Desktop Entry']['Name'] + ' — ' + action_name
                 self.assertEqual(menu_name.count('Tor Browser'), 1)
-                for action, mode in (('IntelAccelerated', 'intel'), ('NvidiaAccelerated', 'nvidia')):
+                for action in ('IntelAccelerated', 'NvidiaAccelerated'):
                     if action in expected:
                         self.assertEqual(parser[f'Desktop Action {action}']['Exec'],
-                                         f'/usr/local/bin/labwc-app {mode} tor-browser %u')
+                                         f'/usr/local/bin/labwc-app %k --action={action} -- %u')
 
     def read_with_metadata(self, *, mode: int, uid: int, gid: int,
                            allow_root_group_write: bool) -> str:
@@ -1970,7 +1986,7 @@ desktop_normalize_background_directories
         self.assertIn('"GIO_USE_PORTALS": "0"', greeter)
 
         native = payload_read_text(ROOT / 'scripts/native/application/supervisor.nim')
-        self.assertIn('profile.id in ["chatgpt", "tutanota"]: busRequired', native)
+        self.assertIn('result.system = busOptional', native)
         self.assertIn('--talk=org.freedesktop.UPower', native)
 
     def test_tooling_resolves_python_when_sys_executable_is_empty(self):

@@ -51,7 +51,7 @@ dbus (send) bus=system
   interface={org.freedesktop.UPower,org.freedesktop.DBus.Properties}
   member={EnumerateDevices,GetDisplayDevice,Get,GetAll}
   peer=(name=org.freedesktop.UPower),
-dbus (receive) bus=system peer=(name=org.freedesktop.UPower),
+dbus (receive) bus=system path=/org/freedesktop/UPower{,/**} peer=(label=unconfined),
 owner @{HOME}/ r,
 owner @{HOME}/.local/{,share/} rw,
 owner @{HOME}/.local/share/tor-browser/{,**} rwkl,

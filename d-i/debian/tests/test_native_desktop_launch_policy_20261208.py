@@ -26,7 +26,8 @@ class DesktopLaunchPolicyTests(unittest.TestCase):
         self.assertEqual(
             [line.strip() for line in editor.splitlines() if 'dbus (bind)' in line],
             ['dbus (bind) bus=session name=org.labwc.DesktopAppearance,'])
-        self.assertIn('dbus (send, receive) bus=session peer=(name=org.labwc.DesktopAppearance),', editor)
+        self.assertIn('dbus (send) bus=session peer=(name=org.labwc.DesktopAppearance),', editor)
+        self.assertIn('dbus (receive) bus=session path=/org/labwc/DesktopAppearance{,/**}\n    peer=(label=labwc-appearance-native-editor),', editor)
         self.assertIn('deny network inet,', editor)
         self.assertIn('deny network inet6,', editor)
         self.assertIn('__INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/applications/org.labwc.DesktopAppearance.desktop r,', editor)
@@ -226,6 +227,36 @@ class DesktopLaunchPolicyTests(unittest.TestCase):
         capabilities = (SEED / 'scripts/native/application/capabilities.nim').read_text()
         self.assertIn('let req = if g.requestedRenderer.len > 0: g.requestedRenderer else: g.renderer', capabilities)
         self.assertIn('let req = if parts.len == 10: parts[9] else: parts[1]', capabilities)
+
+    def test_timeshift_gtk_uses_bounded_wayland_pkexec_helper_without_xwayland(self):
+        launcher = (SEED / 'hooks/target/usr/local/libexec/desktop/labwc-timeshift-gtk').read_text()
+        root_helper = (SEED / 'hooks/target/usr/local/libexec/desktop/labwc-timeshift-gtk-root').read_text()
+        policy = (SEED / 'hooks/target/usr/share/polkit-1/actions/org.labwc.timeshift-gtk.policy').read_text()
+        rules = (SEED / 'hooks/target/etc/polkit-1/rules.d/03-labwc-power.rules').read_text()
+        aa_ts = (SEED / 'hooks/target/etc/apparmor.d/common/timeshift').read_text()
+        generic_prep = (SEED / 'scripts/native/application/generic_prepare.nim').read_text()
+        dispatch = (SEED / 'scripts/native/session/dispatch.nim').read_text()
+        assets = (SEED / 'scripts/desktop/components/target-assets.sh').read_text()
+        self.assertIn('exec __INSTALLER_PATH_DIR_USR__/bin/pkexec', launcher)
+        self.assertIn('labwc-timeshift-gtk-root "$display"', launcher)
+        self.assertIn('"WAYLAND_DISPLAY": display', root_helper)
+        self.assertIn('"GDK_BACKEND": "wayland"', root_helper)
+        self.assertIn('os.execve(TIMESHIFT_GTK, [TIMESHIFT_GTK], env)', root_helper)
+        self.assertNotIn('/bin/stat', root_helper)
+        self.assertIn('<action id="org.labwc.timeshift-gtk">', policy)
+        self.assertIn('labwc-timeshift-gtk-root', policy)
+        self.assertIn('action.id === "org.labwc.timeshift-gtk"', rules)
+        self.assertIn('usr/local/libexec/labwc-timeshift-gtk', aa_ts)
+        self.assertIn('usr/local/libexec/labwc-timeshift-gtk-root', aa_ts)
+        self.assertIn('request.desktopId=="timeshift-gtk.desktop"', generic_prep)
+        self.assertIn('__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-timeshift-gtk', dispatch)
+        self.assertIn('hooks/target/usr/local/libexec/desktop/labwc-timeshift-gtk ', assets)
+        self.assertIn('hooks/target/usr/local/libexec/desktop/labwc-timeshift-gtk-root ', assets)
+        self.assertIn('hooks/target/usr/share/polkit-1/actions/org.labwc.timeshift-gtk.policy ', assets)
+        validation = (SEED / 'scripts/firstboot/04-validation.sh.tmpl').read_text()
+        self.assertIn('__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-timeshift-gtk \\', validation)
+        self.assertIn('__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-timeshift-gtk-root \\', validation)
+        self.assertIn('__INSTALLER_PATH_DIR_USR_SHARE__/polkit-1/actions/org.labwc.timeshift-gtk.policy \\', validation)
 
 
 if __name__ == '__main__':

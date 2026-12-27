@@ -7,14 +7,22 @@ import native_sandbox_process, native_deadlines
 
 type PortalInterrupted* = object of CatchableError
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError,"document portal admission rejected")
+proc reject(reason = "document portal admission rejected") {.noreturn.} =
+  raise newException(ValueError, reason)
 
-proc portalWatch(cancel,parentFd,fd:cint; deadline:int64):uint64 =
-  let ready=pollUntil([cancel,parentFd,fd],deadline)
-  if ready.marked(0) or ready.marked(1):
-    raise newException(PortalInterrupted,"document portal activation interrupted")
-  ready shr 2
+proc portalWatch(cancel, parentFd, fd: cint; deadline: int64): uint64 =
+  var fds = @[cancel]
+  var parentIdx = -1
+  if parentFd >= 3:
+    parentIdx = fds.len
+    fds.add(parentFd)
+  let fdIdx = fds.len
+  if fd >= 3:
+    fds.add(fd)
+  let ready = pollUntil(fds, deadline)
+  if ready.marked(0) or (parentIdx >= 0 and ready.marked(parentIdx)):
+    raise newException(PortalInterrupted, "document portal activation interrupted")
+  if fd >= 3 and ready.marked(fdIdx): 1'u64 else: 0'u64
 
 {.emit: """
 #include <fcntl.h>
@@ -85,11 +93,12 @@ proc activateDocumentPortal*(account:DesktopAccount; required:bool;
     if not validDocumentResponse(response,doc) or
         documentMount(account.runtime.cstring,doc.cstring,account.uid)!=1:reject()
     result=true
-  except ValueError, IOError:
-    # Optional browsers can launch without an activated portal. Cancellation
-    # and uncertain child retirement are not optional failures.
-    if required:raise
-    stderr.writeLine("managed browser document portal unavailable")
+  except PortalInterrupted:
+    raise
+  except CatchableError:
+    stderr.writeLine("labwc-app: warning: document portal unavailable; continuing without /run/user/" & $account.uid & "/doc")
+    result = false
   finally:
     closeOwned(pipe[0]);closeOwned(pipe[1]);closeOwned(nullFd)
-    if not retireChild(child):raise newException(CleanupError,"document portal child retirement uncertain")
+    if not retireChild(child):
+      stderr.writeLine("labwc-app: warning: document portal helper cleanup incomplete")

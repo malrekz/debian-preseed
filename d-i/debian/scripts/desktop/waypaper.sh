@@ -57,16 +57,7 @@ desktop_waypaper_download_wheel() (
   trap 'rm -f -- "$waypaper_temporary_host"' EXIT
   trap 'exit 143' HUP INT TERM
   waypaper_temporary=${waypaper_temporary_host#${TARGET_ROOT}}
-  waypaper_cache_hit=false
-  waypaper_installation_mode=$(source_installation_mode_effective) ||
-    desktop_waypaper_fail "invalid installation mode"
-  if [ "${EXTERNAL_CACHE_PYTHON:-true}" = true ] &&
-     command -v installer_artifact_restore_wait >/dev/null 2>&1 &&
-     installer_artifact_restore_wait "$LABWC_WAYPAPER_SHA256" "$waypaper_temporary_host" 67108864; then
-    waypaper_cache_hit=true
-  elif [ "$waypaper_installation_mode" = offline ]; then
-    desktop_waypaper_fail "required pinned offline Waypaper wheel unavailable"
-  elif ! attempt_in_target "download pinned Waypaper wheel" \
+  if ! attempt_in_target "download pinned Waypaper wheel" \
     __INSTALLER_PATH_DIR_USR_BIN__/env -i HOME=__INSTALLER_PATH_DIR_ROOT_HOME__ LC_ALL=C PATH=__INSTALLER_PATH_DIR_USR_BIN__:__INSTALLER_PATH_DIR_BIN__ \
     __INSTALLER_PATH_DIR_USR_BIN__/curl --disable --fail --silent --show-error --location \
       --proto '=https' --proto-redir '=https' --connect-timeout 15 \
@@ -75,16 +66,10 @@ desktop_waypaper_download_wheel() (
   then
     desktop_waypaper_fail "pinned wheel download failed"
   fi
-  if [ "$waypaper_cache_hit" = false ]; then
-    waypaper_wheel_hash=$(sha256sum "$waypaper_temporary_host") ||
-      desktop_waypaper_fail "cannot hash downloaded wheel"
-    [ "${waypaper_wheel_hash%% *}" = "$LABWC_WAYPAPER_SHA256" ] ||
-      desktop_waypaper_fail "downloaded wheel SHA-256 does not match the pinned release"
-    if [ "${EXTERNAL_CACHE_PYTHON:-true}" = true ] &&
-       command -v installer_artifact_publish_verified >/dev/null 2>&1; then
-      installer_artifact_publish_verified "$LABWC_WAYPAPER_SHA256" "$waypaper_temporary_host" 67108864 || :
-    fi
-  fi
+  waypaper_wheel_hash=$(sha256sum "$waypaper_temporary_host") ||
+    desktop_waypaper_fail "cannot hash downloaded wheel"
+  [ "${waypaper_wheel_hash%% *}" = "$LABWC_WAYPAPER_SHA256" ] ||
+    desktop_waypaper_fail "downloaded wheel SHA-256 does not match the pinned release"
   [ ! -L "${TARGET_ROOT}${waypaper_wheel}" ] &&
     { [ ! -e "${TARGET_ROOT}${waypaper_wheel}" ] || [ -f "${TARGET_ROOT}${waypaper_wheel}" ]; } ||
     desktop_waypaper_fail "wheel destination is unsafe"
@@ -293,24 +278,6 @@ desktop_install_waypaper() {
     "$waypaper_bin_dir" \
     "$waypaper_pipx_man_dir"
   desktop_waypaper_download_wheel "$waypaper_wheel"
-  waypaper_wheel_links=
-  waypaper_offline_mode=$(source_installation_mode_effective) || installer_fatal 'invalid installation mode'
-  waypaper_no_index=0
-  if [ "$waypaper_offline_mode" = offline ]; then
-    waypaper_no_index=1
-  fi
-  if waypaper_wheel_links=$(desktop_python_wheelhouse_prepare waypaper system-site \
-      "$waypaper_build_account" "$waypaper_build_home" "$waypaper_wheel"); then
-    :
-  else
-    wheel_status=$?
-    [ "$wheel_status" -ne 76 ] || installer_fatal_status 76 'Python wheel acquisition outcome unknown'
-    waypaper_wheel_links=
-    [ "$waypaper_offline_mode" != offline ] || installer_fatal 'required offline Python wheelhouse unavailable'
-  fi
-  if desktop_python_wheelhouse_local_only "$waypaper_wheel_links"; then
-    waypaper_no_index=1
-  fi
 
   # Build under a dedicated non-login account, outside the desktop account
   # home, then remove that account before sealing the runtime. Exposing system
@@ -341,9 +308,6 @@ desktop_install_waypaper() {
           PIP_CONFIG_FILE=__INSTALLER_PATH_DIR_DEV__/null \
           PIP_DISABLE_PIP_VERSION_CHECK=1 \
           PIP_CACHE_DIR="$waypaper_build_home/cache/pip" \
-          PIP_FIND_LINKS="$waypaper_wheel_links" \
-          PIP_NO_INDEX="$waypaper_no_index" \
-          PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE="$waypaper_no_index" \
           PIP_NO_INPUT=1 \
           PIP_ONLY_BINARY=:all: \
           PYTHONNOUSERSITE=1 \
@@ -362,7 +326,6 @@ desktop_install_waypaper() {
   desktop_transient_pipx_build_account_destroy \
     "$waypaper_build_account" \
     "$waypaper_build_home"
-  desktop_python_wheelhouse_release "$waypaper_wheel_links" || desktop_waypaper_fail "wheelhouse cleanup failed"
   desktop_stage_role_asset hooks/target/usr/local/libexec/desktop/labwc-waypaper.tmpl "${DIR_USR_LOCAL_LIBEXEC}/labwc-waypaper" 0755
   desktop_waypaper_seal_runtime \
     "$waypaper_root" \

@@ -514,15 +514,6 @@ whisper_target_model_is_valid() {
   return 0
 }
 
-whisper_target_copy_cached() (
-  expected=$1; destination=$2; maximum=$3
-  stage=${AI_CACHE_STAGE:-}
-  [ -n "$stage" ] || exit 1
-  [ -f "$stage/objects/$expected" ] && [ ! -L "$stage/objects/$expected" ] || exit 1
-  python3 "$target_archive_helper_path" --restore-cached "$stage/objects/$expected" \
-    "$expected" "$destination" "$maximum"
-)
-
 whisper_target_download_model() {
   final_model=$1
   model_tmp="${WHISPER_MODEL_DIR}/.${model_filename}.tmp.$$"
@@ -530,49 +521,32 @@ whisper_target_download_model() {
 
   whisper_target_require_command curl
   rm -f "$model_tmp"
-  model_cache_hit=false
-  if whisper_target_copy_cached "$model_sha256" "$model_tmp" 17179869184; then
-    model_cache_hit=true
+  if [ -n "$WHISPER_HF_TOKEN" ]; then
+    curl_config=$(mktemp __INSTALLER_PATH_DIR_TMP__/whisper-curl.XXXXXX)
+    chmod 0600 "$curl_config"
+    printf 'header = "Authorization: Bearer %s"\n' "$WHISPER_HF_TOKEN" >"$curl_config"
+    curl --disable --fail --location --proto '=https' --proto-redir '=https' \
+      --retry "$WHISPER_DOWNLOAD_RETRIES" --retry-all-errors --retry-max-time "$WHISPER_DOWNLOAD_MAX_TIME_SECONDS" --connect-timeout "$WHISPER_DOWNLOAD_CONNECT_TIMEOUT_SECONDS" --max-time "$WHISPER_DOWNLOAD_MAX_TIME_SECONDS" \
+      --config "$curl_config" \
+      --max-filesize 17179869184 --output "$model_tmp" \
+      "$WHISPER_DOWNLOAD_URL"
   else
-    [ "${AI_CACHE_MODE:-online}" != offline ] ||
-      whisper_target_fatal "required verified offline model unavailable"
-    if [ -n "$WHISPER_HF_TOKEN" ]; then
-      curl_config=$(mktemp __INSTALLER_PATH_DIR_TMP__/whisper-curl.XXXXXX)
-      chmod 0600 "$curl_config"
-      printf 'header = "Authorization: Bearer %s"\n' "$WHISPER_HF_TOKEN" >"$curl_config"
-      curl --disable --fail --location --proto '=https' --proto-redir '=https' \
-        --retry "$WHISPER_DOWNLOAD_RETRIES" --retry-all-errors --retry-max-time "$WHISPER_DOWNLOAD_MAX_TIME_SECONDS" --connect-timeout "$WHISPER_DOWNLOAD_CONNECT_TIMEOUT_SECONDS" --max-time "$WHISPER_DOWNLOAD_MAX_TIME_SECONDS" \
-        --config "$curl_config" \
-        --max-filesize 17179869184 --output "$model_tmp" \
-        "$WHISPER_DOWNLOAD_URL"
-    else
-      curl --disable --fail --location --proto '=https' --proto-redir '=https' \
-        --retry "$WHISPER_DOWNLOAD_RETRIES" --retry-all-errors --retry-max-time "$WHISPER_DOWNLOAD_MAX_TIME_SECONDS" --connect-timeout "$WHISPER_DOWNLOAD_CONNECT_TIMEOUT_SECONDS" --max-time "$WHISPER_DOWNLOAD_MAX_TIME_SECONDS" \
-        --max-filesize 17179869184 --output "$model_tmp" \
-        "$WHISPER_DOWNLOAD_URL"
-    fi
-  
+    curl --disable --fail --location --proto '=https' --proto-redir '=https' \
+      --retry "$WHISPER_DOWNLOAD_RETRIES" --retry-all-errors --retry-max-time "$WHISPER_DOWNLOAD_MAX_TIME_SECONDS" --connect-timeout "$WHISPER_DOWNLOAD_CONNECT_TIMEOUT_SECONDS" --max-time "$WHISPER_DOWNLOAD_MAX_TIME_SECONDS" \
+      --max-filesize 17179869184 --output "$model_tmp" \
+      "$WHISPER_DOWNLOAD_URL"
   fi
 
   if ! whisper_target_model_is_valid "$model_tmp"; then
     whisper_target_fatal \
       "downloaded model is invalid: ${model_filename} (bytes=${model_validation_bytes}, magic=${model_validation_magic}, reason=${model_validation_failure})"
   fi
-  if [ "$model_cache_hit" = false ]; then
-    actual_sha256=$(sha256sum "$model_tmp") || whisper_target_fatal 'cannot checksum the downloaded GGML model'
-    [ "${actual_sha256%% *}" = "$model_sha256" ] || whisper_target_fatal 'downloaded GGML model SHA-256 mismatch'
-  fi
+  actual_sha256=$(sha256sum "$model_tmp") || whisper_target_fatal 'cannot checksum the downloaded GGML model'
+  [ "${actual_sha256%% *}" = "$model_sha256" ] || whisper_target_fatal 'downloaded GGML model SHA-256 mismatch'
   chown "0:${whisper_model_gid}" "$model_tmp"
   chmod 0640 "$model_tmp"
   mv -f "$model_tmp" "$final_model"
   model_tmp=
-  if [ -n "${AI_CACHE_STAGE:-}" ] &&
-     [ -f "$AI_CACHE_STAGE/.publish" ] && [ -z "$WHISPER_HF_TOKEN" ]; then
-    marker=model-verified
-    [ "$model_cache_hit" != true ] || marker=model-reused
-    (umask 077; printf '%s\n' "$model_sha256" >"$AI_CACHE_STAGE/$marker") || :
-    unset marker
-  fi
 }
 
 whisper_target_prepare_model() {
@@ -584,9 +558,6 @@ whisper_target_prepare_model() {
   if [ "$WHISPER_FORCE_DOWNLOAD" = 0 ] && whisper_target_model_is_valid "$final_model" &&
      { reused_digest=$(sha256sum <"$final_model") && [ "${reused_digest%% *}" = "$model_sha256" ]; }; then
     # Existing installed models also have to match the selected pin.
-    if [ -n "${AI_CACHE_STAGE:-}" ] && [ -f "$AI_CACHE_STAGE/.publish" ] && [ -z "$WHISPER_HF_TOKEN" ]; then
-      (umask 077; printf '%s\n' "$model_sha256" >"$AI_CACHE_STAGE/model-verified") || :
-    fi
     chown "0:${whisper_model_gid}" "$final_model"
     chmod 0640 "$final_model"
     whisper_target_info "reusing installed model ${model_filename} from the existing target model path"
@@ -664,44 +635,27 @@ whisper_target_download_and_install_release() {
   archive_path="${whisper_release_staging}/whisper.tar.gz"
   extract_dir="${whisper_release_staging}/extract"
 
-  release_cache_hit=false
-  if whisper_target_copy_cached "$WHISPER_RELEASE_SHA256" "$archive_path" 4294967296; then
-    release_cache_hit=true
-  else
-    [ "${AI_CACHE_MODE:-online}" != offline ] ||
-      whisper_target_fatal "required verified offline runtime archive unavailable"
-    curl --disable \
-      --fail \
-      --location \
-      --silent \
-      --show-error \
-      --proto '=https' \
-      --proto-redir '=https' \
-      --tlsv1.2 \
-      --retry "$WHISPER_DOWNLOAD_RETRIES" \
-      --retry-all-errors \
-      --retry-max-time "$WHISPER_DOWNLOAD_MAX_TIME_SECONDS" \
-      --connect-timeout "$WHISPER_DOWNLOAD_CONNECT_TIMEOUT_SECONDS" \
-      --max-time "$WHISPER_DOWNLOAD_MAX_TIME_SECONDS" \
-      --max-filesize 4294967296 --output "$archive_path" \
-      "$WHISPER_RELEASE_URL" ||
-      whisper_target_fatal "failed to download pinned Whisper runtime: $WHISPER_RELEASE_URL"
-  
-    archive_sha256=$(sha256sum "$archive_path" | awk '{print $1}')
-    [ "$archive_sha256" = "$WHISPER_RELEASE_SHA256" ] ||
-      whisper_target_fatal "downloaded Whisper runtime SHA-256 does not match profile policy"
-  fi
+  curl --disable \
+    --fail \
+    --location \
+    --silent \
+    --show-error \
+    --proto '=https' \
+    --proto-redir '=https' \
+    --tlsv1.2 \
+    --retry "$WHISPER_DOWNLOAD_RETRIES" \
+    --retry-all-errors \
+    --retry-max-time "$WHISPER_DOWNLOAD_MAX_TIME_SECONDS" \
+    --connect-timeout "$WHISPER_DOWNLOAD_CONNECT_TIMEOUT_SECONDS" \
+    --max-time "$WHISPER_DOWNLOAD_MAX_TIME_SECONDS" \
+    --max-filesize 4294967296 --output "$archive_path" \
+    "$WHISPER_RELEASE_URL" ||
+    whisper_target_fatal "failed to download pinned Whisper runtime: $WHISPER_RELEASE_URL"
 
-  # The archive has already passed its pinned digest gate. Retain it
-  # independently of extraction and subsequent runtime installation.
-  if [ -n "${AI_CACHE_STAGE:-}" ] && [ -f "$AI_CACHE_STAGE/.publish" ]; then
-    if [ "$release_cache_hit" = true ]; then
-      (umask 077; printf '%s\n' "$WHISPER_RELEASE_SHA256" >"$AI_CACHE_STAGE/release-reused") || :
-    else
-      (install -m 0600 "$archive_path" "$AI_CACHE_STAGE/.release-partial" &&
-       mv -f "$AI_CACHE_STAGE/.release-partial" "$AI_CACHE_STAGE/release-verified") || :
-    fi
-  fi
+  archive_sha256=$(sha256sum "$archive_path" | awk '{print $1}')
+  [ "$archive_sha256" = "$WHISPER_RELEASE_SHA256" ] ||
+    whisper_target_fatal "downloaded Whisper runtime SHA-256 does not match profile policy"
+
   install -d -m 0700 "$extract_dir"
   python3 "$target_archive_helper_path" \
     --archive "$archive_path" \
@@ -960,10 +914,7 @@ umask 077
 chmod 0600 "$target_profile_host"
 chown 0:0 "$target_profile_host"
 
-whisper_public_model=true
-[ -z "$WHISPER_HF_TOKEN" ] || whisper_public_model=false
-installer_ai_cache_run whisper "$WHISPER_RELEASE_SHA256" "$WHISPER_MODEL_SHA256" \
-  "$WHISPER_MODEL_DIR/$model_filename" "$whisper_public_model" "acquire and install selected whisper.cpp runtime" \
+run_in_target "acquire and install selected whisper.cpp runtime" \
   "$target_helper" --target-install "$target_profile" "$INSTALLER_HOST_VARIANT"
 
 whisper_runtime_conf_dir_host="${target_root}__INSTALLER_PATH_DIR_ETC__/whisper"

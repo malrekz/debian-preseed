@@ -41,8 +41,6 @@ esac
   apt_install_policy_fatal "refusing to stage target APT policy into the installer root"
 
 [ -d "$TARGET" ] || exit 0
-installer_external_apt_spool_prepare "$TARGET" ||
-  installer_warn 'optional native APT archive spool unavailable; retaining ordinary APT acquisition'
 installer_apt_install_target_policy "$TARGET" bootstrap
 
 printf '[base-installer:apt-install-policy] installed %s before target package selection\n' \

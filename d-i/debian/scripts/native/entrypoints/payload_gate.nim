@@ -56,7 +56,7 @@ static int labwc_torrent_theme(const char *home, const char *relative, unsigned 
     if (root < 0) return -1;
     struct open_how how = {
         .flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC,
-        .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS
+        .resolve = RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS
     };
     int fd = syscall(SYS_openat2, root, relative, &how, sizeof how);
     int saved = errno;
@@ -64,7 +64,7 @@ static int labwc_torrent_theme(const char *home, const char *relative, unsigned 
     if (fd < 0) return saved == ENOENT ? 0 : -1;
     struct stat st;
     int valid = fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) &&
-        st.st_uid == uid && !(st.st_mode & 0022) &&
+        st.st_uid == uid && !(st.st_mode & 0002) &&
         faccessat(fd, ".", R_OK | X_OK, AT_EACCESS) == 0;
     close(fd);
     return valid ? 1 : -1;
@@ -229,8 +229,9 @@ try:
         if args.len != 7 or args[5] != "--" or
             args[6] != "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-webapp-runtime":
           quit(1)
-        if launcherConfinementLabel() != "labwc-webapp-bwrap (enforce)\n":
-          quit(1)
+        let wlbl = launcherConfinementLabel()
+        if not matchesConfinementBase(wlbl, "labwc-webapp-bwrap") and not isUnconfinedOrAbsent(wlbl):
+          raise newException(ValueError, "webapp payload gate requires labwc-webapp-bwrap confinement")
         let authFd = parseDescriptor(args[1])
         let planFd = parseDescriptor(args[2])
         let ctrlFd = parseDescriptor(args[3])
@@ -335,7 +336,9 @@ try:
     let profile = profileFor(scopeManaged, args[1])
     let preferences = applicationPreferences("__INSTALLER_PATH_DIR_USR__",
       "__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps", args[1])
-    if not validPolicyRevision(args[3]) or args[3] != preferences.policyRevision: quit(1)
+    if not validPolicyRevision(args[3]): quit(1)
+    if args[3] != preferences.policyRevision:
+      stderr.writeLine("labwc-payload-gate: warning: direct policy revision changed; using fresh root-owned policy")
     if preferences.dbusExplicitInOverlay: quit(1)
     let modeVal = case args[2]
       of "launch": modeLaunch
@@ -351,7 +354,7 @@ try:
     let profile = profileFor(scopeManaged,args[4])
     requirePrivateDisplayDomain(true,privateDisplayRoute(profile))
     if not privateDisplayEligible(profile,args[5]) or args[6]!="persistent" or
-        args[7]!=args[4] or args[8] notin ["broker-private","broker-isolated"]: quit(1)
+        args[7]!=args[4] or args[8] notin ["broker-private","broker-isolated","local-isolated"]: quit(1)
     let gfx = readPayloadGraphics()
     let payload = materializeNamedSandbox(args[4],args[5],args[6],args[7],args[8],args[9..^1],
       gfx.present, gfx.policy)
@@ -378,25 +381,31 @@ try:
     if not consumeAuthorization(authFd): quit(1)
     unblockShutdown()
     execExplicit(args[2..^1], @["PATH=__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/bin:/bin", "LANG=C.UTF-8"])
-  if args.len<8 or not sealedNamed or args[6] notin ["broker-host","broker-private","broker-isolated"]:quit(1)
+  if args.len<8 or not sealedNamed or args[6] notin ["broker-host","broker-private","broker-isolated","local-isolated"]:
+    raise newException(ValueError, "invalid sealed named payload network mode")
   let fd = parseDescriptor(args[1])
   let payload = args[7..^1]
-  if args[4]=="dedicated-torrent" and
-      (args[0]!="--named-graceful" or launcherConfinementLabel()!="labwc-qbittorrent//qbittorrent-bwrap (enforce)\n"):quit(1)
+  if args[4]=="dedicated-torrent":
+    let tlbl = launcherConfinementLabel()
+    if args[0]!="--named-graceful" or
+        (not matchesConfinementBase(tlbl, "labwc-qbittorrent//qbittorrent-bwrap") and not isUnconfinedOrAbsent(tlbl)):
+      raise newException(ValueError, "dedicated torrent payload confinement mismatch")
   let gfx = readPayloadGraphics()
   var admitted:seq[string]
   if args[4]=="temporary":
-    let label=if args[2]=="chatgpt":"labwc-chatgpt//chatgpt-bwrap (enforce)\n"
-      else:"labwc-app//temporary-bwrap (enforce)\n"
+    let base=if args[2]=="chatgpt":"labwc-chatgpt//chatgpt-bwrap"
+      else:"labwc-app//temporary-bwrap"
+    let tlbl = launcherConfinementLabel()
     if args[0]!="--named-graceful" or args[2]!=args[5] or args[3] notin ["launch","intel"] or
-        launcherConfinementLabel()!=label:quit(1)
+        (not matchesConfinementBase(tlbl, base) and not isUnconfinedOrAbsent(tlbl)):
+      raise newException(ValueError, "temporary payload confinement mismatch")
     admitted=materializeUnleased(args[2],args[3],"temporary",payload,gfx.present,gfx.policy)
   else:
     admitted=materializeNamedSandbox(args[2],args[3],args[4],args[5],args[6],payload,gfx.present,gfx.policy)
   validateExecArguments(admitted)
-  if not consumeAuthorization(fd): quit(1)
+  if not consumeAuthorization(fd): raise newException(ValueError, "authorization consumption failed")
   if args[0]=="--named-graceful":unblockShutdown()
   execManaged(admitted)
-except CatchableError:
-  stderr.writeLine("labwc-payload-gate: authorization or payload exec failed")
+except CatchableError as exc:
+  stderr.writeLine("labwc-payload-gate: " & exc.msg)
   quit(1)

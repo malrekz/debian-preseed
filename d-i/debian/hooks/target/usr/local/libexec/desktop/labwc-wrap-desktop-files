@@ -87,31 +87,37 @@ APP_CONFIG = (
         "desktop_names": ("com.ianswope.Calix.desktop",),
         "action_app": "calix",
         "field_code": "",
+        "normal_exec": "__INSTALLER_PATH_DIR_OPT__/calix/calix",
     },
     {
         "desktop_names": ("com.github.dahenson.agenda.desktop",),
         "action_app": "agenda",
         "field_code": "",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/com.github.dahenson.agenda",
     },
     {
         "desktop_names": ("sdl-freerdp.desktop", "sdl-freerdp3.desktop", "org.freerdp.FreeRDP.desktop"),
         "action_app": "freerdp",
         "field_code": "%f",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/sdl-freerdp %f",
     },
     {
         "desktop_names": ("mpv.desktop",),
         "action_app": "mpv",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/mpv --player-operation-mode=pseudo-gui -- %U",
     },
     {
         "desktop_names": ("net.sourceforge.liferea.desktop", "liferea.desktop"),
         "action_app": "liferea",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/liferea %U",
     },
     {
         "desktop_names": ("chromium.desktop",),
         "action_app": "chromium",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/chromium %U",
     },
     {
         "desktop_names": (
@@ -121,6 +127,7 @@ APP_CONFIG = (
         ),
         "action_app": "microsoft-edge",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/microsoft-edge-stable %U",
     },
     {
         "desktop_names": (
@@ -130,11 +137,13 @@ APP_CONFIG = (
         ),
         "action_app": "vivaldi",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/vivaldi-stable %U",
     },
     {
         "desktop_names": ("code.desktop", "com.microsoft.VSCode.desktop"),
         "action_app": "code",
         "field_code": "%F",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/code %F",
     },
     {
         # VS Code 1.139 renamed the packaged URL-handler desktop ID. Keep the
@@ -142,12 +151,14 @@ APP_CONFIG = (
         "desktop_names": ("code-url-handler.desktop", "com.microsoft.VSCode.UrlHandler.desktop"),
         "action_app": "code",
         "field_code": "--open-url %U",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/code --open-url %U",
         "no_display": True,
     },
     {
         "desktop_names": ("tor-browser.desktop",),
         "action_app": "tor-browser",
         "field_code": "%u",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/tor-browser-run %u",
         "policy_actions": (
             ("ANOM", "ANOM (temporary state, Safest security)",
              "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app %k --action=ANOM --"),
@@ -160,11 +171,13 @@ APP_CONFIG = (
         ),
         "action_app": "bitwarden",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_OPT__/Bitwarden/bitwarden %U",
     },
     {
         "desktop_names": ("chatgpt.desktop",),
         "action_app": "chatgpt",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/lib/chatgpt/ChatGPT %U",
         "default_mode": "auto",
     },
     {
@@ -173,26 +186,31 @@ APP_CONFIG = (
         "desktop_names": ("md.obsidian.Obsidian.desktop", "obsidian.desktop"),
         "action_app": "obsidian",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_OPT__/Obsidian/obsidian %U",
     },
     {
         "desktop_names": ("QoreDB.desktop",),
         "action_app": "qoredb",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/qoredb %U",
     },
     {
         "desktop_names": ("postman.desktop",),
         "action_app": "postman",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_OPT__/postman/app/Postman %U",
     },
     {
         "desktop_names": ("sleek.desktop",),
         "action_app": "sleek",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_OPT__/sleek/sleek %U",
     },
     {
         "desktop_names": ("spotify.desktop",),
         "action_app": "spotify",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/spotify %U",
     },
     {
         "desktop_names": (
@@ -203,6 +221,7 @@ APP_CONFIG = (
         ),
         "action_app": "tutanota",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_OPT__/tuta-mail/AppRun %U",
     },
     {
         "desktop_names": (
@@ -211,6 +230,7 @@ APP_CONFIG = (
         ),
         "action_app": "keepassxc",
         "field_code": "%f",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/keepassxc %f",
     },
     {
         "desktop_names": (
@@ -219,11 +239,13 @@ APP_CONFIG = (
         ),
         "action_app": "filen",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_OPT__/Filen/Filen %U",
     },
     {
         "desktop_names": ("ledger-live.desktop",),
         "action_app": "ledger-live",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_OPT__/ledger-live/AppRun %U",
     },
     {
         "desktop_names": (
@@ -232,21 +254,25 @@ APP_CONFIG = (
         ),
         "action_app": "telegram-desktop",
         "field_code": "-- %u",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/telegram-desktop -- %u",
     },
     {
         "desktop_names": ("mullvad-browser.desktop",),
         "action_app": "mullvad-browser",
         "field_code": "%u",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/mullvad-browser %u",
     },
     {
         "desktop_names": ("org.qbittorrent.qBittorrent.desktop",),
         "action_app": "qbittorrent",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/qbittorrent %U",
     },
     {
         "desktop_names": ("com.libretro.RetroArch.desktop", "retroarch.desktop"),
         "action_app": "retroarch",
         "field_code": "%U",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR__/bin/retroarch %U",
     },
 )
 
@@ -266,7 +292,7 @@ def named_actions(config: dict, requested: tuple[str, ...],
     # The generic accelerator list is not the named application's complete
     # native action inventory. Keep ANOM as Tor's one privacy action.
     if allowed is None:
-        return requested
+        return tuple(action for action in requested if action != 'Normal')
     return tuple(action for action in NAMED_ACTION_SPECS
                  if action in allowed and not (
                      action == 'PurePrivacy' and config['action_app'] == 'tor-browser'))
@@ -464,7 +490,7 @@ def read_action_policy() -> dict[str, frozenset[str]]:
     output = process.stdout
     if len(output) > 32768 or not output.endswith('\n'):
         raise ValueError('invalid native desktop action policy')
-    known = {'Launch', *ACTION_SPECS}
+    known = {'Launch', 'Normal', *ACTION_SPECS}
     result = {}
     for line in output[:-1].split('\n'):
         app, separator, raw = line.partition('\t')
@@ -722,6 +748,38 @@ def vendor_action_groups(text: str, main: dict, reserved: set[str]) -> dict[str,
             if action in groups}
 
 
+def extract_existing_action_exec(text: str, action_name: str) -> str | None:
+    target = f'[Desktop Action {action_name}]'
+    in_section = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith('[') and stripped.endswith(']'):
+            in_section = (stripped == target)
+            continue
+        if in_section and '=' in line and not stripped.startswith('#'):
+            key, value = line.split('=', 1)
+            if key.strip() == 'Exec':
+                val = value.strip()
+                if val:
+                    try:
+                        if not managed_exec_recognized(val):
+                            return val
+                    except InvalidDesktop:
+                        return None
+    return None
+
+
+def resolve_normal_exec(original_exec: str, text: str, config: dict | None) -> str | None:
+    if original_exec and not managed_exec_recognized(original_exec):
+        return original_exec
+    existing = extract_existing_action_exec(text, 'Normal')
+    if existing:
+        return existing
+    if config is not None and config.get('normal_exec'):
+        return config['normal_exec']
+    return None
+
+
 def strip_localized_metadata(text: str) -> str:
     return ''.join(line for line in text.splitlines(keepends=True)
                    if not ('=' in line and _LOCALIZED_KEY.fullmatch(line.partition('=')[0].strip())))
@@ -771,6 +829,7 @@ def rewrite_desktop(text: str, *, name: str = '',
     if config is None and mullvad is None and name not in active_generic_ids and name != 'foot.desktop':
         return text
     commands = {}
+    normal_cmd = resolve_normal_exec(managed_exec_value, text, config)
     if mullvad is not None:
         default_command = mullvad
     elif name == 'foot.desktop':
@@ -780,7 +839,16 @@ def rewrite_desktop(text: str, *, name: str = '',
         default_command = managed_exec('auto', config['action_app'], tail)
         for action, display_name, command in config.get('policy_actions', ()):
             commands[action] = (display_name, command)
-        for action in named_actions(config, actions, allowed_actions):
+        selected_actions = named_actions(config, actions, allowed_actions)
+        if 'Launch' in selected_actions:
+            mode, display_name = NAMED_ACTION_SPECS['Launch']
+            commands['Launch'] = (display_name,
+                                  managed_exec(mode, config['action_app'], tail).strip())
+        if action_allowed('Normal', allowed_actions) and normal_cmd:
+            commands['Normal'] = ('Normal', normal_cmd)
+        for action in selected_actions:
+            if action == 'Launch':
+                continue
             if action not in NAMED_ACTION_SPECS:
                 raise ValueError('unsupported managed action')
             mode, display_name = NAMED_ACTION_SPECS[action]
@@ -799,7 +867,14 @@ def rewrite_desktop(text: str, *, name: str = '',
         tail = named_vendor_tail(original, {})
         default_command = managed_exec('auto', 'generic', tail)
         generic_candidates = ('Launch', 'TemporaryProfile', 'IntelAccelerated', 'NvidiaAccelerated') if allowed_actions is not None else ('Launch', *actions)
+        if 'Launch' in generic_candidates and action_allowed('Launch', allowed_actions):
+            mode, display_name = NAMED_ACTION_SPECS['Launch']
+            commands['Launch'] = (display_name, managed_exec(mode, 'generic', tail))
+        if action_allowed('Normal', allowed_actions) and normal_cmd:
+            commands['Normal'] = ('Normal', normal_cmd)
         for action in generic_candidates:
+            if action in {'Launch', 'Normal'}:
+                continue
             if action not in NAMED_ACTION_SPECS or action == 'PurePrivacy':
                 raise ValueError('unsupported generic action')
             if action_allowed(action, allowed_actions):
@@ -810,7 +885,7 @@ def rewrite_desktop(text: str, *, name: str = '',
                     if action_allowed(action, allowed_actions)}
     # Keep same-executable vendor actions without allowing them to override
     # the native action vocabulary or bypass the special terminal/VPN owner.
-    reserved = set(NAMED_ACTION_SPECS) | {'ANOM'} | set(commands)
+    reserved = set(NAMED_ACTION_SPECS) | {'Normal', 'ANOM'} | set(commands)
     if config is not None:
         reserved.update(action for action, *_ in config.get('policy_actions', ()))
     vendor_actions = (vendor_action_groups(text, main, reserved)

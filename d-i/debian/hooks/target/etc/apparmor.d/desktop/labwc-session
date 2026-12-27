@@ -133,7 +133,8 @@ profile waybar __INSTALLER_PATH_DIR_USR__/{bin/waybar,local/libexec/labwc-waybar
   # Native Bluetooth status uses only BlueZ object/property notifications.
   __INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,
   include if exists <abstractions/dbus-strict>
-  dbus (send, receive) bus=system peer=(name=org.bluez),
+  dbus (send) bus=system peer=(name=org.bluez),
+  dbus (receive) bus=system path=/org/bluez{,/**} peer=(label=unconfined),
   # Broadcast signals carry unique senders; constrain their exact interfaces
   # and object paths instead of relying on the well-known destination name.
   dbus (receive) bus=system path=/ interface=org.freedesktop.DBus.ObjectManager
@@ -145,7 +146,7 @@ profile waybar __INSTALLER_PATH_DIR_USR__/{bin/waybar,local/libexec/labwc-waybar
   dbus (send) bus=system path=/org/freedesktop/login1/session/{auto,self}
     interface=org.freedesktop.DBus.Properties member=GetAll peer=(name=org.freedesktop.login1),
   dbus (receive) bus=system path=/org/freedesktop/login1/session/**
-    interface=org.freedesktop.DBus.Properties member=PropertiesChanged peer=(name=org.freedesktop.login1),
+    interface=org.freedesktop.DBus.Properties member=PropertiesChanged peer=(label=unconfined),
   # The Python status trampoline probes this root-owned import directory.
   # Directory metadata only: no new recursive read or write permission.
   __INSTALLER_PATH_DIR_PYTHON3_SITE_PACKAGES__/ r,
@@ -313,15 +314,15 @@ profile labwc-waybar-events __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-wayba
   dbus (send) bus=session path=/fr/emersion/Mako
     interface=fr.emersion.Mako member=ListModes peer=(name=org.freedesktop.Notifications),
   dbus (receive) bus=session path=/fr/emersion/Mako
-    interface=org.freedesktop.DBus.Properties member=PropertiesChanged peer=(name=org.freedesktop.Notifications),
+    interface=org.freedesktop.DBus.Properties member=PropertiesChanged peer=(label=session-controls),
   dbus (send) bus=session path=/org/freedesktop/systemd1
     interface=org.freedesktop.systemd1.Manager member=Subscribe peer=(name=org.freedesktop.systemd1),
   dbus (send) bus=session path=/org/freedesktop/systemd1/unit/{labwc_2dscreen_2drecording_2eservice,wayscriber_2eservice}
     interface=org.freedesktop.DBus.Properties member=Get peer=(name=org.freedesktop.systemd1),
   dbus (receive) bus=session path=/org/freedesktop/systemd1
-    interface=org.freedesktop.systemd1.Manager member={UnitNew,UnitRemoved} peer=(name=org.freedesktop.systemd1),
+    interface=org.freedesktop.systemd1.Manager member={UnitNew,UnitRemoved} peer=(label=unconfined),
   dbus (receive) bus=session path=/org/freedesktop/systemd1/unit/{labwc_2dscreen_2drecording_2eservice,wayscriber_2eservice}
-    interface=org.freedesktop.DBus.Properties member=PropertiesChanged peer=(name=org.freedesktop.systemd1),
+    interface=org.freedesktop.DBus.Properties member=PropertiesChanged peer=(label=unconfined),
   dbus (receive) bus=session path=/org/freedesktop/DBus
     interface=org.freedesktop.DBus member=NameOwnerChanged peer=(name=org.freedesktop.DBus),
   signal (receive) set=(int term hup kill) peer=waybar,
@@ -476,13 +477,10 @@ profile session-controls __INSTALLER_PATH_DIR_USR__/bin/{swaybg,swayidle,swayloc
     peer=(name=org.freedesktop.login1),
   dbus (receive) bus=system path=/org/freedesktop/login1
     interface={org.freedesktop.login1.Manager,org.freedesktop.DBus.Properties}
-    peer=(name=org.freedesktop.login1),
-  dbus (receive) bus=system path=/org/freedesktop/login1
-    interface=org.freedesktop.DBus.Properties member=PropertiesChanged
     peer=(label=unconfined),
   dbus (receive) bus=system path=/org/freedesktop/login1/session/*
     interface={org.freedesktop.login1.Session,org.freedesktop.DBus.Properties}
-    peer=(name=org.freedesktop.login1),
+    peer=(label=unconfined),
   # Wayscriber and toolkit session controls read portal interface versions only.
   dbus (send) bus=session path=/org/freedesktop/portal/desktop
     interface=org.freedesktop.DBus.Properties member=Get

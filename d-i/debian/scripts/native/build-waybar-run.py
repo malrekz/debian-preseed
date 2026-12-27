@@ -2059,31 +2059,20 @@ def private_cache_root():
     return CACHE_ROOT
 
 
-def signing_key(work):
-    try:
-        value = read_private(work / 'cache.secret', 65).decode('ascii').rstrip('\n')
-        if HEX.fullmatch(value):
-            return bytes.fromhex(value)
-    except (OSError, ValueError):
-        pass
-    return None
-
-
-def cache_header(key, digest, secret=None):
+def cache_header(key, digest):
     if not HEX.fullmatch(key) or not HEX.fullmatch(digest):
         raise ValueError('invalid native cache identity')
     header = ('native-v1|' + key + '|' + digest).encode('ascii')
-    mac = hmac.new(secret, header, hashlib.sha256).hexdigest() if secret is not None else '-'
-    return header + b'|' + mac.encode('ascii') + b'\n'
+    return header + b'|-\n'
 
 
-def encode_cache(key, artifact, secret=None):
+def encode_cache(key, artifact):
     if not 64 <= len(artifact) <= MAX_ARTIFACT:
         raise ValueError('invalid native cache record')
-    return cache_header(key, hashlib.sha256(artifact).hexdigest(), secret) + artifact
+    return cache_header(key, hashlib.sha256(artifact).hexdigest()) + artifact
 
 
-def decode_cache(record, key, secret=None):
+def decode_cache(record, key):
     # Search only the bounded record header. Never construct a second
     # multi-megabyte record just to compare its authentication metadata.
     boundary = record.find(b'\n', 0, 256)
@@ -2092,7 +2081,7 @@ def decode_cache(record, key, secret=None):
     artifact = record[boundary + 1:]
     if not 64 <= len(artifact) <= MAX_ARTIFACT:
         raise ValueError('invalid native cache artifact size')
-    expected = cache_header(key, hashlib.sha256(artifact).hexdigest(), secret)
+    expected = cache_header(key, hashlib.sha256(artifact).hexdigest())
     if not hmac.compare_digest(record[:boundary + 1], expected):
         raise ValueError('native cache authentication or digest mismatch')
     return artifact
@@ -2295,17 +2284,6 @@ def verify_help_local_cli(executable, work):
             raise ValueError('Help local CLI/root admission smoke failed')
 
 
-def prepared_key(work, inputs):
-    """Reject a prepared identity for a different rendered source generation."""
-    try:
-        lines = read_private(work / 'cache-key', 130).decode('ascii').splitlines()
-        if len(lines) == 2 and HEX.fullmatch(lines[0]) and lines[1] == inputs:
-            return lines[0]
-    except (OSError, ValueError):
-        pass
-    return None
-
-
 def help_audit_key(key):
     # The auditor has a different entrypoint, flags and dependency closure.
     # Derive a separate identity from the complete validated Help build key.
@@ -2314,39 +2292,30 @@ def help_audit_key(key):
     return hashlib.sha256(b'native-help-audit-v1\0' + key.encode('ascii')).hexdigest()
 
 
-def restore_release(work, kind, arch, key, secret, *, audit=False):
+def restore_release(work, kind, arch, key, *, audit=False):
     if audit and kind != 'help-gtk':
         raise ValueError('invalid native audit cache owner')
-    slot = 'audit-cache' if audit else 'cache'
-    candidates = []
-    # The removable record was already staged for this identity. Prefer it
-    # so a warm external hit needs only one authenticated read, not a local
-    # read followed by a second full external-record comparison.
-    if secret is not None:
-        candidates.append((work / (slot + '.incoming'), secret, 'external'))
     try:
-        candidates.append((private_cache_root() / key, None, 'local'))
+        path = private_cache_root() / key
     except (OSError, ValueError):
-        pass
+        return None
     release = work / ('library-audit' if audit else 'release')
-    for path, authority, label in candidates:
+    try:
+        data = decode_cache(read_private(path, MAX_CACHE_RECORD), key)
+        # This private staging copy is not the durable cache record.
+        atomic_bytes(release, data, durable=False)
+        verify_elf(release, arch, kind)
+        if kind == 'help-gtk':
+            verify_help_dependencies(release, work, audit=audit)
         try:
-            data = decode_cache(read_private(path, MAX_CACHE_RECORD), key, authority)
-            # This private staging copy is not the durable cache record.
-            atomic_bytes(release, data, durable=False)
-            verify_elf(release, arch, kind)
-            if kind == 'help-gtk':
-                verify_help_dependencies(release, work, audit=audit)
-            if label == 'local':
-                try:
-                    os.utime(path, None, follow_symlinks=False)
-                except OSError:
-                    pass
-            owner = kind + ('/auditor' if audit else '')
-            print('native cache hit (' + owner + ', ' + label + ')', flush=True)
-            return release, label
-        except (OSError, ValueError):
-            release.unlink(missing_ok=True)
+            os.utime(path, None, follow_symlinks=False)
+        except OSError:
+            pass
+        owner = kind + ('/auditor' if audit else '')
+        print('native cache hit (' + owner + ', local)', flush=True)
+        return release, 'local'
+    except (OSError, ValueError):
+        release.unlink(missing_ok=True)
     return None
 
 
@@ -2366,79 +2335,46 @@ def admit_restored_release(restored, work, kind):
     return restored
 
 
-def retain_release(work, key, secret, release, *, restored_from=None, audit=False):
-    slot = 'audit-cache' if audit else 'cache'
-    # The external record was authenticated before restoration and is
-    # immutable within the serial private build. A receipt is sufficient;
-    # never read, hash or reconstruct that same external record again.
-    if restored_from == 'external':
-        if secret is None:
-            raise ValueError('external native cache hit lacks authority')
-        try:
-            atomic_bytes(work / (slot + '.hit'), (key + '\n').encode('ascii'), durable=False)
-        except (OSError, ValueError):
-            print('optional external native cache receipt unavailable', file=sys.stderr)
-    elif restored_from == 'local' and secret is None:
+def retain_release(work, key, release, *, restored_from=None, audit=False):
+    if restored_from == 'local':
         return
-
-    # An external hit may seed a missing local fallback, but need not read
-    # or replace a local record merely to prove it is identical. Every
-    # local record is authenticated by digest when it is actually reused.
-    destination = None
-    if restored_from != 'local':
-        try:
-            root = private_cache_root()
-            candidate = root / key
-            if restored_from != 'external' or not (candidate.exists() or candidate.is_symlink()):
-                destination = candidate
-        except (OSError, ValueError):
-            print('optional local native cache unavailable', file=sys.stderr)
-    export = secret is not None and restored_from != 'external'
-    if destination is None and not export:
+    try:
+        destination = private_cache_root() / key
+    except (OSError, ValueError):
+        print('optional local native cache unavailable', file=sys.stderr)
         return
-
     try:
         artifact = release.read_bytes()
         digest = hashlib.sha256(artifact).hexdigest()
     except (OSError, ValueError):
         print('optional native cache artifact unavailable', file=sys.stderr)
         return
-    if destination is not None:
-        try:
-            record = cache_header(key, digest) + artifact
-            # The installer serializes native helper publication. Evict only
-            # recognized, root-owned records; never remove arbitrary files.
-            entries = []
-            total = 0
-            for entry in destination.parent.iterdir():
-                if entry == destination or not HEX.fullmatch(entry.name):
-                    continue
-                meta = entry.lstat()
-                if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_gid != 0
-                        or meta.st_nlink != 1 or stat.S_IMODE(meta.st_mode) != 0o600):
-                    continue
-                entries.append((meta.st_mtime_ns, entry, meta.st_size))
-                total += meta.st_size
-            count = len(entries)
-            for _, entry, size in sorted(entries):
-                if total + len(record) <= LOCAL_CACHE_BUDGET and count < LOCAL_CACHE_ENTRIES:
-                    break
-                entry.unlink()
-                total -= size
-                count -= 1
+    try:
+        record = cache_header(key, digest) + artifact
+        # The installer serializes native helper publication. Evict only
+        # recognized, root-owned records; never remove arbitrary files.
+        entries = []
+        total = 0
+        for entry in destination.parent.iterdir():
+            if entry == destination or not HEX.fullmatch(entry.name):
+                continue
+            meta = entry.lstat()
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_gid != 0
+                    or meta.st_nlink != 1 or stat.S_IMODE(meta.st_mode) != 0o600):
+                continue
+            entries.append((meta.st_mtime_ns, entry, meta.st_size))
+            total += meta.st_size
+        count = len(entries)
+        for _, entry, size in sorted(entries):
             if total + len(record) <= LOCAL_CACHE_BUDGET and count < LOCAL_CACHE_ENTRIES:
-                atomic_bytes(destination, record)
-        except (OSError, ValueError):
-            print('optional local native cache publication unavailable', file=sys.stderr)
-    if export:
-        try:
-            # External lookup precedes local lookup. A local hit or fresh
-            # build therefore means the incoming record was absent or
-            # rejected; publish the newly admitted bytes without rereading it.
-            record = cache_header(key, digest, secret) + artifact
-            atomic_bytes(work / (slot + '.outgoing'), record, durable=False)
-        except (OSError, ValueError):
-            print('optional external native cache publication unavailable', file=sys.stderr)
+                break
+            entry.unlink()
+            total -= size
+            count -= 1
+        if total + len(record) <= LOCAL_CACHE_BUDGET and count < LOCAL_CACHE_ENTRIES:
+            atomic_bytes(destination, record)
+    except (OSError, ValueError):
+        print('optional local native cache publication unavailable', file=sys.stderr)
 
 
 def gtk_surface_abi_smoke(work, kind):
@@ -2918,7 +2854,7 @@ def manual_compile(work, kind, arch, *, contract_variants=False):
 
 
 def main():
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != 'prepare') or sys.argv[1] not in ('archive-manager', 'download-manager', 'waybar', 'waybar-status', 'waybar-state', 'waybar-state-writer', 'waybar-battery', 'waybar-events', 'gvfs-monitor', 'power-profiles-adapter', 'output-monitor', 'panel-supervisor', 'wallpaper-supervisor', 'tomat-watch', 'network-sharing-report', 'network-sharing-identity', 'network-sharing-control', 'managed-network-validate', 'managed-network-ctl', 'managed-veth-broker', 'filen-supervisor', 'codex-ready', 'app-capture', 'chatgpt-capture', 'greeter-client', 'greeter-session', 'greeter-power', 'desktop-session', 'torrent-storage', 'podman-crun', 'podman-serve', 'podman-network', 'podman-acquire', 'managed-lease', 'gpu-select', 'credential-gate', 'dbus-proxy-start', 'sandbox-supervisor', 'torrent-launcher', 'debug-session', 'configured-supervisor', 'private-xwayland', 'session-discover', 'session-dispatch', 'app-launcher', 'payload-gate', 'configured-payload', 'hardware-lease', 'main-catalog', 'main-launch', 'desktop-favorite', 'main-ui', 'fuzzel-supervisor', 'fuzzel-frontend', 'brightness', 'power-profile-menu', 'management-menu', 'maintenance-menu', 'ai-menu', 'ai-model-info', 'ai-coordinate', 'whisper-cli', 'ai-llama-server', 'llama-launcher', 'whisper-record-server', 'whisper-record-timed', 'whisper-record-transcribe', 'whisper-record-toggle', 'microphone-privacy', 'ai-model-install-root', 'ai-action', 'digital-assets-menu', 'firewall-menu', 'firewall-root', 'network-scan-menu', 'bluetooth-menu', 'podman-menu', 'adb-menu', 'waybar-popup', 'remote-desktop-menu', 'network-control-menu', 'users-groups-menu', 'terminal', 'tomat-surface', 'tomat-config', 'tomat-hook', 'tomat-overlay', 'timeshift-retention', 'output-engine', 'zram-config', 'zram-storage', 'zram-device-setup', 'zram-controller', 'zram-writeback') or os.getuid() != 0 or os.geteuid() != 0:
+    if len(sys.argv) != 3 or sys.argv[1] not in ('archive-manager', 'download-manager', 'waybar', 'waybar-status', 'waybar-state', 'waybar-state-writer', 'waybar-battery', 'waybar-events', 'gvfs-monitor', 'power-profiles-adapter', 'output-monitor', 'panel-supervisor', 'wallpaper-supervisor', 'tomat-watch', 'network-sharing-report', 'network-sharing-identity', 'network-sharing-control', 'managed-network-validate', 'managed-network-ctl', 'managed-veth-broker', 'filen-supervisor', 'codex-ready', 'app-capture', 'chatgpt-capture', 'greeter-client', 'greeter-session', 'greeter-power', 'desktop-session', 'torrent-storage', 'podman-crun', 'podman-serve', 'podman-network', 'podman-acquire', 'managed-lease', 'gpu-select', 'credential-gate', 'dbus-proxy-start', 'sandbox-supervisor', 'torrent-launcher', 'debug-session', 'configured-supervisor', 'private-xwayland', 'session-discover', 'session-dispatch', 'app-launcher', 'payload-gate', 'configured-payload', 'hardware-lease', 'main-catalog', 'main-launch', 'desktop-favorite', 'main-ui', 'fuzzel-supervisor', 'fuzzel-frontend', 'brightness', 'power-profile-menu', 'management-menu', 'maintenance-menu', 'ai-menu', 'ai-model-info', 'ai-coordinate', 'whisper-cli', 'ai-llama-server', 'llama-launcher', 'whisper-record-server', 'whisper-record-timed', 'whisper-record-transcribe', 'whisper-record-toggle', 'microphone-privacy', 'ai-model-install-root', 'ai-action', 'digital-assets-menu', 'firewall-menu', 'firewall-root', 'network-scan-menu', 'bluetooth-menu', 'podman-menu', 'adb-menu', 'waybar-popup', 'remote-desktop-menu', 'network-control-menu', 'users-groups-menu', 'terminal', 'tomat-surface', 'tomat-config', 'tomat-hook', 'tomat-overlay', 'timeshift-retention', 'output-engine', 'zram-config', 'zram-storage', 'zram-device-setup', 'zram-controller', 'zram-writeback') or os.getuid() != 0 or os.geteuid() != 0:
         raise ValueError('native helper compiler requires the installer target')
     work = Path(__file__).absolute().parent
     if (work.parent != Path('/tmp') or not work.name.startswith('installer-native-helper.')
@@ -3027,39 +2963,17 @@ def main():
     if output != Path(expected):
         raise ValueError('unexpected native helper destination')
     reference = prepare_native_inputs(work, kind)
-    preparing = len(sys.argv) == 4
     key = None
-    secret = None
     # A missing/undeclared or unsafe source is fatal, not an optional cache error.
-    inputs, artifact_inputs = input_fingerprint(work, kind, arch, with_artifact=True)
+    _inputs, artifact_inputs = input_fingerprint(work, kind, arch, with_artifact=True)
     # A cached executable must not conceal a missing required development ABI.
     list(native_pkgconfig(work, kind, '--modversion'))
     try:
-        if preparing:
-            key = fingerprint(work, kind, arch, artifact_inputs)
-            atomic_bytes(work / 'cache-key', (key + '\n' + inputs + '\n').encode('ascii'), durable=False)
-        else:
-            prepared = prepared_key(work, inputs)
-            if kind in TRANSFER_ABI_PACKAGES:
-                # The receipt binds rendered input bytes, not a package
-                # transaction between prepare and build. Recheck the ABI
-                # before accepting either cache; a stale external record
-                # cannot be authorized for the new identity.
-                key = fingerprint(work, kind, arch, artifact_inputs)
-                if prepared == key:
-                    secret = signing_key(work)
-            elif prepared is not None:
-                key = prepared
-                # Only a matching source receipt enables external reuse.
-                secret = signing_key(work)
-            else:
-                key = fingerprint(work, kind, arch, artifact_inputs)
+        key = fingerprint(work, kind, arch, artifact_inputs)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f'native cache identity unavailable ({kind}): {type(exc).__name__}: {exc}; '
               'compiling normally', file=sys.stderr)
         key = None
-    if preparing:
-        return
     if kind == 'waybar':
         validator_path = work / 'menu-validation.py'
         validator = types.ModuleType('installer_waybar_menu_validation')
@@ -3071,13 +2985,13 @@ def main():
                                    output, reference, status)
         print('native_menu_contracts=' + str(count), flush=True)
     # Full synthetic acceptance belongs to fresh compilation. The exact
-    # recipe, rendered sources, ABI identity, HMAC/digest and ELF checks
-    # already bind a cached artifact to its previous successful admission.
-    restored = restore_release(work, kind, arch, key, secret) if key else None
+    # recipe, rendered sources, ABI identity, digest and ELF checks
+    # already bind a local cached artifact to its previous successful admission.
+    restored = restore_release(work, kind, arch, key) if key else None
     restored = admit_restored_release(restored, work, kind)
     if restored is not None:
         release, label = restored
-        retain_release(work, key, secret, release, restored_from=label)
+        retain_release(work, key, release, restored_from=label)
         release.chmod(0o644)
         return
     if kind in ('greeter-power', 'waybar-popup'):
@@ -3157,8 +3071,7 @@ def appearance_main():
     Reuse the common compiler, ELF and authenticated cache primitives, while
     leaving ordinary native owners' argv, preparation and admission independent.
     """
-    if (len(sys.argv) not in (3, 4)
-            or (len(sys.argv) == 4 and sys.argv[3] != 'prepare')
+    if (len(sys.argv) != 3
             or sys.argv[1] not in (*APPEARANCE_CANDIDATES, *HIERARCHICAL_CANDIDATES, *HARDWARE_OWNERS)
             or os.getuid() != 0 or os.geteuid() != 0):
         raise ValueError('appearance compiler requires the installer target')
@@ -3185,33 +3098,22 @@ def appearance_main():
     arch = native_architecture()
 
     # Source closure and required development ABI admission are mandatory;
-    # neither a local nor an authenticated external cache can bypass them.
-    inputs, artifact_inputs = input_fingerprint(work, kind, arch, with_artifact=True)
+    # a local cache cannot bypass them.
+    _inputs, artifact_inputs = input_fingerprint(work, kind, arch, with_artifact=True)
     pkgconfig = calendar_pkgconfig if kind in HIERARCHICAL_CANDIDATES else appearance_pkgconfig
     if kind not in HARDWARE_OWNERS:
         list(pkgconfig(work, kind, '--modversion'))
     else:
         list(native_pkgconfig(work, kind, '--modversion'))
-    preparing = len(sys.argv) == 4
-    key = secret = None
+    key = None
     try:
-        if preparing:
-            key = fingerprint(work, kind, arch, artifact_inputs)
-            atomic_bytes(work / 'cache-key', (key + '\n' + inputs + '\n').encode('ascii'), durable=False)
-        else:
-            key = prepared_key(work, inputs)
-            if key is not None:
-                secret = signing_key(work)
-            else:
-                key = fingerprint(work, kind, arch, artifact_inputs)
+        key = fingerprint(work, kind, arch, artifact_inputs)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f'native appearance cache identity unavailable ({kind}): {type(exc).__name__}: {exc}; '
               'compiling normally', file=sys.stderr)
-        key = secret = None
-    if preparing:
-        return
+        key = None
 
-    restored = restore_release(work, kind, arch, key, secret) if key else None
+    restored = restore_release(work, kind, arch, key) if key else None
     restored = admit_restored_release(restored, work, kind)
     label = None
     if restored is not None:
@@ -3226,7 +3128,7 @@ def appearance_main():
     if kind in WEBAPP_CANDIDATES:
         appearance_smoke(release, work, kind)
     if key:
-        retain_release(work, key, secret, release, restored_from=label)
+        retain_release(work, key, release, restored_from=label)
     release.chmod(0o644)
     print(f'native candidate compiler admission passed ({kind})', flush=True)
 
@@ -3273,8 +3175,7 @@ def admit_help_auditor(work, arch, cached):
 
 def help_main():
     """Build and admit Help in private staging; only the publisher installs it."""
-    if (len(sys.argv) not in (3, 4)
-            or (len(sys.argv) == 4 and sys.argv[3] != 'prepare')
+    if (len(sys.argv) != 3
             or sys.argv[1] != 'help-gtk'
             or os.getuid() != 0 or os.geteuid() != 0):
         raise ValueError('Help compiler requires the installer target')
@@ -3292,30 +3193,18 @@ def help_main():
     arch = native_architecture()
 
     # Source closure and required development ABI admission are mandatory;
-    # neither a local nor an authenticated external cache can bypass them.
-    inputs, artifact_inputs = input_fingerprint(work, kind, arch, with_artifact=True)
+    # a local cache cannot bypass them.
+    _inputs, artifact_inputs = input_fingerprint(work, kind, arch, with_artifact=True)
     list(help_pkgconfig(work, '--modversion'))
-    preparing = len(sys.argv) == 4
-    key = secret = None
+    key = None
     try:
-        if preparing:
-            key = fingerprint(work, kind, arch, artifact_inputs)
-            atomic_bytes(work / 'audit-cache-key', (help_audit_key(key) + '\n').encode('ascii'), durable=False)
-            atomic_bytes(work / 'cache-key', (key + '\n' + inputs + '\n').encode('ascii'), durable=False)
-        else:
-            key = prepared_key(work, inputs)
-            if key is not None:
-                secret = signing_key(work)
-            else:
-                key = fingerprint(work, kind, arch, artifact_inputs)
+        key = fingerprint(work, kind, arch, artifact_inputs)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f'native Help cache identity unavailable ({kind}): {type(exc).__name__}: {exc}; '
               'compiling normally', file=sys.stderr)
-        key = secret = None
-    if preparing:
-        return
+        key = None
 
-    restored = restore_release(work, kind, arch, key, secret) if key else None
+    restored = restore_release(work, kind, arch, key) if key else None
     restored = admit_restored_release(restored, work, kind)
     label = None
     if restored is not None:
@@ -3329,13 +3218,13 @@ def help_main():
     # Cache only the auditor executable, never its output. Every installation
     # must validate the current rendered corpus and generate its own manifest.
     audit_key = help_audit_key(key) if key else None
-    cached_audit = (restore_release(work, kind, arch, audit_key, secret, audit=True)
+    cached_audit = (restore_release(work, kind, arch, audit_key, audit=True)
                     if audit_key else None)
     audit, audit_label, manifest_bytes = admit_help_auditor(work, arch, cached_audit)
     atomic_bytes(work / 'help-manifest.json', manifest_bytes, durable=False)
     if key:
-        retain_release(work, key, secret, release, restored_from=label)
-        retain_release(work, audit_key, secret, audit, restored_from=audit_label, audit=True)
+        retain_release(work, key, release, restored_from=label)
+        retain_release(work, audit_key, audit, restored_from=audit_label, audit=True)
     release.chmod(0o644)
     print(f'native Help build and corpus checks passed ({kind}); runtime acceptance required', flush=True)
 

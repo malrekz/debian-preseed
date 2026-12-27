@@ -4,8 +4,8 @@
 - Use preseed-storage; preseed-installer for changed phase/path boundaries. Start with selected partman owner and frozen layout.
 
 ## Requirements
-- Preserve selected physical devices, role topology, internal-device exclusion, stable PARTUUID and d-i portability.
-- Pin authenticated complete personal recovery before public-cache qualification or destructive partitioning. Identity independent of suite; selected recovery failure never silently clean-installs.
+- Preserve selected physical devices, role topology, external/removable media exclusion, stable PARTUUID and d-i portability.
+- USB partition snapshot restore (`installer_usb_snapshot_try_restore`) runs after partitioning completes; a missing/mismatched snapshot falls back gracefully to normal online installation, while a restored target preserves fresh `/etc/fstab*` and regenerates host identity and bootloader bindings.
 - Preserve nested Btrfs, captured metadata, crypto/boot/mount rebind, separate media, ZRAM and layout-owned swap fallback. No competing authority, foreign-device changes or partition/mount execution.
 
 ## Change closure

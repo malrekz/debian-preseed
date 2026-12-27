@@ -375,10 +375,12 @@ class InitrdCredentialTests(CredentialFixture):
             self.skipTest('profile staging requires installer root ownership')
         state = self.dir / 'state'
         state.mkdir(mode=0o700)
-        selected = state / 'external-secrets'
+        selected = state / 'usb-secrets'
         selected.mkdir(mode=0o700)
         (selected / '.profile').write_text('btrfs-de-p15s\n')
         (selected / '.profile').chmod(0o600)
+        (selected / '.ready').write_text('ready\n')
+        (selected / '.ready').chmod(0o600)
         (selected / 'preseed.env').write_text('PRESEED_ROOT_PASSWORD=Staged-Fixture\n')
         (selected / 'preseed.env').chmod(0o600)
         for prefix in ('installer', 'runtime'):

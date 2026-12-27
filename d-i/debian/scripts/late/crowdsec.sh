@@ -227,9 +227,6 @@ crowdsec_stage_target_asset \
   __INSTALLER_PATH_DIR_SYSTEMD_SYSTEM_CROWDSEC_DROPIN__/20-capi-retry.conf 0644
 
 # The d-i locale may not exist inside the target yet; scope C to this package operation.
-  if [ "${EXTERNAL_CACHE_DEPLOYMENT_PERSONAL:-false}" = true ]; then
-    installer_deployment_late_requests_record crowdsec crowdsec-firewall-bouncer-nftables || exit 1
-  fi
 run_in_target "install CrowdSec bouncer after engine configuration" env LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install crowdsec-firewall-bouncer-nftables
 run_in_target "protect installed CrowdSec bouncer configuration" __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
 config=__INSTALLER_PATH_DIR_ETC__/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml

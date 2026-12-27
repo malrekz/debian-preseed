@@ -6606,12 +6606,143 @@ configure_target_rootless_podman
         self.assertIn('property(result,systemdBus,unitPath,systemdService,"ControlGroup",deadline)', source)
         self.assertNotIn('systemdUnit,"ControlGroup"', source)
         app_veth_policy = (TARGET / "etc/apparmor.d/desktop/app-veth.tmpl").read_text(encoding="utf-8")
+        self.assertIn('dbus (send) bus=system path=/org/freedesktop/resolve1\n    interface=org.freedesktop.DBus.Properties member=Get\n    peer=(label=unconfined),', app_veth_policy)
         self.assertIn('dbus (receive) bus=system path=/org/freedesktop/resolve1{,/**}\n    interface=org.freedesktop.DBus.Properties member=PropertiesChanged\n    peer=(label=unconfined),', app_veth_policy)
         self.assertIn('dbus (receive) bus=system path=/org/freedesktop/systemd1/unit/systemd_2dresolved_2eservice\n    interface=org.freedesktop.DBus.Properties member=PropertiesChanged\n    peer=(label=unconfined),', app_veth_policy)
         dropin = (TARGET / "etc/systemd/desktop/resolved.conf.d/60-managed-network.conf").read_text(encoding="utf-8")
         self.assertIn("FallbackDNS=\n", dropin)
         self.assertIn("LLMNR=no\n", dropin)
         self.assertIn("MulticastDNS=no", dropin)
+
+    def test_cgroup_bpf_guards_null_owner_and_copies_skb_ipv6_before_mapped_checks(self):
+        bpf_source = (SEED / "scripts/native/networking/managed_network_cgroup.bpf.c").read_text(encoding="utf-8")
+        helper = bpf_source.split("static __always_inline int private_socket_family_allowed(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("if(!o)return 0;", helper)
+        self.assertLess(helper.index("if(!o)return 0;"), helper.index("o->related_errors"))
+        for call_site in (
+            "if(!o||!private_socket_family_allowed(o,sk->family,sk->protocol)||",
+            "if(!o||!private_socket_family_allowed(o,MN_INET6,ctx->protocol)||",
+            "if(!o||!private_socket_family_allowed(o,MN_INET6,proto)||",
+            "if(!o||!selected(o,MN_INET,ctx->protocol)||",
+            "if(!o||!selected(o,MN_INET,proto)||",
+            "if(!o||!private_socket_family_allowed(o,family,proto)||o->host_local>1)return 0;",
+        ):
+            self.assertIn(call_site, bpf_source)
+        self.assertNotIn("private_loopback4_mapped6(skb->local_ip6)", bpf_source)
+        self.assertNotIn("private_loopback4_mapped6(skb->remote_ip6)", bpf_source)
+        self.assertNotIn("__builtin_memcpy(address,&ctx->user_ip4,4)", bpf_source)
+        self.assertNotIn("__builtin_memcpy(address,&sk->src_ip4,4)", bpf_source)
+        sockopt = bpf_source.split("int mn_sockopt(", 1)[1].split("static __always_inline int quoted_socket_addresses(", 1)[0]
+        self.assertIn("__u32 proto=sk->protocol;", sockopt)
+        self.assertLess(sockopt.index("__u32 proto=sk->protocol;"), sockopt.index("const struct mn_owner *o=owner("))
+        tune_fn = bpf_source.split("static __always_inline int tune(", 1)[1].split("static __always_inline int address_check(", 1)[0]
+        self.assertIn("__u32 sk_state=sk->state;", tune_fn)
+        self.assertLess(tune_fn.index("__u32 sk_state=sk->state;"), tune_fn.index("bpf_get_socket_cookie(ctx)"))
+        addr_fn = bpf_source.split("static __always_inline int address_check(", 1)[1].split("SEC(\"cgroup/connect4\")", 1)[0]
+        self.assertNotIn("ctx->sk->", addr_fn)
+
+    def test_service_and_probe_apparmor_transitions_precede_no_new_privs(self):
+        service_owner = (SEED / "scripts/native/networking/managed_network_service_owner.nim").read_text(encoding="utf-8")
+        creds_fn = service_owner.split("static int ms_creds(", 1)[1].split("\n}", 1)[0]
+        self.assertNotIn("PR_SET_NO_NEW_PRIVS", creds_fn)
+        spawn_fn = service_owner.split("static int ms_spawn(", 1)[1].split("static int ms_launch_stream(", 1)[0]
+        self.assertLess(spawn_fn.index("ms_service_profile(profile)"), spawn_fn.index("prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)"))
+        self.assertLess(spawn_fn.index("prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)"), spawn_fn.index("ms_install_engine_filter(caps)"))
+        probe_fn = service_owner.split("static int ms_probe_spawn(", 1)[1].split("static int ms_reap(", 1)[0]
+        self.assertLess(probe_fn.index("ms_probe_profile(host_dns)"), probe_fn.index("prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)"))
+        app_veth_policy = (TARGET / "etc/apparmor.d/desktop/app-veth.tmpl").read_text(encoding="utf-8")
+        for label in (
+            "app-veth-dns-tls",
+            "app-veth-dns-cache",
+            "app-veth-private-proxy",
+            "app-veth-hev-server",
+            "app-veth-hev-tproxy",
+            "app-veth-hev-tunnel",
+        ):
+            self.assertIn(f"change_profile -> {label},", app_veth_policy)
+        for binary_rule in (
+            "__INSTALLER_PATH_DIR_USR__/sbin/dnsmasq mrix,",
+            "__INSTALLER_PATH_DIR_USR__/bin/stubby mrix,",
+            "__INSTALLER_PATH_DIR_USR__/bin/3proxy mrix,",
+            "__INSTALLER_PATH_DIR_USR__/bin/hev-socks5-server mrix,",
+            "__INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tproxy mrix,",
+            "__INSTALLER_PATH_DIR_USR__/bin/hev-socks5-tunnel mrix,",
+        ):
+            self.assertIn(binary_rule, app_veth_policy)
+
+    def test_bootstrap_dual_stack_recovery_and_admin_proxy_listener_rc(self):
+        bootstrap = (SEED / "scripts/native/networking/managed_network_bootstrap.nim").read_text(encoding="utf-8")
+        recovery_fn = bootstrap.split("proc preProjectionRecoveryEligible*", 1)[1].split("proc preProjectionRecoveryCgroups*", 1)[0]
+        self.assertIn("inputs.hostDualStack=true", recovery_fn)
+        admin_fn = bootstrap.split("proc stageAdminHttpProxy*", 1)[1].split("proc retireAdminHttpProxy*", 1)[0]
+        self.assertIn("if rc==0 and listenerCookie!=0: break", admin_fn)
+        self.assertIn("check(rc==1 and remainingMillis(deadline)>0", admin_fn)
+
+    def test_tailscaled_apparmor_scopes_dbus_receives_for_dbus_broker(self):
+        policy = (TARGET / "etc/apparmor.d/common/usr.sbin.tailscaled").read_text(encoding="utf-8")
+        for forbidden in (
+            "dbus (receive) bus=system peer=(name=org.freedesktop.login1),",
+            "dbus (receive) bus=system peer=(name=org.freedesktop.resolve1),",
+            "dbus (receive) bus=system peer=(name=org.freedesktop.NetworkManager),",
+            "dbus (send, receive) bus=system peer=(name=org.freedesktop.resolve1),",
+        ):
+            self.assertNotIn(forbidden, policy)
+        for required in (
+            "dbus (receive) bus=system path=/org/freedesktop/login1{,/**}\n    peer=(label=unconfined),",
+            "dbus (receive) bus=system path=/org/freedesktop/resolve1{,/**}\n    peer=(label=unconfined),",
+            "dbus (receive) bus=system path=/org/freedesktop/NetworkManager{,/**}\n    peer=(label=unconfined),",
+        ):
+            self.assertIn(required, policy)
+
+    def test_all_apparmor_profiles_avoid_dbus_broker_well_known_receive_peers(self):
+        aa_root = TARGET / "etc/apparmor.d"
+        offenders = []
+        for path in sorted(aa_root.rglob("*")):
+            if not path.is_file():
+                continue
+            lines = path.read_text(encoding="utf-8").splitlines()
+            idx = 0
+            while idx < len(lines):
+                stripped = lines[idx].strip()
+                if stripped.startswith("dbus") and not stripped.startswith("#"):
+                    start = idx + 1
+                    rule = stripped
+                    while not rule.rstrip().endswith(",") and idx + 1 < len(lines):
+                        idx += 1
+                        rule += " " + lines[idx].strip()
+                    if "receive" in rule and "peer=(" in rule and "name=" in rule and "name=org.freedesktop.DBus" not in rule:
+                        offenders.append(f"{path.relative_to(aa_root)}:{start}: {rule}")
+                idx += 1
+        self.assertEqual(offenders, [])
+        app_veth = (aa_root / "desktop/app-veth.tmpl").read_text(encoding="utf-8")
+        dns_probe = app_veth.split("profile app-veth-dns-probe ", 1)[1].split("\n}", 1)[0]
+        self.assertIn("ptrace (readby) peer=app-veth-native,", dns_probe)
+
+    def test_dbus_proxy_apparmor_profiles_declare_least_privilege_dbus_rules(self):
+        wrappers = (TARGET / "etc/apparmor.d/desktop/desktop-wrappers.tmpl").read_text(encoding="utf-8")
+        for label in ("chatgpt-dbus-proxy", "named-dbus-proxy", "torrent-dbus-proxy", "configured-dbus-proxy"):
+            body = wrappers.split(f"profile {label} ", 1)[1].split("\n  }", 1)[0]
+            self.assertIn("dbus (send, receive) bus=session peer=(name=org.freedesktop.DBus),", body, label)
+            self.assertIn("dbus (send, receive) bus=session path=/org/freedesktop/portal/{desktop,documents}{,/**} peer=(label=unconfined),", body, label)
+            expected_sys = (
+                "dbus (send, receive) bus=system path=/org/freedesktop/{UPower,login1}{,/**} peer=(label=unconfined),"
+                if label == "named-dbus-proxy"
+                else "dbus (send, receive) bus=system path=/org/freedesktop/UPower{,/**} peer=(label=unconfined),"
+            )
+            self.assertIn(expected_sys, body, label)
+        temp_proxies = wrappers.split("profile temporary-dbus-proxy ")[1:]
+        self.assertEqual(len(temp_proxies), 2)
+        for idx, chunk in enumerate(temp_proxies):
+            body = chunk.split("\n  }", 1)[0]
+            self.assertIn("dbus (send, receive) bus=session peer=(name=org.freedesktop.DBus),", body, f"temporary-dbus-proxy[{idx}]")
+            self.assertIn("dbus (send, receive) bus=session path=/org/freedesktop/portal/{desktop,documents}{,/**} peer=(label=unconfined),", body, f"temporary-dbus-proxy[{idx}]")
+            self.assertIn("dbus (send, receive) bus=system path=/org/freedesktop/UPower", body, f"temporary-dbus-proxy[{idx}]")
+        webapps = (TARGET / "etc/apparmor.d/desktop/web-apps.tmpl").read_text(encoding="utf-8")
+        wa_proxy = webapps.split("profile labwc-webapp-dbus-proxy ", 1)[1].split("\n}", 1)[0]
+        self.assertIn("dbus (send, receive) bus=session peer=(name=org.freedesktop.DBus),", wa_proxy)
+        self.assertIn("dbus (send, receive) bus=session path=/org/freedesktop/portal/{desktop,documents}{,/**} peer=(label=unconfined),", wa_proxy)
+        self.assertNotIn("bus=system", wa_proxy)
+        self.assertNotIn("org.freedesktop.secrets", wa_proxy)
 
 
 if __name__ == "__main__":

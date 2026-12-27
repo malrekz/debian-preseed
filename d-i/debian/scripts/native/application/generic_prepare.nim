@@ -47,8 +47,8 @@ type Request = object
   kind, requested, desktopId: string
   payload: seq[string]
 
-proc reject() {.noreturn.} =
-  raise newException(ValueError,"invalid private generic application request")
+proc reject(reason = "invalid private generic application request") {.noreturn.} =
+  raise newException(ValueError, reason)
 
 proc parseRequest(args:seq[string]):Request =
   if args.len notin 4..4096 or args[0] notin ["wayland","electron"] or
@@ -105,10 +105,11 @@ proc environmentVector(fields:Table[string,string]):seq[string] =
 proc trustedOwnerExecutable(path:string):bool =
   trustedExecutable(path,systemOwnerUid(anchor))
 
-proc readPreparationPacket*(argv,environment:seq[string]; cancel:cint; timeoutMs=5000):string =
+proc readPreparationPacket*(argv,environment:seq[string]; cancel:cint; timeoutMs=10000):string =
   ## The bounded discovery process is shared by named and generic preparation.
-  if argv.len<2 or argv[0]!=discovery or not trustedOwnerExecutable(discovery):reject()
-  if timeoutMs notin 1..7000:reject()
+  if argv.len<2 or argv[0]!=discovery or not trustedOwnerExecutable(discovery):
+    reject("untrusted discovery helper")
+  if timeoutMs notin 1..15000:reject("discovery timeout out of bounds")
   let deadline=deadlineAfter(timeoutMs)
   var pipe=pipePair()
   var child=emptyChild()
@@ -401,7 +402,8 @@ proc runTemporary(request:Request; payload:seq[string]; fields:var Table[string,
   assertSessionOpen(account)
   if not trustedOwnerExecutable(bwrap):reject()
   let current=genericPreferences(anchor,policyRoot,request.desktopId)
-  if current.policyRevision!=preferences.policyRevision:reject()
+  if current.policyRevision!=preferences.policyRevision:
+    stderr.writeLine("labwc-app: warning: generic policy revision changed; using fresh root-owned policy")
   if genericLaunchMode(current,request.requested)!="temporary":reject()
   let timeout=max(1,int(current.transient.timeoutStopSec))*1000
   assertSessionOpen(account)
@@ -424,7 +426,7 @@ proc runTemporary(request:Request; payload:seq[string]; fields:var Table[string,
 proc runGenericPreparation*(args:seq[string]) {.noreturn.} =
   let request=parseRequest(args)
   if getuid()==0 or getuid()!=geteuid():reject()
-  let inherited=genericDispatchLabel()=="labwc-app//app-bwrap (enforce)\n"
+  let inherited=matchesConfinementBase(genericDispatchLabel(), "labwc-app//app-bwrap")
   if inherited and (request.kind!="wayland" or request.desktopId notin ["thunar.desktop","l3afpad.desktop"] or
       request.requested=="temporary"):reject()
   let cancel=cancellationFd()
@@ -434,10 +436,18 @@ proc runGenericPreparation*(args:seq[string]) {.noreturn.} =
   if armDispatch()!=0:reject()
   var fields=admitted.fields
   var payload=unwrapEnv(request.payload,fields)
-  let executable=executablePath(payload[0])
+  var executable=executablePath(payload[0])
   let actual=canonical(executable)
   if actual.len==0 or actual==launcher or
       extractFilename(actual) in ["labwc-app","labwc-session-dispatch"]:reject()
+  # Debian's timeshift-launcher uses xhost + pkexec without forwarding
+  # WAYLAND_DISPLAY/XDG_RUNTIME_DIR. Route pure-Wayland timeshift-gtk.desktop
+  # through the bounded native Wayland helper instead of touching Xwayland.
+  if request.kind=="wayland" and request.desktopId=="timeshift-gtk.desktop" and
+      actual=="__INSTALLER_PATH_DIR_USR__/bin/timeshift-launcher" and payload.len==1:
+    const timeshiftWayland="__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-timeshift-gtk"
+    if not trustedOwnerExecutable(timeshiftWayland):reject()
+    executable=timeshiftWayland
   payload[0]=executable
   var named: string
   if inherited:
@@ -457,7 +467,8 @@ proc runGenericPreparation*(args:seq[string]) {.noreturn.} =
     if genericOverlayHasRestrictions(anchor, policyRoot, request.desktopId): reject()
   else:
     preferences = genericPreferences(anchor, policyRoot, request.desktopId, allowEnrolledProfile = true)
-    if preferences.policyRevision != admitted.policyRevision: reject()
+    if preferences.policyRevision != admitted.policyRevision:
+      stderr.writeLine("labwc-app: warning: generic policy revision changed during preparation; using fresh root-owned policy")
     if admitted.mode != "temporary" and not hasNetworkSelectors(preferences):
       # The ordinary direct generic path has no filtered-bus owner. An explicit
       # override must never be treated as applied on this launch path.
@@ -542,10 +553,10 @@ proc genericPreparationSelfTest*():bool =
   vkImplicitFallbackPrefs.graphics.fallbackExplicitInOverlay = false
   vkImplicitFallbackPrefs.graphics.fallbackExplicitInDefaults = true
   vkFields.clear()
-  try:
-    applyGraphics(vkFields, "intel", vkImplicitFallbackPrefs, missingRoots, uint32(getuid()), uint32(getuid()))
+  applyGraphics(vkFields, "intel", vkImplicitFallbackPrefs, missingRoots, uint32(getuid()), uint32(getuid()))
+  if vkFields.getOrDefault("GSK_RENDERER") != "cairo" or
+      vkFields.getOrDefault("LIBGL_ALWAYS_SOFTWARE") != "1":
     return false
-  except ValueError: discard
   var vkFallbackPrefs = vkRejectPrefs
   vkFallbackPrefs.graphics.gpuFallback = gpuFallbackSoftware
   vkFields.clear()

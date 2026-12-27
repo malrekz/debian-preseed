@@ -69,7 +69,10 @@ profile usr.sbin.tailscaled flags=(attach_disconnected, mediate_deleted) {
   dbus (send) bus=system path=/org/freedesktop/login1/session/*
     interface=org.freedesktop.DBus.Properties member={Get,GetAll}
     peer=(name=org.freedesktop.login1),
-  dbus (receive) bus=system peer=(name=org.freedesktop.login1),
+  # Under dbus-broker, receive peer=(name=...) matches the sender's unique bus
+  # name rather than its well-known name; scope by path and peer label.
+  dbus (receive) bus=system path=/org/freedesktop/login1{,/**}
+    peer=(label=unconfined),
   dbus (receive) bus=system peer=(name=org.freedesktop.DBus),
   # Adding logind D-Bus mediation must retain the daemon's DNS integration.
   dbus (send) bus=system path=/org/freedesktop/resolve1
@@ -79,7 +82,8 @@ profile usr.sbin.tailscaled flags=(attach_disconnected, mediate_deleted) {
   dbus (send) bus=system path=/org/freedesktop/resolve1
     interface=org.freedesktop.DBus.Peer member=Ping
     peer=(name=org.freedesktop.resolve1),
-  dbus (receive) bus=system peer=(name=org.freedesktop.resolve1),
+  dbus (receive) bus=system path=/org/freedesktop/resolve1{,/**}
+    peer=(label=unconfined),
   dbus (send) bus=system path=/org/freedesktop/NetworkManager
     interface=org.freedesktop.NetworkManager member=GetDeviceByIpIface
     peer=(name=org.freedesktop.NetworkManager),
@@ -89,7 +93,8 @@ profile usr.sbin.tailscaled flags=(attach_disconnected, mediate_deleted) {
   dbus (send) bus=system path=/org/freedesktop/NetworkManager{,/**}
     interface=org.freedesktop.DBus.Properties member={Get,GetAll}
     peer=(name=org.freedesktop.NetworkManager),
-  dbus (receive) bus=system peer=(name=org.freedesktop.NetworkManager),
+  dbus (receive) bus=system path=/org/freedesktop/NetworkManager{,/**}
+    peer=(label=unconfined),
   __INSTALLER_PATH_DIR_USR_SHARE__/doc/resolvconf/copyright r,
   __INSTALLER_PATH_DIR_DEV__/net/tun rw,
   # The multiqueue TUN backend enumerates its own queues after TUNSETIFF.
@@ -222,7 +227,9 @@ profile tailscale-netkit __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/tailscale-netk
   signal (send) set=(term,kill) peer=usr.sbin.tailscaled,
   signal (send) set=(term,kill) peer=usr.bin.tailscale,
   signal (receive) set=(chld) peer=usr.bin.tailscale,
-  dbus (send, receive) bus=system peer=(name=org.freedesktop.resolve1),
+  dbus (send) bus=system peer=(name=org.freedesktop.resolve1),
+  dbus (receive) bus=system path=/org/freedesktop/resolve1{,/**}
+    peer=(label=unconfined),
   dbus (send, receive) bus=system peer=(name=org.freedesktop.DBus),
   include if exists <local/usr.local.libexec.tailscale-netkit>
 }

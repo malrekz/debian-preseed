@@ -386,13 +386,6 @@ write_answers_file() {
     printf 'd-i grub-installer/skip seen true\n'
     write_static_network_answers
     write_installer_nameserver_answers
-    # Keep target network policy and mirror URIs intact for local APT replay,
-    # but do not perform d-i network configuration during strict replay.
-    selected_mode=$(source_installation_mode_effective) || return 1
-    if [ "$selected_mode" = offline ]; then
-      printf 'd-i netcfg/enable boolean false\n'
-      printf 'd-i netcfg/enable seen true\n'
-    fi
   } >>"$answers_file"
   chmod 0600 "$answers_file"
 }
@@ -412,13 +405,13 @@ render_answers_file() {
   fi
   # shellcheck disable=SC1090,SC1091
   installer_load_data_env "$HOST_POLICY_ENV"
-  if installer_external_secrets_prepare; then
+  if installer_usb_artifact_secrets_prepare; then
     :
   else
     credential_status=$?
     case "$credential_status" in
-      76) installer_fatal 'credential media cleanup outcome unknown; retained mountpoint' ;;
-      *) installer_fatal 'required credential input unavailable or private installer state inconsistent' ;;
+      76) installer_fatal 'USB secrets partition cleanup outcome unknown; retained mountpoint' ;;
+      *) installer_fatal 'required USB secrets input unavailable or private installer state inconsistent' ;;
     esac
   fi
   read_network_domain_answer
@@ -508,7 +501,6 @@ case "${1:-}" in
     installer_fetch_host_env "$seed_base" "$HOST_PROFILE" "${STATE_DIR}/selected-host.env" 0600
     /bin/sh -n "${STATE_DIR}/selected-host.env" || installer_fatal 'selected host environment has invalid shell syntax'
     installer_load_data_env "${STATE_DIR}/selected-host.env" || installer_fatal 'selected host environment rejected'
-    installer_offline_select_mode "$seed_base" || installer_fatal 'installation acquisition policy selection failed before partitioning'
     write_class_policy_env "$POLICY_ENV_FILE"
     ;;
   render)

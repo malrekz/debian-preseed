@@ -1,0 +1,33 @@
+#!/bin/sh
+# Runs after target normalization and snapshot capture, before log archive and 95umount.
+# Releases temporary DKMS build budget and wipes RAM-staged USB partition secrets.
+set -eu
+runtime=${INSTALLER_RUNTIME_DIR:-/tmp/install-runtime}
+# shellcheck disable=SC1090,SC1091
+. "$runtime/bootstrap/common-lib.sh" || exit $?
+exec >>"$(installer_runtime_log_file)" 2>&1
+trap 'status=$?; trap - EXIT; [ "$status" -eq 0 ] || printf "%s failed (status=%s)\n" "$0" "$status" >&2; exit "$status"' EXIT
+installer_load_context_if_present ||
+  installer_warn 'installer context unavailable during USB artifacts cleanup; continuing'
+installer_operation_context_repo hooks/installer/finish-install.d/94zz-90-usb-artifacts-cleanup 11 usb_artifacts_cleanup
+if [ -r "${DIR_INSTALLER_ENV}/host.env" ]; then
+  installer_load_data_env "${DIR_INSTALLER_ENV}/host.env" ||
+    installer_warn 'cannot load host.env during USB artifacts cleanup'
+fi
+if command -v installer_dkms_budget_finish >/dev/null 2>&1; then
+  installer_dkms_budget_finish || installer_fatal 'could not release owned DKMS build budget'
+fi
+state=$(installer_runtime_state_dir)
+secret_root=$state/usb-secrets
+if [ -e "$secret_root" ] || [ -L "$secret_root" ]; then
+  installer_private_directory "$secret_root" || installer_fatal 'unsafe staged USB secrets directory'
+  for asset in .profile .ready preseed.env git_ed25519 git_ed25519.pub lan_ed25519.pub \
+      aptly-jcramer.xyz-gpg.asc dns-upstream-ca dns-upstream-ca.name; do
+    path=$secret_root/$asset
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      installer_private_file "$path" || installer_fatal 'unsafe staged USB secret cleanup path'
+      rm -f "$path"
+    fi
+  done
+  rmdir "$secret_root" || installer_fatal 'unexpected contents in staged USB secrets directory'
+fi

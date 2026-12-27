@@ -388,26 +388,14 @@ class InstallerContracts(unittest.TestCase):
         function = source[start:stop]
         fixture = r'''
 target_root=$1
-fixture_mode=$2
-scenario=$3
 software_fatal() { printf '%s\n' "$*" >&2; exit 81; }
 software_info() { printf '%s\n' "$*"; }
 software_warn() { printf '%s\n' "$*" >&2; }
-source_installation_mode_effective() { printf '%s\n' "$fixture_mode"; }
 software_require_https_url() { case "$2" in https://fixture.invalid/*) return 0 ;; *) exit 99 ;; esac; }
 software_validate_abs_path() { case "$2" in /fixture.bin|/fixture.bin.part) return 0 ;; *) exit 99 ;; esac; }
 software_validate_sha256() { [ "$2" = "$pin" ]; }
-installer_artifact_restore_wait() {
-    [ "$2" = "$target_root/fixture.bin" ] || exit 99
-    [ "$scenario" = hit ] || return 1
-    printf fixture >"$2"
-}
-installer_artifact_restore() { installer_artifact_restore_wait "$@"; }
-installer_offline_restore_public() { return 1; }
-installer_prefer_cached_public() { return 1; }
 software_download_curl() {
     [ "$1" = /fixture.bin.part ] && [ "$2" = https://fixture.invalid/archive ] || exit 99
-    [ "$fixture_mode" != offline ] || exit 98
     printf 'network\n' >>"$target_root/transport"
     printf fixture >"$target_root$1"
     printf '200\nhttps://fixture.invalid/archive\napplication/octet-stream\n'
@@ -415,26 +403,13 @@ software_download_curl() {
 pin=$(printf fixture | sha256sum | awk '{print $1}')
 software_download Fixture https://fixture.invalid/archive /fixture.bin artifact fatal "$pin"
 '''
-        for mode, scenario in itertools.product(('online', 'prefer-offline', 'offline'),
-                                                 ('hit', 'miss')):
-            with self.subTest(mode=mode, scenario=scenario):
-                case = self.work / (mode + '-' + scenario)
-                case.mkdir(mode=0o700)
-                result = self.run_private(['/bin/sh', '-eu', '-c', function + '\n' + fixture,
-                                           'fixture', str(case), mode, scenario])
-                if mode == 'offline' and scenario == 'miss':
-                    self.assertEqual(result.returncode, 81, result.stderr)
-                    self.assertFalse((case / 'transport').exists())
-                    self.assertNotIn('downloading Fixture', result.stdout)
-                elif scenario == 'hit':
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn('mode=' + mode + ' source=cache', result.stdout)
-                    self.assertNotIn('downloading Fixture', result.stdout)
-                    self.assertFalse((case / 'transport').exists())
-                else:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn('mode=' + mode + ' source=network cache=not-reused', result.stdout)
-                    self.assertEqual((case / 'transport').read_text(), 'network\n')
+        case = self.work / 'online'
+        case.mkdir(mode=0o700)
+        result = self.run_private(['/bin/sh', '-eu', '-c', function + '\n' + fixture,
+                                   'fixture', str(case)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('mode=online source=network', result.stdout)
+        self.assertEqual((case / 'transport').read_text(), 'network\n')
 
     def test_codex_archive_limits_include_ignored_metadata_and_headers(self):
         driver = self.work / 'codex-archive-driver.py'
@@ -936,9 +911,9 @@ desktop_xwayland_extract_private_debs "Xwayland repository library" /fixture/ext
                     self.assertNotIn('extract', (root / 'calls').read_text().splitlines())
 
 
-class PrivateDebCacheHandoffTests(unittest.TestCase):
+class PrivateDebAcquisitionTests(unittest.TestCase):
     def invoke(self, prefix, mode, identity='fixture|1.0|amd64'):
-        with tempfile.TemporaryDirectory(prefix='private-deb-cache-') as temporary:
+        with tempfile.TemporaryDirectory(prefix='private-deb-acquire-') as temporary:
             root = Path(temporary)
             (root / 'target/private').mkdir(parents=True)
             source = (SEED / f'scripts/desktop/{prefix}.sh').read_text()
@@ -951,14 +926,6 @@ class PrivateDebCacheHandoffTests(unittest.TestCase):
 TARGET_ROOT="$FIXTURE_ROOT/target"
 desktop_satty_fail() { printf '%s\n' "$*" >&2; exit 81; }
 desktop_xwayland_fail() { desktop_satty_fail "$@"; }
-installer_artifact_restore_wait() {
-    [ "$MODE" = hit ] || return 1
-    [ "$2" = "$TARGET_ROOT/private/package.deb" ] || return 90
-    sum=$(printf 'fixture archive' | sha256sum)
-    [ "${sum%% *}" = "$1" ] || return 91
-    printf 'fixture archive' >"$2"
-    printf 'cache\n' >>"$FIXTURE_ROOT/calls"
-}
 attempt_in_target() {
     while [ "$#" -gt 0 ]; do
         if [ "$1" = --output ]; then
@@ -985,10 +952,6 @@ capture_target_deb_identity() {
     printf 'identity\n' >>"$FIXTURE_ROOT/calls"
     printf '%s\n' "$IDENTITY"
 }
-installer_artifact_publish_verified() {
-    [ "$2" = "$TARGET_ROOT/private/package.deb" ] || return 96
-    printf 'publish\n' >>"$FIXTURE_ROOT/calls"
-}
 pin=$(printf 'fixture archive' | sha256sum)
 pin=${pin%% *}
 '''
@@ -1004,29 +967,18 @@ pin=${pin%% *}
             )
             return result, (root / 'calls').read_text().splitlines()
 
-    def test_verified_cache_hit_needs_no_duplicate_hash_or_publication(self):
-        for prefix in ('satty', 'xwayland'):
-            with self.subTest(prefix=prefix):
-                result, calls = self.invoke(prefix, 'hit')
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(calls, ['cache', 'identity'])
-
-    def test_cold_archive_still_requires_pin_and_identity_before_publication(self):
+    def test_online_archive_requires_pin_and_identity(self):
         for prefix in ('satty', 'xwayland'):
             with self.subTest(prefix=prefix):
                 result, calls = self.invoke(prefix, 'cold')
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(calls, ['network', 'hash', 'identity', 'publish'])
+                self.assertEqual(calls, ['network', 'hash', 'identity'])
                 result, calls = self.invoke(prefix, 'corrupt')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(calls, ['network', 'hash'])
-
-    def test_cache_hit_does_not_bypass_expected_package_identity(self):
-        for prefix in ('satty', 'xwayland'):
-            with self.subTest(prefix=prefix):
-                result, calls = self.invoke(prefix, 'hit', 'other|1.0|amd64')
+                result, calls = self.invoke(prefix, 'cold', 'other|1.0|amd64')
                 self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(calls, ['cache', 'identity'])
+                self.assertEqual(calls, ['network', 'hash', 'identity'])
 
 
 

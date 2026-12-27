@@ -173,14 +173,6 @@ desktop_xwayland_download_private_deb() {
   xwayland_download_label=$1
   xwayland_download_url=$2
   xwayland_download_path=$3
-  xwayland_download_sha256=${4:-}
-  xwayland_download_cache_hit=false
-  if [ -n "$xwayland_download_sha256" ] &&
-     command -v installer_artifact_restore_wait >/dev/null 2>&1 &&
-     installer_artifact_restore_wait "$xwayland_download_sha256" "${TARGET_ROOT}$xwayland_download_path" 134217728; then
-    xwayland_download_cache_hit=true
-    return 0
-  fi
 
   if ! attempt_in_target "download private ${xwayland_download_label} package from Debian Snapshot" \
     __INSTALLER_PATH_DIR_USR_BIN__/env -i \
@@ -652,18 +644,12 @@ desktop_xwayland_prepare_private_deb() {
   [ -f "$xwayland_private_deb_host" ] && [ ! -L "$xwayland_private_deb_host" ] ||
     desktop_xwayland_fail "private Xwayland download is missing package: ${xwayland_private_expected_package}"
 
-  # A successful restore authenticated the exact private staged bytes.
-  # Fresh network downloads still require the same configured SHA-256 pin.
-  if [ "$xwayland_download_cache_hit" = true ]; then
-    xwayland_private_deb_sha256=$xwayland_private_expected_sha256
-  else
-    xwayland_private_deb_sha256=$(
-      capture_in_target "hash private ${xwayland_private_expected_package} package" __INSTALLER_PATH_DIR_USR_BIN__/sha256sum "$xwayland_private_deb" |
-        awk '{print $1}'
-    )
-    [ "$xwayland_private_deb_sha256" = "$xwayland_private_expected_sha256" ] ||
-      desktop_xwayland_fail "downloaded ${xwayland_private_expected_package} package SHA-256 does not match the pinned Debian package"
-  fi
+  xwayland_private_deb_sha256=$(
+    capture_in_target "hash private ${xwayland_private_expected_package} package" __INSTALLER_PATH_DIR_USR_BIN__/sha256sum "$xwayland_private_deb" |
+      awk '{print $1}'
+  )
+  [ "$xwayland_private_deb_sha256" = "$xwayland_private_expected_sha256" ] ||
+    desktop_xwayland_fail "downloaded ${xwayland_private_expected_package} package SHA-256 does not match the pinned Debian package"
 
   xwayland_private_identity=$(capture_target_deb_identity "$xwayland_private_deb") ||
     desktop_xwayland_fail "failed to read private Debian archive identity"
@@ -677,10 +663,6 @@ EOF_DEB_IDENTITY
   [ "$xwayland_private_architecture" = "$xwayland_private_expected_architecture" ] ||
     desktop_xwayland_fail "downloaded ${xwayland_private_expected_package} package has unexpected Architecture: ${xwayland_private_architecture:-unset}"
 
-  if [ "$xwayland_download_cache_hit" = false ] &&
-     command -v installer_artifact_publish_verified >/dev/null 2>&1; then
-    installer_artifact_publish_verified "$xwayland_private_expected_sha256" "$xwayland_private_deb_host" 134217728 || :
-  fi
   XWAYLAND_PRIVATE_PACKAGE_SHA256=$xwayland_private_deb_sha256
 }
 

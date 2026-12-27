@@ -111,9 +111,7 @@ devops_validate_bazel_policy() {
 
 devops_validate_publishing_policy() {
   : "${DEVOPS_APTLY_ROOT_SUBDIR:?DEVOPS_APTLY_ROOT_SUBDIR must be set before DevOps provisioning}"
-  : "${DEVOPS_APTLY_SIGNING_KEY_FILE_DI_PATH:?DEVOPS_APTLY_SIGNING_KEY_FILE_DI_PATH must be set before DevOps provisioning}"
-  : "${DEVOPS_APTLY_SIGNING_KEY_FILE_FALLBACK_PATH:?DEVOPS_APTLY_SIGNING_KEY_FILE_FALLBACK_PATH must be set before DevOps provisioning}"
-  : "${DEVOPS_APTLY_SIGNING_KEY_FILE_FALLBACK_PARTITION:?DEVOPS_APTLY_SIGNING_KEY_FILE_FALLBACK_PARTITION must be set before DevOps provisioning}"
+  : "${DEVOPS_APTLY_SIGNING_KEY_FILE_NAME:?DEVOPS_APTLY_SIGNING_KEY_FILE_NAME must be set before DevOps provisioning}"
   : "${DEVOPS_APTLY_R2_ENDPOINT_URL:?DEVOPS_APTLY_R2_ENDPOINT_URL must be set before DevOps provisioning}"
   : "${DEVOPS_APTLY_R2_ENDPOINT_NAME:?DEVOPS_APTLY_R2_ENDPOINT_NAME must be set before DevOps provisioning}"
   : "${DEVOPS_APTLY_R2_BUCKET:?DEVOPS_APTLY_R2_BUCKET must be set before DevOps provisioning}"
@@ -131,20 +129,10 @@ devops_validate_publishing_policy() {
   : "${DEVOPS_OSC_CREDENTIALS_BACKEND:?DEVOPS_OSC_CREDENTIALS_BACKEND must be set before DevOps provisioning}"
 
   devops_validate_relative_path "DEVOPS_APTLY_ROOT_SUBDIR" "$DEVOPS_APTLY_ROOT_SUBDIR"
-  devops_validate_file_path \
-    "DEVOPS_APTLY_SIGNING_KEY_FILE_DI_PATH" \
-    "$DEVOPS_APTLY_SIGNING_KEY_FILE_DI_PATH"
-  devops_validate_file_path \
-    "DEVOPS_APTLY_SIGNING_KEY_FILE_FALLBACK_PATH" \
-    "$DEVOPS_APTLY_SIGNING_KEY_FILE_FALLBACK_PATH"
-  devops_validate_abs_path \
-    "DEVOPS_APTLY_SIGNING_KEY_FILE_FALLBACK_PARTITION" \
-    "$DEVOPS_APTLY_SIGNING_KEY_FILE_FALLBACK_PARTITION"
-  case "$DEVOPS_APTLY_SIGNING_KEY_FILE_FALLBACK_PARTITION" in
-    __INSTALLER_PATH_DIR_DEV__/*) ;;
-    *)
+  case "$DEVOPS_APTLY_SIGNING_KEY_FILE_NAME" in
+    ''|.|..|*/*|*[!A-Za-z0-9._-]*)
       devops_fatal \
-        "DEVOPS_APTLY_SIGNING_KEY_FILE_FALLBACK_PARTITION must be below __INSTALLER_PATH_DIR_DEV__"
+        "DEVOPS_APTLY_SIGNING_KEY_FILE_NAME must be a safe basename"
       ;;
   esac
   devops_validate_openpgp_fingerprint \

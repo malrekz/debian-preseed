@@ -437,7 +437,7 @@ class DebconfRootTests(RootFixture):
                      shutil.which("busybox") and shutil.which("ldd"),
                      "root, chroot, ldd, and busybox required")
 class InstallerRootFilesystemTests(RootFixture):
-    def test_default_path_is_installer_slash_preseed_env_not_target(self):
+    def test_default_path_uses_staged_usb_secrets_not_initrd_or_target(self):
         root = self.path / "chroot"
         root.mkdir()
         binary = Path(shutil.which("busybox"))
@@ -452,7 +452,7 @@ class InstallerRootFilesystemTests(RootFixture):
             dest.parent.mkdir(parents=True, exist_ok=True)
             payload_copyfile(source, dest)
             dest.chmod(0o755)
-        for applet in ("sh", "cat", "id", "ls", "chmod", "mktemp", "sed", "rm"):
+        for applet in ("sh", "awk", "cat", "id", "ls", "chmod", "mktemp", "sed", "rm"):
             (root / "bin" / applet).symlink_to("busybox")
         (root / "tmp").mkdir(mode=0o1777)
         (root / "tmp").chmod(0o1777)
@@ -462,31 +462,62 @@ class InstallerRootFilesystemTests(RootFixture):
         (root / "dev/null").touch()
         (root / "target").mkdir()
         (root / "proc/cmdline").write_text("quiet\n")
-        (root / "preseed.env").write_text("PRESEED_ROOT_PASSWORD='Installer-Root-Fixture'\n")
+        # Decoy files at initrd / and /target must never be read.
+        (root / "preseed.env").write_text("PRESEED_ROOT_PASSWORD='Wrong-Initrd-Fixture'\n")
         (root / "target/preseed.env").write_text("PRESEED_ROOT_PASSWORD='Wrong-Target-Fixture'\n")
         (root / "preseed.env").chmod(0o600)
         (root / "target/preseed.env").chmod(0o600)
+        state = root / "runtime/state"
+        state.mkdir(parents=True, mode=0o700)
+        state.chmod(0o700)
+        staged = state / "usb-secrets"
+        staged.mkdir(mode=0o700)
+        staged.chmod(0o700)
+        (staged / ".profile").write_text("btrfs-de-p15s\n")
+        (staged / ".profile").chmod(0o600)
+        (staged / ".ready").write_text("ready\n")
+        (staged / ".ready").chmod(0o600)
+        (staged / "preseed.env").write_text("PRESEED_ROOT_PASSWORD='Staged-USB-Fixture'\n")
+        (staged / "preseed.env").chmod(0o600)
         payload_copyfile(RUNTIME, root / "runtime-common.sh")
         payload_copyfile(INSTALLER, root / "installer-common.sh")
+        chroot_env = {
+            "PATH": "/bin",
+            "LC_ALL": "C",
+            "INSTALLER_RUNTIME_DIR": "/runtime",
+            "DIR_INSTALLER_RUNTIME_STATE": "/runtime/state",
+            "INSTALLER_HOST_PROFILE_ENV_NAME": "btrfs-de-p15s",
+        }
         for prefix in ("runtime", "installer"):
-            for commandline, expected in (("quiet", "Installer-Root-Fixture"),
-                                          ("quiet root_password=First-Fixture root_password=Second-Fixture", None)):
+            for commandline, expected in (("quiet", "Staged-USB-Fixture"),
+                                          ("quiet root_password=First-Fixture root_password=Second-Fixture", "Staged-USB-Fixture")):
                 with self.subTest(resolver=prefix, cmdline=commandline):
                     (root / "proc/cmdline").write_text(commandline + "\n")
                     result = subprocess.run(
                         payload_installed_argv([shutil.which("chroot"), str(root), "/bin/busybox", "sh", "-c",
                          f"set -eu; . /{prefix}-common.sh; {prefix}_cmdline_value root_password"]),
-                        env={"PATH": "/bin", "LC_ALL": "C"},
+                        env=chroot_env,
                         text=True, capture_output=True, timeout=5,
                     )
                     if result.returncode and "Operation not permitted" in result.stderr:
                         self.skipTest("container does not allow chroot")
-                    if expected is None:
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertNotIn('First-Fixture', result.stderr + result.stdout)
-                    else:
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(result.stdout, expected + "\n")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, expected + "\n")
+        # Without staged USB secrets, neither resolver falls back to /preseed.env.
+        shutil.rmtree(staged)
+        (root / "proc/cmdline").write_text("quiet\n")
+        for prefix in ("runtime", "installer"):
+            with self.subTest(resolver=prefix, staged=False):
+                result = subprocess.run(
+                    payload_installed_argv([shutil.which("chroot"), str(root), "/bin/busybox", "sh", "-c",
+                     f"set -eu; . /{prefix}-common.sh; {prefix}_cmdline_value root_password"]),
+                    env=chroot_env,
+                    text=True, capture_output=True, timeout=5,
+                )
+                if result.returncode and "Operation not permitted" in result.stderr:
+                    self.skipTest("container does not allow chroot")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
 
 
 if __name__ == "__main__":

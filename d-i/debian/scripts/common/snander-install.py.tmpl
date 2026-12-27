@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import shutil
 import signal
 import stat
@@ -80,12 +79,9 @@ def regular(path: Path, maximum: int) -> bytes:
         return data
 
 
-def archive_digest(path: Path, destination: Path, deadline: float, *, private_stage=None) -> str:
+def archive_digest(path: Path, destination: Path, deadline: float) -> str:
     """Copy and authenticate the private archive in one bounded-memory pass."""
-    if private_stage is None:
-        directory(path.parent)
-    elif path.parent != private_stage:
-        raise ArtifactError('unapproved private cache candidate')
+    directory(path.parent)
     directory(destination.parent)
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     with os.fdopen(descriptor, 'rb') as source:
@@ -314,31 +310,7 @@ def archive_members(path: Path, commit: str) -> dict[str, bytes]:
     return selected
 
 
-def load_artifact_stage(raw):
-    """The bridge is installer-authenticated source, never removable code."""
-    if not raw:
-        return None
-    stage = Path(raw)
-    try:
-        if (stage.parent != Path('__INSTALLER_PATH_DIR_VAR_TMP__')
-                or not re.fullmatch(r'\.installer-artifact-snander\.[A-Za-z0-9]{6}', stage.name)
-                or stage.resolve(strict=True) != stage):
-            return None
-        info = stage.lstat()
-        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
-                or stat.S_IMODE(info.st_mode) != 0o700):
-            return None
-        bridge = stage / 'bridge.py'
-        info = bridge.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
-                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
-            return None
-        return runpy.run_path(str(bridge))['ArtifactInput'](stage)
-    except (OSError, ValueError, KeyError, ImportError, SyntaxError):
-        return None
-
-
-def install(value: dict, lock: int, deadline: float, artifact=None, *, offline=False) -> None:
+def install(value: dict, lock: int, deadline: float) -> None:
     PROGRESS['operation'] = 'release-directory'
     directory(RELEASES,create=True)
     release = RELEASES/value['version']
@@ -370,31 +342,11 @@ def install(value: dict, lock: int, deadline: float, artifact=None, *, offline=F
                 (staging/name).mkdir(mode=0o755)
                 (staging/name).chmod(0o755)
             staged_archive = staging/'source'/('SNANDer-'+value['commit']+'.tar.gz')
-            # Authenticate the private cached input while copying it into the
-            # native release stage. On a bad cache candidate, retain no bytes
-            # and use the original supervised acquisition.
-            cached = False
-            if artifact is not None:
-                candidate = artifact.stage / ('input-' + value['sha256'])
-                try:
-                    PROGRESS['operation'] = 'cache-authentication'
-                    cached = (archive_digest(candidate, staged_archive, deadline,
-                                             private_stage=artifact.stage) == value['sha256'])
-                except InterruptedError:
-                    raise
-                except (OSError, ArtifactError):
-                    if time.monotonic() >= deadline:
-                        raise
-                if not cached:
-                    staged_archive.unlink(missing_ok=True)
-            if not cached:
-                if offline:
-                    raise ArtifactError('required offline firmware archive missing or corrupt')
-                PROGRESS['operation'] = 'download'
-                download(value,archive,lock)
-                PROGRESS['operation'] = 'archive-authentication'
-                if archive_digest(archive,staged_archive,deadline) != value['sha256']:
-                    raise ArtifactError('firmware archive digest differs')
+            PROGRESS['operation'] = 'download'
+            download(value,archive,lock)
+            PROGRESS['operation'] = 'archive-authentication'
+            if archive_digest(archive,staged_archive,deadline) != value['sha256']:
+                raise ArtifactError('firmware archive digest differs')
             PROGRESS['operation'] = 'archive-members'
             files = archive_members(staged_archive,value['commit'])
             binary_data = files['SNANDer-'+value['commit']+'/Linux/SNANDer']
@@ -406,8 +358,6 @@ def install(value: dict, lock: int, deadline: float, artifact=None, *, offline=F
             os.chmod(staging,0o755);sync(staging)
             PROGRESS['operation'] = 'release-publication'
             os.rename(staging,release);sync(RELEASES)
-            if artifact is not None and not cached:
-                artifact.retain(archive, value['sha256'], MAX_ARCHIVE_BYTES)
         except OutcomeUnknown:
             uncertain = True
             raise
@@ -429,13 +379,6 @@ def install(value: dict, lock: int, deadline: float, artifact=None, *, offline=F
 def main(argv: list[str]) -> int:
     if os.geteuid() != 0:
         raise ArtifactError('root and a registered firmware installer operation are required')
-    artifact = None
-    offline = bool(argv and argv[0] == '--offline')
-    if offline:
-        argv = argv[1:]
-    if len(argv) == 2 and argv[0] == '--artifact-stage':
-        artifact = load_artifact_stage(argv[1])
-        argv = []
     if argv not in ([],['--recover-after-reboot']):
         raise ArtifactError('root and a registered firmware installer operation are required')
     deadline = time.monotonic() + INSTALL_TIMEOUT_SECONDS
@@ -490,7 +433,7 @@ def main(argv: list[str]) -> int:
             raise ArtifactError('no firmware recovery is pending')
         PROGRESS['operation'] = 'policy'
         value = policy()
-        install(value,fd,deadline,artifact,offline=offline)
+        install(value,fd,deadline)
         return 0
     finally:
         os.close(fd)

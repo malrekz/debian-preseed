@@ -59,8 +59,6 @@ WORK_ROOTS = {
     'server/devops': Path('__INSTALLER_PATH_DIR_SERVER_DEVOPS_WORK__'),
 }
 DEADLINE = 0.0
-INSTALLATION_OFFLINE = False
-ARTIFACT_STAGE = None
 
 
 class OutcomeUnknown(RuntimeError):
@@ -341,37 +339,6 @@ def target_architecture() -> str:
     return value
 
 
-def acquisition_plan(operation: str, role: str, arch: str) -> None:
-    """Emit only public URLs and their reviewed content identities."""
-    catalog = json_document(regular(CATALOG))
-    if operation == 'profile-packages':
-        records = catalog['profile_packages'].values()
-    elif operation == 'install':
-        names = {
-            'server/github-actions': ('github-actions',),
-            'server/gitlab-cicd': ('gitlab-cicd',),
-            'server/technitium': ('technitium', 'dotnet'),
-            'server/devops': ('buildbuddy',),
-        }[role]
-        records = [catalog['artifacts'][name] for name in names]
-    else:
-        raise ValueError('operation has no public acquisition plan')
-    seen = set()
-    for record in records:
-        artifact = record['architectures'][arch]
-        algorithm = 'sha512' if 'sha512' in artifact else 'sha256'
-        expected = artifact[algorithm]
-        url = artifact['url']
-        if (re.fullmatch('[0-9a-f]{' + str(hashlib.new(algorithm).digest_size * 2) + '}', expected) is None
-                or re.fullmatch(r'https://[A-Za-z0-9._~:/%+!(),=-]{1,2040}', url) is None
-                or urllib.parse.urlsplit(url).hostname not in record['hosts']):
-            raise ValueError('unsafe public artifact plan')
-        key = (algorithm, expected, url)
-        if key not in seen:
-            print('|'.join(key))
-            seen.add(key)
-
-
 def verify_acquired_archive(path: Path, algorithm: str, expected: str) -> str:
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     digest = hashlib.new(algorithm)
@@ -399,39 +366,11 @@ def acquire(record: dict, arch: str, destination: Path) -> str:
     expected = artifact[algorithm]
     if re.fullmatch('[0-9a-f]{' + str(hashlib.new(algorithm).digest_size * 2) + '}', expected) is None:
         raise ValueError('artifact has no reviewed content identity')
-    # The installer owns a private stage next to this temporary program.
-    # Cache data cannot choose the native SHA-256/SHA-512 release identity.
-    if ARTIFACT_STAGE is not None:
-        candidate = ARTIFACT_STAGE / ('input-' + expected)
-        if candidate.exists() or candidate.is_symlink():
-            try:
-                result = verify_acquired_archive(candidate, algorithm, expected)
-                # Same target filesystem when possible; cross-device moves are
-                # copied by shutil without exposing the source as a hardlink.
-                shutil.move(candidate, destination)
-                destination.chmod(0o600)
-                return result
-            except (OSError, ValueError):
-                if INSTALLATION_OFFLINE:
-                    raise
-    if INSTALLATION_OFFLINE:
-        raise ValueError('required offline server archive unavailable')
     # One shared HTTP owner validates every hop before requesting it and bounds
     # streaming/retries/final waits. Signed URLs never enter diagnostics.
     command(['__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/installer-artifact-fetch',
              artifact['url'], str(destination), 'artifact', ' '.join(record['hosts'])], timeout=900)
-    result = verify_acquired_archive(destination, algorithm, expected)
-    if ARTIFACT_STAGE is not None:
-        # Keep a verified copy for the installer cache owner. A capture I/O
-        # failure does not invalidate the already authenticated installation.
-        output = ARTIFACT_STAGE / ('output-' + expected)
-        try:
-            with destination.open('rb') as source, output.open('xb') as target:
-                os.fchmod(target.fileno(), 0o600)
-                shutil.copyfileobj(source, target, 1024 * 1024)
-        except OSError:
-            output.unlink(missing_ok=True)
-    return result
+    return verify_acquired_archive(destination, algorithm, expected)
 
 
 def relative(name: str) -> str:
@@ -1737,24 +1676,15 @@ def configure_runner(role: str, input_path: str) -> None:
 def setup_main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--defaults-root', type=Path)
-    parser.add_argument('--acquisition-plan', action='store_true')
-    parser.add_argument('--offline', action='store_true')
-    parser.add_argument('--artifact-stage', action='store_true')
     parser.add_argument('operation', choices=('foundation', 'profile-packages', 'account', 'devops-account', 'codex-account', 'install', 'configure-runner'))
     parser.add_argument('role', choices=('server', *ROLES))
     parser.add_argument('argument', nargs='?')
     parser.add_argument('private_input', nargs='?')
     args = parser.parse_args()
     if os.geteuid() != 0:
-        parser.error('offline server setup requires target root')
-    global DEADLINE, DEFAULTS_ROOT, INSTALLATION_OFFLINE, ARTIFACT_STAGE
+        parser.error('server setup requires target root')
+    global DEADLINE, DEFAULTS_ROOT
     DEFAULTS_ROOT = args.defaults_root
-    INSTALLATION_OFFLINE = args.offline
-    if args.artifact_stage:
-        ARTIFACT_STAGE = Path(__file__).parent / 'artifacts'
-        info = ARTIFACT_STAGE.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid or stat.S_IMODE(info.st_mode) != 0o700:
-            parser.error('unsafe installer artifact stage')
     DEADLINE = time.monotonic() + 1800
     try:
         roles = selected_server_roles()
@@ -1763,11 +1693,6 @@ def setup_main() -> int:
         family_operation = args.operation in ('foundation', 'profile-packages', 'account', 'codex-account')
         if (family_operation and args.role != 'server') or (not family_operation and args.role not in roles):
             raise ValueError('setup role is absent from rendered installation policy')
-        if args.acquisition_plan:
-            acquisition_plan(args.operation, args.role, args.argument or '')
-            return 0
-        if INSTALLATION_OFFLINE and args.operation == 'configure-runner':
-            raise ValueError('offline runner enrollment is deferred')
         with ownership_lock():
             if args.operation == 'foundation':
                 foundation(roles, args.argument or '', args.private_input or '')

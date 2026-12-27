@@ -49,31 +49,6 @@ disk_uses() (
   exit 1
 )
 
-disk_is_reserved_label() {
-  upper=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
-  case "$upper" in
-    DEBIAN_CACHE|DEBIAN_CACHE_*|DEBIAN_SECRETS|DEBIAN_SECRETS_*) return 0 ;;
-  esac
-  return 1
-}
-
-disk_blkid_is_busybox() {
-  blkid_path=$(command -v blkid 2>/dev/null || true)
-  case "$blkid_path" in
-    /*)
-      blkid_real=$(readlink -f "$blkid_path" 2>/dev/null || printf '%s' "$blkid_path")
-      if [ -e /bin/busybox ]; then
-        busybox_real=$(readlink -f /bin/busybox 2>/dev/null || printf '/bin/busybox')
-        [ "$blkid_real" != "$busybox_real" ] || return 0
-      fi
-      case "${blkid_real##*/}" in
-        busybox|busybox.*) return 0 ;;
-      esac
-      ;;
-  esac
-  return 1
-}
-
 disk_is_external_bus() (
   base=$(readlink -f "$disk_sys_root/$1") || exit 1
   current=$base
@@ -109,118 +84,6 @@ disk_is_external_bus() (
     depth=$((depth + 1))
   done
   exit 1
-)
-
-# Reserved storage is never an installation target, regardless of optional
-# caching policy or a USB bridge reporting removable=0. Inspect GPT names
-# as well as filesystem labels; a damaged filesystem must not defeat protection.
-disk_check_export_reserved() (
-  while IFS= read -r entry; do
-    case "$entry" in
-      LABEL=*)
-        if disk_is_reserved_label "${entry#LABEL=}"; then exit 1; fi
-        ;;
-      PART_ENTRY_NAME=*)
-        if disk_is_reserved_label "${entry#PART_ENTRY_NAME=}"; then exit 1; fi
-        ;;
-    esac
-  done
-)
-
-disk_check_busybox_reserved() (
-  node=$1
-  [ -r "$node" ] || exit 1
-  if raw=$(blkid "$node" 2>/dev/null); then
-    parsed=$(printf '%s\n' "$raw" | LC_ALL=C awk '
-      {
-        line=$0
-        sub(/^[^:]*:[ \t]*/, "", line)
-        while (match(line, /(LABEL|PARTLABEL)="[^"]*"/)) {
-          token=substr(line, RSTART, RLENGTH)
-          eq=index(token, "=")
-          key=substr(token, 1, eq-1)
-          val=substr(token, eq+2, length(token)-eq-2)
-          if (key == "PARTLABEL") key = "PART_ENTRY_NAME"
-          print key "=" val
-          line=substr(line, RSTART+RLENGTH)
-        }
-      }
-    ') || exit 1
-    printf '%s\n' "$parsed" | disk_check_export_reserved || exit 1
-    exit 0
-  else
-    status=$?
-    [ "$status" -eq 2 ] || exit 1
-  fi
-)
-
-disk_check_reserved_member() (
-  member=$1
-  node=$disk_dev_root/${member##*/}
-  disk_is_block "$node" || exit 1
-  if [ -f "$member/uevent" ]; then
-    while IFS= read -r entry; do
-      case "$entry" in
-        PARTNAME=*)
-          if disk_is_reserved_label "${entry#PARTNAME=}"; then
-            log "excluded reserved partition label on $node"
-            exit 1
-          fi
-          ;;
-      esac
-    done <"$member/uevent"
-  fi
-  if disk_blkid_is_busybox; then
-    disk_check_busybox_reserved "$node" || exit 1
-    exit 0
-  fi
-  # The low-level probe avoids stale blkid cache entries. Status 2 means no
-  # recognizable signature. Status 8 indicates ambivalent leftover signatures
-  # on a previously used disk: re-probe with blkid -o export so non-reserved
-  # internal disks stay reinstallable while any reserved label fails closed.
-  if signature=$(blkid -p -o export "$node" 2>/dev/null); then
-    printf '%s\n' "$signature" | disk_check_export_reserved || {
-      log "excluded reserved Debian storage signature on $node"
-      exit 1
-    }
-  else
-    status=$?
-    case "$status" in
-      2) exit 0 ;;
-      8)
-        if reprobe=$(blkid -o export "$node" 2>/dev/null); then
-          printf '%s\n' "$reprobe" | disk_check_export_reserved || {
-            log "excluded reserved Debian storage signature on ambivalent member $node"
-            exit 1
-          }
-          log "allowing non-reserved member $node after ambivalent blkid -p exit 8"
-          exit 0
-        else
-          reprobe_status=$?
-          if [ "$reprobe_status" -eq 2 ]; then
-            log "allowing non-reserved member $node with no unambiguous label after blkid -p exit 8"
-            exit 0
-          fi
-          log "failed closed on uninspectable ambivalent signature for $node (status=$reprobe_status)"
-          exit 1
-        fi
-        ;;
-      *)
-        log "failed closed on blkid probe error for $node (status=$status)"
-        exit 1
-        ;;
-    esac
-  fi
-)
-
-disk_check_reserved_storage() (
-  command -v blkid >/dev/null 2>&1 || exit 1
-  base=$(readlink -f "$disk_sys_root/$1") || exit 1
-  disk_check_reserved_member "$base" || exit 1
-  for child in "$base/"*; do
-    [ -f "$child/partition" ] || continue
-    disk_check_reserved_member "$child" || exit 1
-  done
 )
 
 disk_safe() (
@@ -278,10 +141,6 @@ disk_safe() (
       [ ! -e "$holder" ] || { log "excluded disk with active holders $disk"; exit 1; }
     done
   done
-  # Exclude reserved external media even if it is currently unmounted.
-  disk_check_reserved_storage "$name" || {
-    log "excluded reserved Debian storage or uninspectable signatures on $disk"; exit 1;
-  }
   # A mounted multi-device Btrfs filesystem may list only one member in mounts.
   for member in "$disk_btrfs_root/"*/devices/*; do
     [ -e "$member" ] || continue

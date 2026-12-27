@@ -583,7 +583,8 @@ profile labwc-admin-action-root __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-a
   include if exists <abstractions/dbus-strict>
   dbus (send) bus=system path=/org/scx/Loader interface=org.freedesktop.DBus.Properties member=Get peer=(name=org.scx.Loader),
   dbus (send) bus=system path=/org/scx/Loader interface=org.scx.Loader member={StartScheduler,SwitchScheduler} peer=(name=org.scx.Loader),
-  dbus (receive) bus=system peer=(name=org.scx.Loader),
+  dbus (receive) bus=system path=/org/scx/Loader{,/**}
+    peer=(label=unconfined),
   __INSTALLER_PATH_DIR_USR__/bin/systemctl PUx,
 
   include if exists <local/usr.local.libexec.labwc-admin-action-root>
@@ -1071,7 +1072,8 @@ profile labwc-ai-copilots-action __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-
   __INSTALLER_PATH_DIR_USR__/bin/{git,journalctl,notify-send,systemctl,wpctl} rix,
   # Preserve the tool's confined sd-bus abstract client bind.
   unix (bind) type=stream addr="@*/bus/systemctl/",
-  dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (send) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (receive) bus=session path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/ r,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-session-closing r,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/wayland-[0-9]* rw,
@@ -1663,9 +1665,13 @@ profile devops-publishing __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/{aptly-publis
   #include <abstractions/devops-toolchain-runtime>
   include if exists <abstractions/dbus-session-strict>
 
-  dbus (send, receive)
+  dbus (send)
   bus=session
   peer=(name=org.freedesktop.secrets),
+  dbus (send, receive)
+  bus=session
+  path=/org/freedesktop/secrets{,/**}
+  peer=(label=ksecretd),
 
   include if exists <local/usr.local.lib.devops-publishing>
   signal (send, receive) peer=gitbuild-publish,
@@ -1749,9 +1755,13 @@ profile labwc-external-drives __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-externa
   interface=org.freedesktop.DBus
   member={GetNameOwner,NameHasOwner,StartServiceByName}
   peer=(name=org.freedesktop.DBus),
-  dbus (send, receive)
+  dbus (send)
   bus=system
   peer=(name=org.freedesktop.UDisks2),
+  dbus (send, receive)
+  bus=system
+  path=/org/freedesktop/UDisks2{,/**}
+  peer=(label=unconfined),
   dbus bind
   bus=session
   name=org.gtk.vfs.LabwcVolumeMonitor,
@@ -1767,11 +1777,16 @@ profile labwc-external-drives __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-externa
   interface=org.freedesktop.DBus
   member={NameAcquired,NameLost,NameOwnerChanged}
   peer=(name=org.freedesktop.DBus),
-  dbus (send, receive)
+  dbus (send)
   bus=session
   path=/org/gtk/Private/RemoteVolumeMonitor
   interface=org.gtk.Private.RemoteVolumeMonitor
   peer=(name=org.gtk.vfs.UDisks2VolumeMonitor),
+  dbus (send, receive)
+  bus=session
+  path=/org/gtk/Private/RemoteVolumeMonitor
+  interface=org.gtk.Private.RemoteVolumeMonitor
+  peer=(label=unconfined),
   dbus (send, receive)
   bus=session
   path=/org/gtk/Private/RemoteVolumeMonitor
@@ -2120,8 +2135,10 @@ profile labwc-health-notify __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-healt
   __INSTALLER_PATH_DIR_RUN__/systemd/system/ r,
   __INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/systemd/private rw,
-  dbus (send, receive) bus=system peer=(name=org.freedesktop.systemd1),
-  dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (send) bus=system peer=(name=org.freedesktop.systemd1),
+  dbus (receive) bus=system path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),
+  dbus (send) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (receive) bus=session path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),
   __INSTALLER_PATH_DIR_USR__/bin/{df,grep} rix,
   __INSTALLER_PATH_DIR_PYTHON3_SITE_PACKAGES__/labwc_desktop_runtime.py r,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/wayland-[0-9]* r,
@@ -2241,7 +2258,8 @@ profile labwc-lock __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-lock flags=(attach
   __INSTALLER_PATH_DIR_USR__/bin/{id,systemctl} rix,
   # Preserve the tool's confined sd-bus abstract client bind.
   unix (bind) type=stream addr="@*/bus/systemctl/",
-  dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (send) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (receive) bus=session path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),
   #include <abstractions/dbus-session-strict>
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/bus rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{systemd/private,wayland-*} rw,
@@ -2290,7 +2308,8 @@ profile labwc-idle-toggle __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-idle-toggle
   # Preserve the tool's confined sd-bus abstract client bind.
   unix (bind) type=stream addr="@*/bus/systemctl/",
   unix (bind) type=stream addr="@*/bus/busctl/busctl",
-  dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (send) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (receive) bus=session path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),
   __INSTALLER_PATH_DIR_USR__/bin/systemd-run rpux,
   owner @{PROC}/@{pid}/cgroup r,
   __INSTALLER_PATH_DIR_USR__/bin/swayidle rPx -> session-controls,
@@ -2659,6 +2678,19 @@ profile labwc-chatgpt __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/chatgpt flags=(attach
     owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-chatgpt-sandbox-*/{session-bus,system-bus} rw,
     owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-temporary-sandbox-??????/ rw,
     owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-temporary-sandbox-??????/{session-bus,system-bus} rw,
+    dbus (send, receive) bus=session peer=(name=org.freedesktop.DBus),
+    dbus (send) bus=session peer=(name=org.freedesktop.portal.{Desktop,Documents}),
+    dbus (send, receive) bus=session path=/org/freedesktop/portal/{desktop,documents}{,/**} peer=(label=unconfined),
+    dbus (send) bus=session peer=(name=org.freedesktop.Notifications),
+    dbus (send, receive) bus=session path=/org/freedesktop/Notifications{,/**} peer=(label=session-controls),
+    dbus (send) bus=session peer=(name=org.freedesktop.secrets),
+    dbus (send, receive) bus=session path=/org/freedesktop/secrets{,/**} peer=(label=ksecretd),
+    dbus (send) bus=session peer=(name=org.kde.StatusNotifierWatcher),
+    dbus (bind) bus=session name=org.freedesktop.StatusNotifierItem-*,
+    dbus (send, receive) bus=session peer=(label=waybar),
+    dbus (send, receive) bus=system peer=(name=org.freedesktop.DBus),
+    dbus (send) bus=system peer=(name=org.freedesktop.UPower),
+    dbus (send, receive) bus=system path=/org/freedesktop/UPower{,/**} peer=(label=unconfined),
     signal (send) set=(chld) peer=labwc-chatgpt,
     # Portal messages carry file descriptors: the proxy's child domain must
     # permit their read masks independently of the launcher and payload.
@@ -3232,6 +3264,21 @@ profile labwc-app __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app flags=(attach_d
     owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-*-{sandbox,privacy}-??????/{session-bus,system-bus} rw,
     owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/doc/{,**} r,
     owner @{HOME}/{Desktop,Documents,Downloads,Music,Pictures,Public,Templates,Videos,Workspace}/{,**} r,
+    dbus (send, receive) bus=session peer=(name=org.freedesktop.DBus),
+    dbus (send) bus=session peer=(name=org.freedesktop.portal.{Desktop,Documents}),
+    dbus (send, receive) bus=session path=/org/freedesktop/portal/{desktop,documents}{,/**} peer=(label=unconfined),
+    dbus (send) bus=session peer=(name=org.freedesktop.Notifications),
+    dbus (send, receive) bus=session path=/org/freedesktop/Notifications{,/**} peer=(label=session-controls),
+    dbus (send) bus=session peer=(name=org.freedesktop.secrets),
+    dbus (send, receive) bus=session path=/org/freedesktop/secrets{,/**} peer=(label=ksecretd),
+    dbus (send) bus=session peer=(name=org.kde.StatusNotifierWatcher),
+    dbus (bind) bus=session name=org.freedesktop.StatusNotifierItem-*,
+    dbus (send, receive) bus=session peer=(label=waybar),
+    dbus (bind) bus=session name=org.mpris.MediaPlayer2.{vivaldi.*,spotify,chromium.*,microsoft-edge.*,mpv},
+    dbus (send, receive) bus=session path=/org/mpris/MediaPlayer2{,/**} peer=(label={tomat,waybar,session-controls,unconfined}),
+    dbus (send, receive) bus=system peer=(name=org.freedesktop.DBus),
+    dbus (send) bus=system peer=(name=org.freedesktop.{UPower,login1}),
+    dbus (send, receive) bus=system path=/org/freedesktop/{UPower,login1}{,/**} peer=(label=unconfined),
     signal (receive) set=(kill term) peer=labwc-app,
     signal (send) set=(chld) peer=labwc-app,
   }
@@ -3247,6 +3294,14 @@ profile labwc-app __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app flags=(attach_d
     owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-temporary-sandbox-??????/{session-bus,system-bus} rw,
     owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/doc/{,**} r,
     owner @{HOME}/{Desktop,Documents,Downloads,Music,Pictures,Public,Templates,Videos,Workspace}/{,**} r,
+    dbus (send, receive) bus=session peer=(name=org.freedesktop.DBus),
+    dbus (send) bus=session peer=(name=org.freedesktop.portal.{Desktop,Documents}),
+    dbus (send, receive) bus=session path=/org/freedesktop/portal/{desktop,documents}{,/**} peer=(label=unconfined),
+    dbus (send) bus=session peer=(name=org.freedesktop.Notifications),
+    dbus (send, receive) bus=session path=/org/freedesktop/Notifications{,/**} peer=(label=session-controls),
+    dbus (send, receive) bus=system peer=(name=org.freedesktop.DBus),
+    dbus (send) bus=system peer=(name=org.freedesktop.UPower),
+    dbus (send, receive) bus=system path=/org/freedesktop/UPower{,/**} peer=(label=unconfined),
     signal (receive) set=(kill term) peer=labwc-app,
     signal (send) set=(chld) peer=labwc-app,
   }
@@ -3700,7 +3755,8 @@ profile labwc-output-watch __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-output
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/bus rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-session-closing r,
   include if exists <abstractions/dbus-session-strict>
-  dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (send) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (receive) bus=session path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),
   # Only fixed manager/notify/reload children inherit this domain.
   signal (send, receive) set=(term kill chld) peer=labwc-output-watch,
   signal (receive) set=(hup int term kill) peer=unconfined,
@@ -3937,6 +3993,17 @@ profile labwc-qbittorrent __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-qbittorrent
     __INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,
     owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-temporary-sandbox-??????/ rw,
     owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-temporary-sandbox-??????/{session-bus,system-bus} rw,
+    dbus (send, receive) bus=session peer=(name=org.freedesktop.DBus),
+    dbus (send) bus=session peer=(name=org.freedesktop.portal.{Desktop,Documents}),
+    dbus (send, receive) bus=session path=/org/freedesktop/portal/{desktop,documents}{,/**} peer=(label=unconfined),
+    dbus (send) bus=session peer=(name=org.freedesktop.Notifications),
+    dbus (send, receive) bus=session path=/org/freedesktop/Notifications{,/**} peer=(label=session-controls),
+    dbus (send) bus=session peer=(name=org.kde.StatusNotifierWatcher),
+    dbus (bind) bus=session name=org.freedesktop.StatusNotifierItem-*,
+    dbus (send, receive) bus=session peer=(label=waybar),
+    dbus (send, receive) bus=system peer=(name=org.freedesktop.DBus),
+    dbus (send) bus=system peer=(name=org.freedesktop.UPower),
+    dbus (send, receive) bus=system path=/org/freedesktop/UPower{,/**} peer=(label=unconfined),
     signal (receive) set=(term kill) peer=labwc-qbittorrent,
     signal (send) set=(chld) peer=labwc-qbittorrent,
   }
@@ -5337,6 +5404,7 @@ profile labwc-generic-app flags=(attach_disconnected) {
   __INSTALLER_PATH_DIR_USR__/bin/systemd-run rpux,
   __INSTALLER_PATH_DIR_USR__/bin/systemctl rpux,
   __INSTALLER_PATH_DIR_USR__/{,local/}bin/{,**} r,
+  __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-timeshift-gtk r,
   __INSTALLER_PATH_DIR_USR__/lib/{,**} r,
   __INSTALLER_PATH_DIR_OPT__/{,**} r,
   owner @{HOME}/ r,
@@ -5368,6 +5436,14 @@ profile labwc-generic-app flags=(attach_disconnected) {
     owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-temporary-sandbox-??????/{session-bus,system-bus} rw,
     owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/doc/{,**} r,
     owner @{HOME}/{Desktop,Documents,Downloads,Music,Pictures,Public,Templates,Videos,Workspace}/{,**} r,
+    dbus (send, receive) bus=session peer=(name=org.freedesktop.DBus),
+    dbus (send) bus=session peer=(name=org.freedesktop.portal.{Desktop,Documents}),
+    dbus (send, receive) bus=session path=/org/freedesktop/portal/{desktop,documents}{,/**} peer=(label=unconfined),
+    dbus (send) bus=session peer=(name=org.freedesktop.Notifications),
+    dbus (send, receive) bus=session path=/org/freedesktop/Notifications{,/**} peer=(label=session-controls),
+    dbus (send, receive) bus=system peer=(name=org.freedesktop.DBus),
+    dbus (send) bus=system peer=(name=org.freedesktop.UPower),
+    dbus (send, receive) bus=system path=/org/freedesktop/UPower{,/**} peer=(label=unconfined),
     signal (receive) set=(kill term) peer=labwc-generic-app,
     signal (send) set=(chld) peer=labwc-generic-app,
   }
@@ -5470,6 +5546,19 @@ profile labwc-configured-supervisor __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/lab
     owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-temporary-sandbox-??????/{session-bus,system-bus} rw,
     owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/doc/{,**} r,
     owner @{HOME}/{Desktop,Documents,Downloads,Music,Pictures,Public,Templates,Videos,Workspace}/{,**} r,
+    dbus (send, receive) bus=session peer=(name=org.freedesktop.DBus),
+    dbus (send) bus=session peer=(name=org.freedesktop.portal.{Desktop,Documents}),
+    dbus (send, receive) bus=session path=/org/freedesktop/portal/{desktop,documents}{,/**} peer=(label=unconfined),
+    dbus (send) bus=session peer=(name=org.freedesktop.Notifications),
+    dbus (send, receive) bus=session path=/org/freedesktop/Notifications{,/**} peer=(label=session-controls),
+    dbus (send) bus=session peer=(name=org.freedesktop.secrets),
+    dbus (send, receive) bus=session path=/org/freedesktop/secrets{,/**} peer=(label=ksecretd),
+    dbus (send) bus=session peer=(name=org.kde.StatusNotifierWatcher),
+    dbus (bind) bus=session name=org.freedesktop.StatusNotifierItem-*,
+    dbus (send, receive) bus=session peer=(label=waybar),
+    dbus (send, receive) bus=system peer=(name=org.freedesktop.DBus),
+    dbus (send) bus=system peer=(name=org.freedesktop.UPower),
+    dbus (send, receive) bus=system path=/org/freedesktop/UPower{,/**} peer=(label=unconfined),
     signal (receive) set=(kill term) peer=labwc-configured-supervisor,
     signal (send) set=(chld) peer=labwc-configured-supervisor,
   }
@@ -5641,11 +5730,6 @@ profile apt-repo-local __INSTALLER_PATH_DIR_USR_LOCAL__/{bin/apt-repo-init,libex
   __INSTALLER_PATH_DIR_USR__/lib/@{multiarch}/gdk-pixbuf-2.0/2.10.0/loaders.cache r,
   __INSTALLER_PATH_DIR_USR__/lib/@{multiarch}/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-png.so mr,
   __INSTALLER_PATH_DIR_VAR_LIB_SOFTWARE__/{,**} rwkl,
-  # Installer-only, root-private authenticated transport; never execute media.
-  owner __INSTALLER_PATH_DIR_TMP__/installer-software/.repack-cache.*/ r,
-  owner __INSTALLER_PATH_DIR_TMP__/installer-software/.repack-cache.*/{cache.secret,export} r,
-  owner __INSTALLER_PATH_DIR_TMP__/installer-software/.repack-cache.*/incoming/{,**} r,
-  owner __INSTALLER_PATH_DIR_TMP__/installer-software/.repack-cache.*/outgoing/{,**} rwkl,
   __INSTALLER_PATH_DIR_ETC__/apt/keyrings/ rw,
   __INSTALLER_PATH_DIR_ETC__/apt/keyrings/{apt-repo-local.gpg,.apt-repo-local.gpg.*} rw,
   __INSTALLER_PATH_DIR_ETC__/apt/sources.list.d/ rw,
@@ -5801,7 +5885,8 @@ profile git-ssh flags=(attach_disconnected) {
   __INSTALLER_PATH_DIR_ETC__/ssl/openssl.cnf.d/ r,
   __INSTALLER_PATH_DIR_ETC__/ssl/openssl.cnf.d/*.cnf r,
   include if exists <abstractions/dbus-session-strict>
-  dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (send) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (receive) bus=session path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),
   / r,
   owner @{HOME}/**/ r,
   __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/git-ssh rix,
@@ -5987,7 +6072,8 @@ profile labwc-debug-session __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-debug
   @{PROC}/ r,
   __INSTALLER_PATH_DIR_SYS__/fs/cgroup/ r,
   __INSTALLER_PATH_DIR_SYS__/fs/cgroup/user.slice/user-[0-9]*.slice/**/cgroup.procs r,
-  dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (send) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (receive) bus=session path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),
   signal (send, receive) peer=labwc-debug-session,
   signal (receive) peer=unconfined,
   signal (receive) set=(term kill) peer=labwc-main-menu,
@@ -6036,7 +6122,8 @@ profile labwc-waybar-state __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar
   __INSTALLER_PATH_DIR_USR__/bin/systemctl rix,
   # Preserve the tool's confined sd-bus abstract client bind.
   unix (bind) type=stream addr="@*/bus/systemctl/",
-  dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (send) bus=session peer=(name=org.freedesktop.systemd1),
+  dbus (receive) bus=session path=/org/freedesktop/systemd1{,/**} peer=(label=unconfined),
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/{bus,systemd/private} rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-waybar-state/ rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-waybar-state/{,**} rwkl,

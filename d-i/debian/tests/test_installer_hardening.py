@@ -277,8 +277,6 @@ class LifecycleTests(unittest.TestCase):
             'DIR_INSTALLER_BIN': '/bin',
         }
         (bootstrap / 'di.env').write_text(''.join(f'{key}={value}\n' for key, value in paths.items()))
-        with (bootstrap / 'source.sh').open('a') as source:
-            source.write("\nsource_installation_mode_effective() { printf '%s\\n' online; }\n")
 
     def run_lc(self, code):
         return shell(f'. {Q(str(LC))}\n{code}', self.env)
@@ -890,75 +888,6 @@ test ! -e {Q(str(state / 'apt-source-snapshot/usr-share-keyrings/debian-archive-
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(external.read_text(), surrounding % original)
 
-    def test_offline_bootstrap_adapter_uses_local_mirror_and_debian_keyring(self):
-        helper = self.root / 'helper'; helper.write_text('exit 0\n')
-        mirror = self.root / 'mirror'; mirror.write_text('printf "%s\\n" file:///cache/debian\n')
-        key = self.root / 'archive.gpg'; key.write_text('fixture key')
-        script = self.root / 'bootstrap-base.postinst'
-        script.write_text(
-            '#!/bin/sh\nset -e\nDISTRIBUTION=trixie\n'
-            'PROTOCOL=https\nMIRROR=example.invalid\nDIRECTORY=/debian\n'
-            f'KEYRING={Q(str(key))}\n'
-            'include=--include=existing-package\nsigcheck=--no-check-gpg\n'
-            'gpgv() { :; }\nsearch-path() { return 0; }\n'
-            'cdebootstrap() { echo UNSAFE; exit 99; }\n'
-            'log-output() { printf "%s\\n" "$@"; }\n'
-            'if search-path cdebootstrap; then\n'
-            '    cdebootstrap\n'
-            'else\n'
-            '    log-output -t debootstrap run-debootstrap \\\n'
-            '        $include $sigcheck \\\n'
-            '        "$PROTOCOL://$MIRROR$DIRECTORY" \\\n'
-            '        "$DISTRIBUTION"\n'
-            'fi\n'
-            'waypoint() { :; }\nwaypoint 3 apt_update\n')
-        script.chmod(0o755)
-        command = ['/bin/sh', str(ROOT / 'scripts/preseed/base-apt-adapter.sh'),
-                   str(script), str(helper), str(mirror), 'offline']
-        for _ in range(2):
-            result = subprocess.run(payload_installed_argv(command), capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stderr)
-        result = subprocess.run(payload_installed_argv([str(script)]), capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('file:///cache/debian', result.stdout.splitlines())
-        self.assertIn('--force-check-gpg', result.stdout.splitlines())
-        self.assertIn('--include=existing-package,python3', result.stdout.splitlines())
-        self.assertNotIn('--no-check-gpg', result.stdout)
-        self.assertNotIn('UNSAFE', result.stdout)
-        self.assertNotIn('example.invalid', result.stdout)
-        mirror.write_text('exit 1\n')
-        result = subprocess.run(payload_installed_argv([str(script)]), capture_output=True, text=True, timeout=10)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn('run-debootstrap', result.stdout)
-
-    def test_online_bootstrap_adapter_only_stops_for_uncertain_cache_completion(self):
-        helper = self.root / 'helper'; helper.write_text('exit 0\n')
-        cache = self.root / 'cache-helper'; cache.write_text('exit 1\n')
-        script = self.root / 'bootstrap-base.postinst'
-        script.write_text(
-            '#!/bin/sh\nset -e\nDISTRIBUTION=trixie\n'
-            'log-output() { echo native-bootstrap; }\n'
-            'log-output -t debootstrap run-debootstrap \\\n'
-            '    "$DISTRIBUTION"\n'
-            'waypoint() { :; }\nwaypoint 3 apt_update\n')
-        script.chmod(0o755)
-        command = ['/bin/sh', str(ROOT / 'scripts/preseed/base-apt-adapter.sh'),
-                   str(script), str(helper), str(cache), 'online']
-        result = subprocess.run(payload_installed_argv(command), capture_output=True,
-                                text=True, timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        for status in (0, 1, 76, 124, 143):
-            with self.subTest(status=status):
-                cache.write_text(f'exit {status}\n')
-                result = subprocess.run(payload_installed_argv([str(script)]),
-                                        capture_output=True, text=True, timeout=10)
-                if status in (0, 1):
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn('native-bootstrap', result.stdout)
-                else:
-                    self.assertEqual(result.returncode, status, result.stderr)
-                    self.assertNotIn('native-bootstrap', result.stdout)
-
     def test_unknown_bootstrap_version_is_rejected_before_mutation(self):
         script = self.root / 'bootstrap'; script.write_text('#!/bin/sh\nwaypoint 4 apt_update\n'); script.chmod(0o755)
         helper = self.root / 'helper'; helper.touch()
@@ -1335,43 +1264,6 @@ class StorageSafetyTests(unittest.TestCase):
         self.assertNotEqual(self.run_disk(
             f'disk_member_of {Q(str(selected))} {Q(str(unrelated))}').returncode, 0)
 
-    def test_reserved_debian_partition_labels_exclude_whole_disk(self):
-        for disk_name, label in zip(('sda', 'sdb', 'sdc'), ('DEBIAN_CACHE', 'DEBIAN_SECRETS', 'DEBIAN_CACHE_FLEX')):
-            with self.subTest(label=label):
-                dev = self.disk(disk_name)
-                name = dev.name + '1'
-                part = self.root / 'sys' / dev.name / name
-                part.mkdir()
-                (part / 'partition').write_text('1\n')
-                (self.root / 'sys' / name).symlink_to(part, target_is_directory=True)
-                (self.root / 'dev' / name).touch()
-                (part / 'uevent').write_text('PARTNAME=' + label + '\n')
-                self.assertNotEqual(self.run_disk(f'disk_canonical {Q(str(dev))}').returncode, 0)
-                (part / 'uevent').unlink()
-                result = self.run_disk(
-                    'blkid() { case "$*" in *' + name + ') printf "LABEL=' + label + '\\n";; *) return 2;; esac; }\n'
-                    + f'disk_canonical {Q(str(dev))}')
-                self.assertNotEqual(result.returncode, 0)
-
-    def test_reserved_probe_failure_is_not_authorization(self):
-        dev = self.disk('sda')
-        result = self.run_disk('blkid() { return 8; }\n' + f'disk_canonical {Q(str(dev))}')
-        self.assertNotEqual(result.returncode, 0)
-
-    def test_ambivalent_blkid_exit_8_allows_non_reserved_and_rejects_reserved(self):
-        dev = self.disk('nvme0n1')
-        allowed = self.run_disk(
-            'blkid() { if [ "$1" = -p ]; then return 8; fi; printf "LABEL=oldroot\\n"; }\n'
-            + f'disk_canonical {Q(str(dev))}')
-        self.assertEqual(allowed.returncode, 0, allowed.stderr)
-        self.assertEqual(allowed.stdout.strip(), str(dev))
-        for reserved in ('DEBIAN_CACHE', 'debian_cache_flex', 'DEBIAN_SECRETS', 'DEBIAN_SECRETS_OLD'):
-            with self.subTest(label=reserved):
-                rejected = self.run_disk(
-                    'blkid() { if [ "$1" = -p ]; then return 8; fi; printf "LABEL=' + reserved + '\\n"; }\n'
-                    + f'disk_canonical {Q(str(dev))}')
-                self.assertNotEqual(rejected.returncode, 0)
-
     def test_external_bus_removable_zero_disks_excluded_without_ambiguity(self):
         internal = self.disk('nvme0n1', removable='0')
         bus_root = self.root / 'buses'
@@ -1402,7 +1294,6 @@ class StorageSafetyTests(unittest.TestCase):
                 part = ext_sys / f'{ext_name}1'
                 part.mkdir()
                 (part / 'partition').write_text('1\n')
-                (part / 'uevent').write_text('PARTNAME=DEBIAN_CACHE\n')
                 (self.root / 'sys' / f'{ext_name}1').symlink_to(part, target_is_directory=True)
                 (self.root / 'dev' / f'{ext_name}1').touch()
                 candidates = f'{ext_dev} {internal}'
@@ -1416,10 +1307,8 @@ class StorageSafetyTests(unittest.TestCase):
                     f'DEV_INSTALL_DISK={Q(str(ext_dev))}; INSTALL_DISK_CANDIDATES={Q(candidates)}; detect_disk_select')
                 self.assertNotEqual(explicit.returncode, 0)
 
-    def test_busybox_blkid_triggers_util_linux_udeb_and_fallback_detection(self):
+    def test_busybox_blkid_triggers_util_linux_udeb_installation(self):
         hook_source = payload_read_text(ROOT / 'scripts/common/hook.sh')
-        funcs = hook_source.split('\nhook_prepare_installer_path\n', 1)[0] + '\n'
-        funcs += hook_source.split('\nhook_target_is_mounted()', 1)[1].split('\nhook_preload_partition_tooling()', 1)[0]
         # Isolate hook_blkid_supports_lowlevel_export and hook_ensure_util_linux_blkid.
         blkid_block = (
             hook_source[hook_source.index('hook_blkid_supports_lowlevel_export() {'):
@@ -1428,7 +1317,7 @@ class StorageSafetyTests(unittest.TestCase):
         bindir = self.root / 'bb-bin'
         bindir.mkdir()
         busybox_stub = bindir / 'busybox'
-        busybox_stub.write_text('#!/bin/sh\n[ "$1" = -p ] && exit 1\nprintf \'/dev/sda1: LABEL="DEBIAN_CACHE"\\n\'\n')
+        busybox_stub.write_text('#!/bin/sh\n[ "$1" = -p ] && exit 1\nprintf \'/dev/sda1: LABEL="FIXTURE_DATA"\\n\'\n')
         busybox_stub.chmod(0o755)
         (bindir / 'blkid').symlink_to(busybox_stub)
         marker = self.root / 'anna-called'
@@ -1445,20 +1334,6 @@ class StorageSafetyTests(unittest.TestCase):
         result = shell(f'PATH={Q(str(bindir))}:$PATH\n' + code)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(marker.read_text().strip(), 'util-linux-udeb')
-        # Recreate busybox symlink and confirm detect-disk still rejects DEBIAN_CACHE via fallback parser.
-        (bindir / 'blkid').unlink()
-        (bindir / 'blkid').symlink_to(busybox_stub)
-        dev = self.disk('sda')
-        part = self.root / 'sys/sda/sda1'
-        part.mkdir()
-        (part / 'partition').write_text('1\n')
-        (self.root / 'sys/sda1').symlink_to(part, target_is_directory=True)
-        (self.root / 'dev/sda1').touch()
-        bb_result = shell(
-            f'PATH={Q(str(bindir))}:$PATH\n'
-            + self.prefix.replace('\nblkid() { return 2; }\n', '\n')
-            + f'disk_canonical {Q(str(dev))}')
-        self.assertNotEqual(bb_result.returncode, 0)
 
     def test_removable_installer_is_rejected_even_when_explicit(self):
         dev = self.disk('sda', '1'); result = self.run_disk(f'disk_canonical {Q(str(dev))}')
@@ -1811,7 +1686,7 @@ repair_kernel fixture
         self.assertNotEqual(result.returncode,0)
         self.assertEqual(result.stdout,'')
 
-    def test_class_auto_excludes_external_bus_and_reserved_disks(self):
+    def test_class_auto_excludes_external_bus_and_removable_disks(self):
         source = payload_read_text(ROOT / 'scripts/preseed/class-auto.sh').rsplit('case "${1:-report}" in', 1)[0]
         with tempfile.TemporaryDirectory(prefix='class-auto-disk-') as tmp:
             root = Path(tmp)
@@ -1827,14 +1702,10 @@ repair_kernel fixture
             ext_nvme = usb_parent / 'nvme0n1'
             ext_nvme.mkdir()
             (block_root / 'nvme0n1').symlink_to(ext_nvme, target_is_directory=True)
-            reserved_sd = root / 'reserved-sda'
-            reserved_sd.mkdir()
-            (reserved_sd / 'removable').write_text('0\n')
-            part = reserved_sd / 'sda1'
-            part.mkdir()
-            (part / 'partition').write_text('1\n')
-            (part / 'uevent').write_text('PARTNAME=DEBIAN_CACHE\n')
-            (block_root / 'sda').symlink_to(reserved_sd, target_is_directory=True)
+            removable_sd = root / 'removable-sda'
+            removable_sd.mkdir()
+            (removable_sd / 'removable').write_text('1\n')
+            (block_root / 'sda').symlink_to(removable_sd, target_is_directory=True)
             env = {**os.environ, 'CLASS_AUTO_SYS_BLOCK_ROOT': str(block_root),
                    'CLASS_AUTO_SYS_PCI_DEVICES_ROOT': str(pci_root),
                    'CLASS_AUTO_SKIP_MODULE_PROBE': '1',
