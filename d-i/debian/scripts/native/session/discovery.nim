@@ -648,7 +648,7 @@ proc desktopLauncherPolicy*(entries: openArray[string]): string =
   result=desktopActionPolicy(apps)
   let hardwareDefaults = readDesktopDefaults()
   if genericIds.len==0:
-    genericIds = @["thunar.desktop","l3afpad.desktop"]
+    genericIds = @["thunar.desktop","l3afpad.desktop","timeshift-gtk.desktop"]
   else:
     genericIds.sort()
   for desktop in genericIds:
@@ -667,7 +667,7 @@ proc desktopLauncherPolicy*(entries: openArray[string]): string =
       # Pinned entries must remain valid; isolate an invalid administrator
       # dynamic generic overlay so healthy desktop entries still reconcile
       # without stale bypass (launch-time admission still fails closed).
-      if desktop in ["thunar.desktop","l3afpad.desktop"]: raise
+      if desktop in ["thunar.desktop","l3afpad.desktop","timeshift-gtk.desktop"]: raise
       actions = @[]
     result.add(desktop & '\t' & actions.join(";") & "\n")
 

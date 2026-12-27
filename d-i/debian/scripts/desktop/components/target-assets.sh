@@ -439,6 +439,7 @@ desktop_stage_target_assets() {
     applications.d/spotify.lua \
     applications.d/telegram-desktop.lua \
     applications.d/thunar.desktop.lua \
+    applications.d/timeshift-gtk.desktop.lua \
     applications.d/tor-browser.lua \
     applications.d/tuta.lua \
     applications.d/vivaldi.lua; do

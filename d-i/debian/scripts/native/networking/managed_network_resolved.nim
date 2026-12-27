@@ -421,7 +421,7 @@ proc verifyResolvedOwner*(owner:ResolvedOwner; deadline:int64):bool =
   result = false
   if owner==nil or owner.pin.fd<3 or owner.pidfd<3:return false
   try:
-    let group=property(owner,systemdBus,unitPath,systemdUnit,"ControlGroup",deadline)
+    let group=property(owner,systemdBus,unitPath,systemdService,"ControlGroup",deadline)
     result = nameOwner(owner,deadline)==owner.unique and mainPid(owner,deadline)==owner.pid and
       ownerNumber(owner,"GetConnectionUnixProcessID",deadline)==owner.pid and
       ownerNumber(owner,"GetConnectionUnixUser",deadline)==owner.uid and
@@ -498,7 +498,7 @@ proc pinResolvedOwner*(host:ServicePin; deadline:int64):ResolvedOwner =
     result.unique=nameOwner(result,deadline)
     result.pid=mainPid(result,deadline)
     result.uid=ownerNumber(result,"GetConnectionUnixUser",deadline)
-    let group=property(result,systemdBus,unitPath,systemdUnit,"ControlGroup",deadline)
+    let group=property(result,systemdBus,unitPath,systemdService,"ControlGroup",deadline)
     check(result.uid!=0 and result.pid==ownerNumber(result,"GetConnectionUnixProcessID",deadline) and
       pinRaw(result.pid,result.uid,group.cstring,host.device,host.inode,addr result.pidfd,
         addr result.pin.fd,addr result.pin.device,addr result.pin.inode)==0 and

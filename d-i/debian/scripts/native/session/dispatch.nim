@@ -777,12 +777,13 @@ proc helpBaseEnvironment(packet: string): tuple[mode, policyRevision: string, fi
     result.fields[name] = record[equal+1..^1]
   # Help renders document content, not a GL canvas. Use its own Cairo
   # renderer policy rather than inheriting the desktop EGL dependency.
-  # Preserve the native accessibility bridge.
+  # Disable AT-SPI cleanly; the session does not run an AT-SPI bus and
+  # labwc-help sets GDK_DEBUG=no-portals, so GTK_A11Y=atspi floods warnings.
   result.fields.del("NO_AT_BRIDGE")
   for fixedIndex in 0..<diagnosticNames.len:
     let name = diagnosticNames[fixedIndex]
     result.fields.del(name)
-  for (name,value) in [("GDK_BACKEND","wayland"),("GTK_A11Y","atspi"),
+  for (name,value) in [("GDK_BACKEND","wayland"),("GTK_A11Y","none"),
       ("GTK_CSD","0"),("GSK_RENDERER","cairo"),("GDK_DISABLE","gl,vulkan,dmabuf")]:
     result.fields[name] = value
 
@@ -1540,10 +1541,10 @@ proc dispatchSelfTest*(): bool =
     "PATH":"/untrusted","LABWC_SESSION_OWNER":"greeter"}.toTable
   let fixtureRev = repeat('b', 64)
   let packet = "LABWC_NATIVE_ENVIRONMENT_V4=help:intel:" & fixtureRev & "\0" &
-    "WAYLAND_DISPLAY=wayland-7\0GTK_A11Y=none\0NO_AT_BRIDGE=1\0LABWC_DEBUG_SESSION=old\0"
+    "WAYLAND_DISPLAY=wayland-7\0GTK_A11Y=atspi\0NO_AT_BRIDGE=1\0LABWC_DEBUG_SESSION=old\0"
   let helpEnv = helpBaseEnvironment(packet)
   if helpEnv.mode != "intel" or helpEnv.policyRevision != fixtureRev or
-      helpEnv.fields["GTK_A11Y"] != "atspi" or
+      helpEnv.fields["GTK_A11Y"] != "none" or
       helpEnv.fields["GSK_RENDERER"] != "cairo" or
       helpEnv.fields["GDK_DISABLE"] != "gl,vulkan,dmabuf" or "NO_AT_BRIDGE" in helpEnv.fields or
       "LABWC_DEBUG_SESSION" in helpEnv.fields:

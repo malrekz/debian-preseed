@@ -539,11 +539,13 @@ print("GTK3 native menu builders: 5 passed")
         tomat_body = policy.split('profile tomat ', 1)[1].split('\n}\n', 1)[0]
         self.assertIn('unix (bind) type=stream addr="@*/bus/systemctl/",', tomat_body)
         self.assertIn('unix (bind) type=stream addr="@*/bus/systemd-run/",', tomat_body)
+        self.assertIn('/home/ r,', tomat_body)
         overlay_body = policy.split('profile labwc-tomat-overlay ', 1)[1].split('\n}\n', 1)[0]
         self.assertIn('signal (send, receive) peer=labwc-tomat-overlay,', overlay_body)
         hook_src = (FORKY / 'scripts/native/labwc-tomat-hook.nim').read_text(encoding='utf-8')
         self.assertIn('readOwned(ctx.config,"config.toml",maxConfig,privateFile=false)', hook_src)
         self.assertIn('readOwned(ctx.state,mediaLeaf,maxOutput,privateFile=true,optional=true)', hook_src)
+        self.assertNotIn('SYS_openat2', hook_src)
         overlay_src = (FORKY / 'scripts/native/labwc-tomat-overlay.nim').read_text(encoding='utf-8')
         self.assertNotIn('--reconfigure', overlay_src)
         self.assertIn('"kill","--kill-whom=main","--signal=SIGHUP",\n    compositorUnit', overlay_src)

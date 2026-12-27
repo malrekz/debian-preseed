@@ -240,15 +240,19 @@ profile app-veth-native __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-veth-br
   "__INSTALLER_PATH_DIR_RUN__/systemd/resolved.conf.d/#*{, (deleted)}" rwl,
   __INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,
   dbus (send, receive) bus=system peer=(name=org.freedesktop.DBus),
-  dbus (send, receive) bus=system interface=org.freedesktop.DBus.Properties member=Get
+  dbus (send) bus=system interface=org.freedesktop.DBus.Properties member=Get
     peer=(name=org.freedesktop.systemd1),
-  dbus (send, receive) bus=system interface=org.freedesktop.DBus.Properties member=Get
+  dbus (send) bus=system interface=org.freedesktop.DBus.Properties member=Get
     peer=(name=org.freedesktop.resolve1),
-  dbus receive bus=system interface=org.freedesktop.DBus.Properties member=PropertiesChanged
-    peer=(name=org.freedesktop.resolve1),
-  dbus receive bus=system interface=org.freedesktop.DBus.Properties member=PropertiesChanged
-    path=/org/freedesktop/systemd1/unit/systemd_2dresolved_2eservice
-    peer=(name=org.freedesktop.systemd1),
+  # Under dbus-broker, receive peer=(name=...) matches the sender's unique bus
+  # name rather than its well-known name; scope resolved/systemd signals by
+  # object path, interface, member, and peer label.
+  dbus (receive) bus=system path=/org/freedesktop/resolve1{,/**}
+    interface=org.freedesktop.DBus.Properties member=PropertiesChanged
+    peer=(label=unconfined),
+  dbus (receive) bus=system path=/org/freedesktop/systemd1/unit/systemd_2dresolved_2eservice
+    interface=org.freedesktop.DBus.Properties member=PropertiesChanged
+    peer=(label=unconfined),
   # Exact native supervisor and blocked namespace-init domains only.
   ptrace (read) peer={unconfined,app-veth-dns-tls,app-veth-dns-cache,app-veth-dns-probe,app-veth-private-proxy,app-veth-hev-server,app-veth-hev-tproxy,app-veth-hev-tunnel,app-veth-proxy-probe,app-veth-podman,codex-wrapper,codex-wrapper//codex-bwrap,labwc-configured-supervisor,labwc-configured-supervisor//configured-bwrap,labwc-app,labwc-webapp-supervisor,labwc-webapp-bwrap,labwc-webapp-runtime,labwc-webapp-wpe-aux,labwc-webapp-manager,labwc-chatgpt,labwc-qbittorrent,labwc-app//app-bwrap,labwc-app//temporary-bwrap,labwc-app//code-bwrap,labwc-app//tor-bwrap,labwc-app//private-display-bwrap,labwc-app//private-display-code-bwrap,labwc-chatgpt//chatgpt-bwrap,labwc-qbittorrent//qbittorrent-bwrap},
   ptrace (read) peer="labwc-webapp-bwrap//&labwc-webapp-runtime",

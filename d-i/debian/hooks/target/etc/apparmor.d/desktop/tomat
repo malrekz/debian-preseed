@@ -107,6 +107,7 @@ profile tomat /{usr/bin/tomat,usr/local/libexec/labwc-tomat-hook} flags=(attach_
   __INSTALLER_PATH_DIR_USR_SHARE__/locale/{,**} r,
   @{sys}/devices/virtual/dmi/id/{bios_vendor,board_vendor,product_name,sys_vendor} r,
   / r,
+  __INSTALLER_PATH_DIR_HOME__/ r,
   __INSTALLER_PATH_DIR_RUN__/ r,
   __INSTALLER_PATH_DIR_RUN_USER__/ r,
   __INSTALLER_PATH_DIR_RUN__/systemd/system/ r,

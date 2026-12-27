@@ -6602,6 +6602,12 @@ configure_target_rootless_podman
         ):
             body = source.split(proc_name, 1)[1].split("\nproc ", 1)[0]
             self.assertIn(required, body, proc_name)
+        self.assertIn('property(owner,systemdBus,unitPath,systemdService,"ControlGroup",deadline)', source)
+        self.assertIn('property(result,systemdBus,unitPath,systemdService,"ControlGroup",deadline)', source)
+        self.assertNotIn('systemdUnit,"ControlGroup"', source)
+        app_veth_policy = (TARGET / "etc/apparmor.d/desktop/app-veth.tmpl").read_text(encoding="utf-8")
+        self.assertIn('dbus (receive) bus=system path=/org/freedesktop/resolve1{,/**}\n    interface=org.freedesktop.DBus.Properties member=PropertiesChanged\n    peer=(label=unconfined),', app_veth_policy)
+        self.assertIn('dbus (receive) bus=system path=/org/freedesktop/systemd1/unit/systemd_2dresolved_2eservice\n    interface=org.freedesktop.DBus.Properties member=PropertiesChanged\n    peer=(label=unconfined),', app_veth_policy)
         dropin = (TARGET / "etc/systemd/desktop/resolved.conf.d/60-managed-network.conf").read_text(encoding="utf-8")
         self.assertIn("FallbackDNS=\n", dropin)
         self.assertIn("LLMNR=no\n", dropin)

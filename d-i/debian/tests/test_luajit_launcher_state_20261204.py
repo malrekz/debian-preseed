@@ -351,6 +351,9 @@ class SattyLauncher(unittest.TestCase):
         self.assertIn('signal (send) set=(chld) peer=labwc-capture,', runtime)
         self.assertIn('__INSTALLER_PATH_DIR_USR__/bin/wl-copy rix,', runtime)
         self.assertIn('__INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,', runtime)
+        self.assertIn('member={Hello,AddMatch,RemoveMatch,GetNameOwner,StartServiceByName}', runtime)
+        self.assertIn('__INSTALLER_PATH_DIR_ETC__/fstab r,', runtime)
+        self.assertIn('__INSTALLER_PATH_DIR_RUN__/mount/utab r,', runtime)
         self.assertIn('owner @{PROC}/@{pid}/{cmdline,mountinfo,mounts} r,', runtime)
         capture = policy.split('profile labwc-capture ', 1)[1].split('\n}', 1)[0]
         self.assertIn('signal (send) set=(term kill) peer={satty,satty-runtime},', capture)

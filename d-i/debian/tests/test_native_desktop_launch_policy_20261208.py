@@ -107,14 +107,17 @@ class DesktopLaunchPolicyTests(unittest.TestCase):
                 'interface=org.freedesktop.DBus.Properties member={Get,GetAll}',
                 'interface=org.freedesktop.host.portal.Registry member=Register',
                 'interface=org.freedesktop.portal.Settings member={Read,ReadAll,ReadOne}',
-                'interface=org.freedesktop.portal.Settings member=SettingChanged',
                 'interface=org.freedesktop.portal.Inhibit member={CreateMonitor,QueryEndResponse}',
-                'interface=org.freedesktop.portal.Inhibit member=StateChanged',
-                'interface=org.freedesktop.portal.Request member=Response',
                 'interface=org.freedesktop.portal.Session member=Close',
-                'interface=org.freedesktop.portal.Session member=Closed',
             ):
                 self.assertIn(operation + '\n    peer=(name=org.freedesktop.portal.Desktop),', body)
+            for signal_operation in (
+                'interface=org.freedesktop.portal.Settings member=SettingChanged',
+                'interface=org.freedesktop.portal.Inhibit member=StateChanged',
+                'interface=org.freedesktop.portal.Request member=Response',
+                'interface=org.freedesktop.portal.Session member=Closed',
+            ):
+                self.assertIn(signal_operation + '\n    peer=(label=unconfined),', body)
             for forbidden in (
                 'interface=org.freedesktop.portal.Realtime',
                 'interface=org.freedesktop.portal.FileChooser',

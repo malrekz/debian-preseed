@@ -104,7 +104,7 @@ class HelpStaticContracts(unittest.TestCase):
         reentry = dispatch.split('proc helpBaseEnvironment(', 1)[1].split('proc runHelpReentry*(', 1)[0]
         self.assertIn('("GSK_RENDERER","cairo")', reentry)
         self.assertIn('("GDK_DISABLE","gl,vulkan,dmabuf")', reentry)
-        self.assertIn('("GTK_A11Y","atspi")', reentry)
+        self.assertIn('("GTK_A11Y","none")', reentry)
 
     def test_help_uses_theme_aware_cards_and_lazy_category_navigation(self):
         controller = (NATIVE_HELP / "application.nim").read_text(encoding="utf-8")

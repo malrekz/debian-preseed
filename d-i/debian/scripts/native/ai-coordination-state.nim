@@ -12,7 +12,6 @@ const ProcRoot="__INSTALLER_PATH_DIR_PROC__"
 {.emit: """
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/openat2.h>
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,15 +24,35 @@ const ProcRoot="__INSTALLER_PATH_DIR_PROC__"
 #include <unistd.h>
 
 static int ai_safe_dir(const char *path) {
-    struct open_how how={.flags=O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW,
-                         .resolve=RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS};
-    int fd=(int)syscall(SYS_openat2,AT_FDCWD,path,&how,sizeof how);
+    /* Walk absolute components from / with O_NOFOLLOW rather than openat2:
+       llama-whisper-guard.service and llama-server.service set
+       RestrictSUIDSGID=yes, under which systemd rejects openat2(2) with ENOSYS. */
+    char copy[4096];
+    size_t size=path ? strlen(path) : 0;
+    if(!path || path[0]!='/' || size<2 || size>=sizeof copy) return -1;
+    memcpy(copy,path,size+1);
+    int dir=open("/",O_PATH|O_DIRECTORY|O_CLOEXEC);
+    if(dir<0) return -1;
     struct stat s;
-    if(fd<0)return -1;
-    if(fstat(fd,&s)||s.st_uid!=getuid()||(s.st_mode&07777)!=0700) {
-        close(fd);return -1;
+    if(fstat(dir,&s) || !S_ISDIR(s.st_mode) || s.st_uid!=0 || (s.st_mode&022)) {
+        close(dir); return -1;
     }
-    return fd;
+    char *save=NULL;
+    char *part=strtok_r(copy,"/",&save);
+    if(!part || !strcmp(part,"proc")) { close(dir); return -1; }
+    while(part) {
+        if(!strcmp(part,".") || !strcmp(part,"..")) { close(dir); return -1; }
+        char *next_part=strtok_r(NULL,"/",&save);
+        int flags=(next_part ? O_PATH : O_RDONLY)|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC;
+        int next=openat(dir,part,flags);
+        close(dir); dir=next;
+        if(dir<0) return -1;
+        part=next_part;
+    }
+    if(fstat(dir,&s) || !S_ISDIR(s.st_mode) || s.st_uid!=getuid() || (s.st_mode&07777)!=0700) {
+        close(dir); return -1;
+    }
+    return dir;
 }
 static int ai_state_dir(const char *runtime) {
     int root=ai_safe_dir(runtime),fd=-1;

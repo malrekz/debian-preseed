@@ -4713,13 +4713,15 @@ profile satty-runtime __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/satty/satty flags
   signal (send) set=(kill) peer=satty-runtime//satty-bwrap,
   __INSTALLER_PATH_DIR_USR__/bin/wl-copy rix,
   __INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,
-  # Allow GLib/GIO system-bus driver registration only; no service calls or name ownership.
+  # Allow GLib/GIO system-bus driver registration and match discovery only; no service calls or name ownership.
   dbus (send) bus=system path=/org/freedesktop/DBus
-    interface=org.freedesktop.DBus member=Hello
+    interface=org.freedesktop.DBus member={Hello,AddMatch,RemoveMatch,GetNameOwner,StartServiceByName}
     peer=(name=org.freedesktop.DBus),
   dbus (receive) bus=system path=/org/freedesktop/DBus
     interface=org.freedesktop.DBus member={NameAcquired,NameLost}
     peer=(name=org.freedesktop.DBus),
+  __INSTALLER_PATH_DIR_ETC__/fstab r,
+  __INSTALLER_PATH_DIR_RUN__/mount/utab r,
   owner @{PROC}/@{pid}/{cmdline,mountinfo,mounts} r,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-capture/ rw,
   owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/labwc-capture/** rwkl,

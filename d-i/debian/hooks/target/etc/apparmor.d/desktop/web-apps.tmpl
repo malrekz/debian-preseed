@@ -544,15 +544,30 @@ profile labwc-webapp-manager __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-webapp-m
     interface=org.freedesktop.DBus
     member={Hello,RequestName,ReleaseName,ListActivatableNames,GetNameOwner,AddMatch,RemoveMatch}
     peer=(name=org.freedesktop.DBus),
-  dbus (send, receive)
+  dbus (send)
     bus=session
     peer=(name=org.freedesktop.systemd1),
-  dbus (send, receive)
+  dbus (send)
     bus=session
     peer=(name=org.freedesktop.portal.Desktop),
-  dbus (send, receive)
+  dbus (send)
     bus=session
     peer=(name=org.freedesktop.portal.Documents),
+  # Under dbus-broker, receive peer=(name=...) matches the sender's unique bus
+  # name rather than its well-known name; scope portal signals by path,
+  # interface, member, and peer label.
+  dbus (receive) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.portal.Settings member=SettingChanged
+    peer=(label=unconfined),
+  dbus (receive) bus=session path=/org/freedesktop/portal/desktop
+    interface=org.freedesktop.portal.Inhibit member=StateChanged
+    peer=(label=unconfined),
+  dbus (receive) bus=session path=/org/freedesktop/portal/desktop/request/**
+    interface=org.freedesktop.portal.Request member=Response
+    peer=(label=unconfined),
+  dbus (receive) bus=session path=/org/freedesktop/portal/desktop/session/**
+    interface=org.freedesktop.portal.Session member=Closed
+    peer=(label=unconfined),
 
   ptrace (readby) peer=app-veth-native,
   signal (receive) set=(exists,term,kill,int,hup) peer=app-veth-native,

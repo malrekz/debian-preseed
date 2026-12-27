@@ -74,7 +74,7 @@ MANAGED = {
 
 
 RETIRED_DESKTOP_IDS = frozenset({'Zoom.desktop', 'zoom.desktop', 'discord.desktop'})
-PINNED_WAYLAND_IDS = frozenset({'thunar.desktop', 'l3afpad.desktop'})
+PINNED_WAYLAND_IDS = frozenset({'thunar.desktop', 'l3afpad.desktop', 'timeshift-gtk.desktop'})
 KNOWN_POSTINST_PACKAGE_SOURCES = {
     'spotify.desktop': Path('__INSTALLER_PATH_DIR_USR_SHARE__/spotify/spotify.desktop'),
 }

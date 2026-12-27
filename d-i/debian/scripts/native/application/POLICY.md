@@ -84,7 +84,7 @@ trusted root-owned `defaults.lua` and selected `applications.d/<app>.lua` into
 a fixed 16 KiB version-2 binary frame (`MAP\x02`).
 
 Every shipped application, headless service (`codex.lua`, `podman.lua`), and
-pinned generic Wayland identity (`thunar.desktop.lua`, `l3afpad.desktop.lua`)
+pinned generic Wayland identity (`thunar.desktop.lua`, `l3afpad.desktop.lua`, `timeshift-gtk.desktop.lua`)
 enumerates all Schema 2 sections (`mode`, `actions`, `display`, `graphics`,
 `storage`, `network`, `resources`, `dbus`, `diagnostics`, `transient`) with
 explicit concrete decisions and catalog-keyed resource/member IDs. See

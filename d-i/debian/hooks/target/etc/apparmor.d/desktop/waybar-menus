@@ -46,22 +46,22 @@ profile labwc-notifications __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-notif
     peer=(name=org.freedesktop.portal.Desktop),
   dbus (receive) bus=session path=/org/freedesktop/portal/desktop
     interface=org.freedesktop.portal.Settings member=SettingChanged
-    peer=(name=org.freedesktop.portal.Desktop),
+    peer=(label=unconfined),
   dbus (send) bus=session path=/org/freedesktop/portal/desktop
     interface=org.freedesktop.portal.Inhibit member={CreateMonitor,QueryEndResponse}
     peer=(name=org.freedesktop.portal.Desktop),
   dbus (receive) bus=session path=/org/freedesktop/portal/desktop
     interface=org.freedesktop.portal.Inhibit member=StateChanged
-    peer=(name=org.freedesktop.portal.Desktop),
+    peer=(label=unconfined),
   dbus (receive) bus=session path=/org/freedesktop/portal/desktop/request/**
     interface=org.freedesktop.portal.Request member=Response
-    peer=(name=org.freedesktop.portal.Desktop),
+    peer=(label=unconfined),
   dbus (send) bus=session path=/org/freedesktop/portal/desktop/session/**
     interface=org.freedesktop.portal.Session member=Close
     peer=(name=org.freedesktop.portal.Desktop),
   dbus (receive) bus=session path=/org/freedesktop/portal/desktop/session/**
     interface=org.freedesktop.portal.Session member=Closed
-    peer=(name=org.freedesktop.portal.Desktop),
+    peer=(label=unconfined),
   dbus (send, receive) bus=session peer=(name=org.freedesktop.systemd1),
   signal (send, receive) peer=labwc-notifications,
   signal (receive) peer={unconfined,waybar},

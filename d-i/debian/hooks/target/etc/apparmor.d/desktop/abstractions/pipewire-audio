@@ -50,3 +50,12 @@ owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/pulse/ r,
 owner __INSTALLER_PATH_DIR_RUN_USER__/[0-9]*/pulse/{native,pid} rwk,
 owner __INSTALLER_PATH_DIR_DEV__/shm/pulse-shm* rwk,
 owner @{run}/shm/pulse-shm* rwk,
+
+# PipeWire's module-rt queries and requests realtime thread scheduling via the
+# session Realtime portal; do not grant any other portal interface here.
+dbus (send) bus=session path=/org/freedesktop/portal/desktop
+  interface=org.freedesktop.DBus.Properties member={Get,GetAll}
+  peer=(name=org.freedesktop.portal.Desktop),
+dbus (send) bus=session path=/org/freedesktop/portal/desktop
+  interface=org.freedesktop.portal.Realtime member={MakeThreadRealtimeWithPID,MakeThreadHighPriorityWithPID}
+  peer=(name=org.freedesktop.portal.Desktop),

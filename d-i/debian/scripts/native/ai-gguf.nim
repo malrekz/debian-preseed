@@ -16,7 +16,6 @@ const TensorNames = ["F32","F16","Q4_0","Q4_1","","","Q5_0","Q5_1","Q8_0","Q8_1"
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
-#include <linux/openat2.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,14 +25,41 @@ const TensorNames = ["F32","F16","Q4_0","Q4_1","","","Q5_0","Q5_1","Q8_0","Q8_1"
 static int ai_ascii_alnum(unsigned char c) {
     return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9');
 }
+static int ai_walk_open(const char *path,int leaf_flags) {
+    /* Walk absolute components from / with O_NOFOLLOW rather than openat2:
+       llama-server.service and llama-whisper-guard.service set
+       RestrictSUIDSGID=yes, under which systemd rejects openat2(2) with ENOSYS. */
+    char copy[4096];
+    size_t len=path ? strlen(path) : 0;
+    if (!path || path[0]!='/' || len<2 || len>=sizeof copy) return -1;
+    memcpy(copy,path,len+1);
+    int dir=open("/",O_PATH|O_DIRECTORY|O_CLOEXEC);
+    if (dir<0) return -1;
+    struct stat rs;
+    if (fstat(dir,&rs) || !S_ISDIR(rs.st_mode) || rs.st_uid!=0 || (rs.st_mode&022)) {
+        close(dir); return -1;
+    }
+    char *save=NULL;
+    char *part=strtok_r(copy,"/",&save);
+    if (!part || !strcmp(part,"proc")) { close(dir); return -1; }
+    while (part) {
+        if (!strcmp(part,".") || !strcmp(part,"..")) { close(dir); return -1; }
+        char *next_part=strtok_r(NULL,"/",&save);
+        int flags=next_part ? (O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) : leaf_flags;
+        int next=openat(dir,part,flags);
+        close(dir); dir=next;
+        if (dir<0) return -1;
+        part=next_part;
+    }
+    return dir;
+}
 static int ai_model_open(const char *path,const char *root,int managed,uint64_t *size) {
     char *canonical=realpath(path,NULL);
     if (!canonical) return -1;
     int fd=-1,dir=-1;
     size_t n=strlen(root);
     struct stat s;
-    struct open_how how={.flags=O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,
-                         .resolve=RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS};
+    const int file_flags=O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK;
     gid_t gid=0;
     if (managed) {
         struct group *g=getgrnam("devops");
@@ -47,15 +73,12 @@ static int ai_model_open(const char *path,const char *root,int managed,uint64_t 
         for (size_t i=0;i<len-5;i++)
             if (!ai_ascii_alnum((unsigned char)leaf[i]) &&
                 leaf[i]!='.' && leaf[i]!='_' && leaf[i]!='-') goto done;
-        struct open_how dh={.flags=O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW,
-                            .resolve=RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS};
-        dir=(int)syscall(SYS_openat2,AT_FDCWD,root,&dh,sizeof dh);
+        dir=ai_walk_open(root,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
         if (dir<0 || fstat(dir,&s) || !S_ISDIR(s.st_mode) ||
             s.st_uid!=0 || s.st_gid!=gid || (s.st_mode&07777)!=02750) goto done;
-        how.resolve|=RESOLVE_BENEATH;
-        fd=(int)syscall(SYS_openat2,dir,leaf,&how,sizeof how);
+        fd=openat(dir,leaf,file_flags);
     } else {
-        fd=(int)syscall(SYS_openat2,AT_FDCWD,canonical,&how,sizeof how);
+        fd=ai_walk_open(canonical,file_flags);
     }
     if (fd<0) goto done;
     if (fstat(fd,&s) || !S_ISREG(s.st_mode) || s.st_size<24 ||

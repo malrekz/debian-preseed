@@ -25,7 +25,6 @@ const
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fs.h>
-#include <linux/openat2.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/file.h>
@@ -40,14 +39,32 @@ static int th_owned_dir(int fd,uid_t uid,int private_dir) {
            !(s.st_mode&022) && (!private_dir || (s.st_mode&07777)==0700);
 }
 static int th_open_dir(const char *path,uid_t uid,int private_dir) {
-    struct open_how how={.flags=O_RDONLY|O_DIRECTORY|O_CLOEXEC,
-                         .resolve=RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS};
-    int fd=(int)syscall(SYS_openat2,AT_FDCWD,path,&how,sizeof how);
-    if (!th_owned_dir(fd,uid,private_dir)) {
-        if (fd>=0) close(fd);
+    /* Walk absolute components from / with O_NOFOLLOW rather than openat2:
+       labwc-tomat.service sets RestrictSUIDSGID=yes, under which systemd's
+       seccomp filter rejects openat2(2) with ENOSYS. */
+    char copy[4096];
+    size_t size=path ? strlen(path) : 0;
+    if (!path || path[0]!='/' || size<2 || size>=sizeof copy) return -1;
+    memcpy(copy,path,size+1);
+    int dir=open("/",O_PATH|O_DIRECTORY|O_CLOEXEC);
+    if (!th_owned_dir(dir,0,0)) { if(dir>=0) close(dir); return -1; }
+    char *save=NULL;
+    char *part=strtok_r(copy,"/",&save);
+    if (!part || !strcmp(part,"proc")) { close(dir); return -1; }
+    while (part) {
+        if (!strcmp(part,".") || !strcmp(part,"..")) { close(dir); return -1; }
+        char *next_part=strtok_r(NULL,"/",&save);
+        int flags=(next_part ? O_PATH : O_RDONLY)|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC;
+        int next=openat(dir,part,flags);
+        close(dir); dir=next;
+        if (dir<0) return -1;
+        part=next_part;
+    }
+    if (!th_owned_dir(dir,uid,private_dir)) {
+        close(dir);
         return -1;
     }
-    return fd;
+    return dir;
 }
 static int th_dir_at_flags(int parent,const char *leaf,uid_t uid,int private_dir,int flags) {
     int fd=openat(parent,leaf,flags|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
