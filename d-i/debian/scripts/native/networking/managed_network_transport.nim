@@ -124,34 +124,46 @@ const
 proc reject*(where, reason: string) {.noreturn.} =
   raise newException(ValueError, "managed-network schema 2: " & where & ": " & reason)
 
-proc check*(condition: bool; where, reason: string) =
-  if not condition: reject(where, reason)
+template check*(condition: bool; where, reason: string) =
+  if not (condition): reject(where, reason)
 
 proc shape*(node: JsonNode; where: string; required, optional: openArray[string]) =
   check(node != nil and node.kind == JObject, where, "expected object")
   for key in required:
     check(node.hasKey(key), where & "." & key, "missing field")
-  for key in node.keys:
-    check(key in required or key in optional, where & "." & key, "unknown field")
+  if node.len > required.len:
+    for key in node.keys:
+      check(key in required or key in optional, where & "." & key, "unknown field")
 
 proc shape*(node: JsonNode; where: string; required: openArray[string]) =
-  shape(node, where, required, [])
+  check(node != nil and node.kind == JObject, where, "expected object")
+  for key in required:
+    check(node.hasKey(key), where & "." & key, "missing field")
+  if node.len != required.len:
+    for key in node.keys:
+      check(key in required, where & "." & key, "unknown field")
 
 proc fieldInt(node: JsonNode; key, where: string; low, high: int64): int64 =
-  check(node != nil and node.kind == JObject and node.hasKey(key) and node[key].kind == JInt, where & "." & key, "expected integer")
-  result = int64(node[key].getBiggestInt())
+  check(node != nil and node.kind == JObject, where & "." & key, "expected integer")
+  let item = node.getOrDefault(key)
+  check(item != nil and item.kind == JInt, where & "." & key, "expected integer")
+  result = int64(item.getBiggestInt())
   check(result >= low and result <= high, where & "." & key, "outside supported range")
 
 proc integer*(node: JsonNode; key, where: string; low, high: int): int =
   int(fieldInt(node, key, where, int64(low), int64(high)))
 
 proc boolean*(node: JsonNode; key, where: string): bool =
-  check(node != nil and node.kind == JObject and node.hasKey(key) and node[key].kind == JBool, where & "." & key, "expected boolean")
-  node[key].getBool()
+  check(node != nil and node.kind == JObject, where & "." & key, "expected boolean")
+  let item = node.getOrDefault(key)
+  check(item != nil and item.kind == JBool, where & "." & key, "expected boolean")
+  item.getBool()
 
 proc fieldText*(node: JsonNode; key, where: string; maximum = 4096): string =
-  check(node != nil and node.kind == JObject and node.hasKey(key) and node[key].kind == JString, where & "." & key, "expected string")
-  result = node[key].getStr()
+  check(node != nil and node.kind == JObject, where & "." & key, "expected string")
+  let item = node.getOrDefault(key)
+  check(item != nil and item.kind == JString, where & "." & key, "expected string")
+  result = item.getStr()
   check(result.len in 1..maximum, where & "." & key, "invalid string length")
   for ch in result:
     check(ord(ch) >= 32 and ord(ch) != 127, where & "." & key, "control character")

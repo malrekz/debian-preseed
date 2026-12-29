@@ -3440,17 +3440,29 @@ proc observeExec*(child:ServiceProcess):ServiceExecState =
 proc isServiceLeader*(child:ServiceProcess):bool =
   child!=nil and not child.probeWorker and not child.retired
 
+proc hasSupervisionWatches*(child:ServiceProcess):bool =
+  result = false
+  if child==nil or child.retired:return
+  result = (not child.reaped and child.pidfd>=3) or
+    (not child.killIssued and not child.probeWorker and not child.execConfirmed and child.execStatus>=3) or
+    ((child.killIssued or child.reaped) and child.events>=3)
+
+iterator supervisionWatchItems*(child:ServiceProcess):ServiceWatch =
+  ## Zero-allocation watch enumeration for broker poll loops.
+  if child!=nil and not child.retired:
+    if not child.reaped and child.pidfd>=3:
+      yield ServiceWatch(kind:swLeader,fd:child.pidfd,events:cshort(POLLIN))
+    if not child.killIssued and not child.probeWorker and not child.execConfirmed and child.execStatus>=3:
+      yield ServiceWatch(kind:swExec,fd:child.execStatus,events:cshort(POLLIN))
+    if (child.killIssued or child.reaped) and child.events>=3:
+      yield ServiceWatch(kind:swPopulation,fd:child.events,events:cshort(POLLPRI))
+
 proc supervisionWatches*(child:ServiceProcess):seq[ServiceWatch] =
   ## Register once in the broker's existing poll set and rebuild after
   ## a state transition. A reaped leader's permanently readable pidfd
   ## must never remain armed. Population is observed only when required.
-  if child==nil or child.retired:return
-  if not child.reaped and child.pidfd>=3:
-    result.add(ServiceWatch(kind:swLeader,fd:child.pidfd,events:cshort(POLLIN)))
-  if not child.killIssued and not child.probeWorker and not child.execConfirmed and child.execStatus>=3:
-    result.add(ServiceWatch(kind:swExec,fd:child.execStatus,events:cshort(POLLIN)))
-  if (child.killIssued or child.reaped) and child.events>=3:
-    result.add(ServiceWatch(kind:swPopulation,fd:child.events,events:cshort(POLLPRI)))
+  for watched in supervisionWatchItems(child):
+    result.add(watched)
 
 proc beginServiceRetirement*(child:ServiceProcess):bool =
   ## Caller must first prove the independent nft/BPF admission gates

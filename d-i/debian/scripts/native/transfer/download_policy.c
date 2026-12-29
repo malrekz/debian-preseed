@@ -7,6 +7,7 @@
 #include <lauxlib.h>
 #include <luajit.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -36,6 +37,7 @@ static void *policy_alloc(void *ud, void *ptr, size_t old, size_t size) {
         return NULL;
     }
     if (block && size<=capacity) return ptr;
+    if (size > SIZE_MAX - sizeof(union policy_block)) return NULL;
     size_t overhead=block ? 0 : sizeof *block;
     if (overhead>POLICY_MEMORY_LIMIT-mem->used ||
         size-capacity>POLICY_MEMORY_LIMIT-mem->used-overhead) return NULL;

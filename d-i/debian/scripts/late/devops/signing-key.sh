@@ -33,7 +33,7 @@ devops_import_aptly_signing_key() (
       devops_fatal "required Aptly signing-key import command is unavailable: $required_command"
   done
 
-  signing_source_key=$(installer_secret_asset_path "$signing_key_name") ||
+  signing_source_key=$(installer_secret_asset_path aptly-jcramer.xyz-gpg.asc) ||
     devops_fatal "Aptly signing key is absent from staged USB secrets (${USB_ARTIFACT_SECRETS_PATH:-unset}/${signing_key_name})"
   [ -f "$signing_source_key" ] &&
     [ ! -L "$signing_source_key" ] &&

@@ -20,6 +20,7 @@ when defined(greeterSession):
 #include <spawn.h>
 #include <sys/signalfd.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 extern char **environ;
 static sigset_t greeter_previous_mask, greeter_signals;
@@ -109,6 +110,47 @@ static int greeter_reap(pid_t pid, int *status) {
         return rc == pid ? 1 : rc == 0 ? 0 : -1;
     }
     return -1;
+}
+static void greeter_wait_exit(pid_t p0, pid_t p1, pid_t p2, int timeout_ms) {
+    if (timeout_ms <= 0) return;
+    pid_t pids[3] = {p0, p1, p2};
+    struct pollfd pf[3];
+    nfds_t n = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (pids[i] > 0) {
+            int pfd = (int)syscall(SYS_pidfd_open, pids[i], 0);
+            if (pfd >= 0) {
+                pf[n].fd = pfd;
+                pf[n].events = POLLIN;
+                pf[n].revents = 0;
+                ++n;
+            } else if (errno == ESRCH) {
+                for (nfds_t j = 0; j < n; ++j) close(pf[j].fd);
+                return;
+            }
+        }
+    }
+    if (n > 0) {
+        int prc = poll(pf, n, timeout_ms);
+        for (nfds_t i = 0; i < n; ++i) close(pf[i].fd);
+        if (prc >= 0 || errno == EINTR) return;
+    }
+    sigset_t chld;
+    sigemptyset(&chld);
+    sigaddset(&chld, SIGCHLD);
+    int sfd = signalfd(-1, &chld, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (sfd >= 0) {
+        struct pollfd spf = {sfd, POLLIN, 0};
+        int prc = poll(&spf, 1, timeout_ms);
+        if (prc > 0 && (spf.revents & POLLIN)) {
+            struct signalfd_siginfo info;
+            while (read(sfd, &info, sizeof info) == (ssize_t)sizeof info) {}
+        }
+        close(sfd);
+        if (prc >= 0 || errno == EINTR) return;
+    }
+    struct timespec ts = {timeout_ms / 1000, (long)(timeout_ms % 1000) * 1000000L};
+    (void)sigtimedwait(&chld, NULL, &ts);
 }
 static int greeter_status(int status) {
     return WIFEXITED(status) ? WEXITSTATUS(status) :
@@ -203,6 +245,7 @@ proc spawn(command: cstring, argv: cstringArray, mode: cint, reader: ptr cint,
            pid: ptr Pid): cint {.importc: "greeter_spawn", nodecl.}
 proc events(sigfd, reader, timeout: cint): cint {.importc: "greeter_events", nodecl.}
 proc reap(pid: Pid, status: ptr cint): cint {.importc: "greeter_reap", nodecl.}
+proc waitExitFallback(p0, p1, p2: Pid, timeout: cint) {.importc: "greeter_wait_exit", nodecl.}
 proc exitStatus(status: cint): cint {.importc: "greeter_status", nodecl.}
 
 when not defined(greeterSession):
@@ -268,7 +311,8 @@ proc stopAll(children: var array[3, Child], fd: cint): bool =
       var ignored = 0.cint
       if ready < 0 or not drainSignals(fd, ignored):
         result = false
-        sleep(25) # Only a broken event channel uses bounded cleanup polling.
+        waitExitFallback(children[0].pid, children[1].pid, children[2].pid,
+                         cint(max(0'i64, deadline - nowMs())))
       if not reapChildren(children): result = false
     if not live(children): return
   result = false

@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <glib.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
@@ -28,6 +29,7 @@ struct help_lane {
 };
 static HelpMessage *make_message(int kind, uint64_t gen, int status,
                                   const char *data, size_t length) {
+    if (length > MAX_PAYLOAD || length > SIZE_MAX - sizeof(HelpMessage) - 1U) return NULL;
     HelpMessage *m = malloc(sizeof *m + length + 1);
     if (!m) return NULL;
     m->kind = kind; m->generation = gen; m->status = status; m->length = length;

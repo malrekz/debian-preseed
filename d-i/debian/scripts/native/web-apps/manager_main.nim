@@ -229,6 +229,6 @@ proc main(): int =
 
 try:
   quit(main())
-except CatchableError:
-  stderr.writeLine("labwc-webapp-manager: operation rejected")
+except CatchableError as exc:
+  stderr.writeLine("labwc-webapp-manager: operation rejected: " & redactLogLine(exc.msg))
   quit(64)

@@ -319,7 +319,8 @@ int lc_worker_read_step(void *handle, size_t limit, int64_t deadline,
                 const unsigned char *h = w->frame_header;
                 w->body_size = ((size_t)h[0] << 24) | ((size_t)h[1] << 16) |
                                ((size_t)h[2] << 8) | h[3];
-                if (!w->body_size || w->body_size > limit) return -1;
+                if (!w->body_size || w->body_size > limit || w->body_size > MAX_FRAME) return -1;
+                if (w->frame_body) { free(w->frame_body); w->frame_body = NULL; }
                 w->frame_body = malloc(w->body_size);
                 if (!w->frame_body) return -1;
             }

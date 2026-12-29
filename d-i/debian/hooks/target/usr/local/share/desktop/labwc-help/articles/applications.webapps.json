@@ -12,7 +12,7 @@
     },
     {
       "type": "paragraph",
-      "text": "Open the native GTK4 layer-shell **Web Apps Manager** from the Waybar Web Apps button or by running `labwc-webapp-manager --toggle`. From the overlay you can create, search, launch, stop, restart, edit settings, inspect live status, update icons, and purge Web Apps without opening a terminal. The background service is `labwc-webapp-manager.service`."
+      "text": "Open the native GTK4 layer-shell **Web Apps Manager** by right-clicking the Waybar System or Settings button or by running `labwc-webapp-manager --toggle`. From the overlay you can create, search, launch, stop, restart, edit settings, inspect live status, update icons, and purge Web Apps without opening a terminal. The background service is `labwc-webapp-manager.service`."
     },
     {
       "type": "code",

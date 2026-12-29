@@ -78,6 +78,7 @@ int help_state_open(const char *home, HelpStore **out) {
     if (!s) return 3;
     s->dir = -1;
     s->uid = uid;
+    if (len > SIZE_MAX - sizeof SUFFIX) goto fail;
     s->path = malloc(len + sizeof SUFFIX);
     if (!s->path) goto fail;
     memcpy(s->path, home, len);

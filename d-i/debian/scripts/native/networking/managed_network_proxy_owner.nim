@@ -933,58 +933,58 @@ proc proxyProbeOperation(raw:pointer):cint {.cdecl, raises: [].} =
   ## namespace and the dedicated probe cgroup. No inherited socket can
   ## bypass that cgroup's independent enforcement.
   if raw==nil:return -1
-  let context=cast[ptr ProxyProbeContext](raw)[]
+  let ctx=cast[ptr ProxyProbeContext](raw)
   defer:
-    try: retire(context.pair)
+    try: retire(ctx[].pair)
     except CatchableError: discard
-  if context.receipt==nil or probeReceiptReadRaw(context.receipt)!=0 or
-      not adoptProbeCredentials(context.pair):return -1
+  if ctx[].receipt==nil or probeReceiptReadRaw(ctx[].receipt)!=0 or
+      not adoptProbeCredentials(ctx[].pair):return -1
   try:
     # Exec success races with bind; retry only a complete kernel
     # inventory proving the listener absent. Wrong identity or ambiguous
     # sockets fail immediately. A bounded startup timer is not a monitor.
-    let allowMapped = context.driver == pdHevServer
+    let allowMapped = ctx[].driver == pdHevServer
     var listenerCookie:uint64
-    var delay=context.initialDelayMs
+    var delay=ctx[].initialDelayMs
     var bound=false
-    for attempt in 0..<context.maxAttempts:
-      case ownedSocketRaw(6,cuint(context.service.port),context.proxyUid,
-          context.proxyCgroup,context.deadline,addr listenerCookie,allowMapped)
+    for attempt in 0..<ctx[].maxAttempts:
+      case ownedSocketRaw(6,cuint(ctx[].service.port),ctx[].proxyUid,
+          ctx[].proxyCgroup,ctx[].deadline,addr listenerCookie,allowMapped)
       of 0:
         bound=true
         break
       of 1:
-        if attempt+1==context.maxAttempts or startupDelayRaw(cint(delay),context.deadline)!=0:return -1
-        delay=min(context.maximumDelayMs,delay*2)
+        if attempt+1==ctx[].maxAttempts or startupDelayRaw(cint(delay),ctx[].deadline)!=0:return -1
+        delay=min(ctx[].maximumDelayMs,delay*2)
       else:return -1
     if not bound:return -1
     for kind in [apkNoAuth,apkWrongPassword,apkCorrect]:
       var cookie:uint64
-      let fd=connectRaw(cuint(context.service.port),context.deadline,addr cookie)
+      let fd=connectRaw(cuint(ctx[].service.port),ctx[].deadline,addr cookie)
       if fd<3:return -1
       var auth:AuthProbe
-      let passed=authExchange(fd,cookie,context,kind,auth)
+      let passed=authExchange(fd,cookie,ctx[],kind,auth)
       cancel(auth)
       discard posix.close(fd)
-      if not passed or ownedSocketRaw(6,cuint(context.service.port),context.proxyUid,
-          context.proxyCgroup,context.deadline,addr listenerCookie,allowMapped)!=0:return -1
+      if not passed or ownedSocketRaw(6,cuint(ctx[].service.port),ctx[].proxyUid,
+          ctx[].proxyCgroup,ctx[].deadline,addr listenerCookie,allowMapped)!=0:return -1
     var udpLane=0
-    for target in context.targets:
+    for ti in 0..<ctx[].targets.len:
       var clientPort:uint16
-      if target.channel==channelUdp:
-        if udpLane>=context.startupPorts.len or context.startupPorts[udpLane]==0:return -1
-        clientPort=context.startupPorts[udpLane]
+      if ctx[].targets[ti].channel==channelUdp:
+        if udpLane>=ctx[].startupPorts.len or ctx[].startupPorts[udpLane]==0:return -1
+        clientPort=ctx[].startupPorts[udpLane]
         inc udpLane
       var cookie:uint64
-      let fd=connectRaw(cuint(context.service.port),context.deadline,addr cookie)
+      let fd=connectRaw(cuint(ctx[].service.port),ctx[].deadline,addr cookie)
       if fd<3:return -1
-      let passed=flowExchange(fd,cookie,listenerCookie,context,target,clientPort)
+      let passed=flowExchange(fd,cookie,listenerCookie,ctx[],ctx[].targets[ti],clientPort)
       discard posix.close(fd)
-      if not passed or ownedSocketRaw(6,cuint(context.service.port),context.proxyUid,
-          context.proxyCgroup,context.deadline,addr listenerCookie,allowMapped)!=0:return -1
-    if ownedSocketRaw(6,cuint(context.service.port),context.proxyUid,
-      context.proxyCgroup,context.deadline,addr listenerCookie,allowMapped)!=0:return -1
-    return probeReceiptPublishRaw(context.receipt,listenerCookie)
+      if not passed or ownedSocketRaw(6,cuint(ctx[].service.port),ctx[].proxyUid,
+          ctx[].proxyCgroup,ctx[].deadline,addr listenerCookie,allowMapped)!=0:return -1
+    if ownedSocketRaw(6,cuint(ctx[].service.port),ctx[].proxyUid,
+      ctx[].proxyCgroup,ctx[].deadline,addr listenerCookie,allowMapped)!=0:return -1
+    return probeReceiptPublishRaw(ctx[].receipt,listenerCookie)
   except CatchableError:return -1
 
 proc privateGraphCharge(plane:DataPlanePlan; proxyAllocation,probeAllocation:ServiceAllocation;
@@ -1222,7 +1222,7 @@ proc privateIngressBatch*(instance:PrivateProxyOwner):TproxyBatch =
   check(instance!=nil,"proxy.ingress","missing private proxy owner")
   instance.ingressBatch
 
-proc privateTunnelAllocation*(instance:PrivateProxyOwner):TunnelAllocation =
+proc privateTunnelAllocation*(instance:PrivateProxyOwner):lent TunnelAllocation =
   check(instance!=nil,"proxy.owner","missing private instance")
   instance.tunnelAllocation
 
@@ -1927,16 +1927,20 @@ proc observeEngines*(instance:PrivateProxyOwner; deadline:int64):ServiceExecStat
   # This is NOT a transparent path receipt. The broker still must verify
   # each selected interception path independently before admission.
 
+iterator serviceChildItems*(instance:PrivateProxyOwner):ServiceProcess =
+  if instance!=nil:
+    if instance.proxy!=nil:yield instance.proxy
+    # A passed readiness probe is already reaped and its cgroup empty.
+    # It remains owned by the instance for teardown accounting but is
+    # not a long-lived service to monitor after qualification.
+    if instance.probe!=nil and hasSupervisionWatches(instance.probe):
+      yield instance.probe
+    for engine in instance.engines:
+      if engine!=nil:yield engine
+
 proc serviceChildren*(instance:PrivateProxyOwner):seq[ServiceProcess] =
-  if instance==nil:return
-  if instance.proxy!=nil:result.add(instance.proxy)
-  # A passed readiness probe is already reaped and its cgroup empty.
-  # It remains owned by the instance for teardown accounting but is
-  # not a long-lived service to monitor after qualification.
-  if instance.probe!=nil and supervisionWatches(instance.probe).len>0:
-    result.add(instance.probe)
-  for engine in instance.engines:
-    if engine!=nil:result.add(engine)
+  for child in serviceChildItems(instance):
+    result.add(child)
 
 proc privateStartupAccountsMatch*(instance:PrivateProxyOwner; proxyUid,probeUid,tproxyUid,tunnelUid:uint32):bool =
   instance!=nil and validPrivateAccounts(instance.accounts,instance.owner.uid) and

@@ -32,6 +32,8 @@ class YtDlpInstallationFixtures(unittest.TestCase):
         self.assertIn('--plugin-dirs /usr/local/lib/yt-dlp/libexec/yt-dlp-plugins', config)
         self.assertIn('exec /usr/local/lib/yt-dlp/bin/yt-dlp "$@"', public_cli)
         self.assertIn('extractor/postprocessor plugins', source)
+        self.assertIn('MAX_ARCHIVE_BYTES', source)
+        self.assertNotIn('MAX_CACHE_ARCHIVE_BYTES', source)
 
     def test_plugin_manifest_is_pinned_and_matches_the_standalone_release(self):
         manifest_path = self.root / 'scripts/late/devops/yt-dlp-plugins.json'

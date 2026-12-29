@@ -1228,7 +1228,8 @@ proc submitGeneric*(kind,mode,sourceExecutable,desktopId,requested:string; waite
     recordGpuSelection(account.runtime,fields,selection,gpuRoots.dev,diagPolicy)
   normalizeGenericPayload(kind,application,payload)
   prepareGenericServiceEnvironment(kind,application,account.runtime,payload,fields)
-  if not namedDelegation and desktopId.len > 0 and hasNetworkSelectors(preferences):
+  if not namedDelegation and desktopId.len > 0 and
+      (hasNetworkSelectors(preferences) or preferences.networkDisabled()):
     # Explicitly administrator-enrolled configured desktop client: route through
     # labwc-configured-supervisor so the broker enforces the selected profile.
     var forwarded: seq[string]

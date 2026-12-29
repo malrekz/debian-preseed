@@ -73,7 +73,7 @@ proc terminate(w: var Waiter): bool =
       if not w.observe(): return false
       if w.pid == 0: return true
       if dpSessionEvent(cint(max(0'i64,deadline-nowMs()))) != 0:
-        sleep(20) # Bounded broken-channel recovery only.
+        dpSessionWaitExit(w.pid, cint(max(0'i64,deadline-nowMs())))
   w.observe() and w.pid == 0
 
 proc startSession(w: var Waiter): int =

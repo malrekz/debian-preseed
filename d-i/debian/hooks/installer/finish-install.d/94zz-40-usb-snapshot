@@ -22,11 +22,19 @@ if [ -r "${DIR_INSTALLER_ENV}/runtime.env" ]; then
   }
 fi
 state=$(installer_runtime_state_dir 2>/dev/null || printf '%s\n' "${DIR_INSTALLER_RUNTIME_STATE:-}")
-if [ "${USB_ARTIFACT_SNAPSHOT_ENABLE:-false}" != true ] ||
-   [ "${USB_ARTIFACT_SNAPSHOT_MODE:-snapshot}" != snapshot ] ||
-   [ -n "$state" -a -e "$state/usb-snapshot.restored" ]; then
+if [ "${USB_ARTIFACT_SNAPSHOT_ENABLE:-false}" != true ]; then
+  installer_info 'USB snapshot skipped: USB_ARTIFACT_SNAPSHOT_ENABLE=false' || :
   exit 0
 fi
+if [ "${USB_ARTIFACT_SNAPSHOT_MODE:-snapshot}" != snapshot ]; then
+  installer_info "USB snapshot skipped: USB_ARTIFACT_SNAPSHOT_MODE=${USB_ARTIFACT_SNAPSHOT_MODE:-unset}" || :
+  exit 0
+fi
+if [ -n "$state" ] && [ -e "$state/usb-snapshot.restored" ]; then
+  installer_info 'USB snapshot skipped: target already restored from USB snapshot (already_restored)' || :
+  exit 0
+fi
+installer_info "starting USB snapshot capture (${USB_ARTIFACT_SNAPSHOT_PATH:-unset})" || :
 if installer_usb_snapshot_capture; then
   installer_info "USB snapshot capture completed (${USB_ARTIFACT_SNAPSHOT_PATH:-unset})" || :
 else

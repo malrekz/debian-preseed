@@ -39,18 +39,21 @@ proc resolveGpuChoice(managedPrefs: ApplicationPreferences; requestedGpu: string
   let managedGfx = managedPrefs.effectiveGraphics("opengl", managedMode)
   let fallbackReject = settingStr(effective, gpuFallback, "software") == "reject" or
     accelPref == "required" or not managedGfx.fallbackSoftware
+  let rendererPref = settingStr(effective, renderer, "auto")
   if not managedPrefs.accelerationAllowed() or
       accelPref == "disabled" or
-      settingStr(effective, renderer, "auto") in ["software", "cairo"]:
-    if accelPref == "required" or (requestedGpu in ["intel", "nvidia"] and fallbackReject):
+      rendererPref == "software" or rendererPref == "cairo":
+    if accelPref == "required" or ((requestedGpu == "intel" or requestedGpu == "nvidia") and fallbackReject):
       reject("hardware acceleration disabled by policy")
     return "launch"
-  if requestedGpu in ["intel", "nvidia", "launch"]:
+  case requestedGpu
+  of "intel", "nvidia", "launch":
     if requestedGpu == "launch" and accelPref == "required":
       reject("hardware acceleration required by policy")
     return requestedGpu
+  else: discard
   let userGpu = settingStr(effective, gpu, "auto")
-  if userGpu in ["intel", "nvidia"]: return userGpu
+  if userGpu == "intel" or userGpu == "nvidia": return userGpu
   # Default to intel if available in desktop.conf, else nvidia, else launch (or reject if required).
   let fields = desktopDefaults(readTrustedFile(ownerAnchor, desktopConf, 65536))
   if fields.getOrDefault("LABWC_INTEL_ACCELERATION_AVAILABLE") == "true":
@@ -62,22 +65,23 @@ proc resolveGpuChoice(managedPrefs: ApplicationPreferences; requestedGpu: string
   "launch"
 
 proc validActivationToken(raw: string): bool =
-  if raw.len notin 1..4096: return false
+  result = false
+  if raw.len notin 1..4096: return
   for ch in raw:
-    if ord(ch) < 32 or ord(ch) == 127: return false
-  true
+    if ord(ch) < 32 or ord(ch) == 127: return
+  result = true
 
 proc focusExistingPersistent(account: DesktopAccount; appId: string): bool =
   ## Fast-path focus when an authenticated live persistent instance already owns this app.
+  result = false
   let live = queryLiveInstances(account.runtime, account.uid, appId)
   let actToken = getEnv("XDG_ACTIVATION_TOKEN")
   let extra = if validActivationToken(actToken): %*{"activation_token": actToken} else: nil
   for inst in live:
-    if inst.profileMode == "persistent" and inst.state in ["starting", "running"]:
+    if inst.profileMode == "persistent" and (inst.state == "starting" or inst.state == "running"):
       let reply = sendInstanceCommand(inst.socketPath, account.uid, "focus",
         extra = extra, timeoutMs = 1500)
       if reply.ok or reply.error == "focus-unsupported": return true
-  false
 
 proc runWebAppPreparation*(args: seq[string]) {.noreturn.} =
   ## Expected args (from dispatch.nim transient unit):
@@ -172,14 +176,48 @@ proc runWebAppPreparation*(args: seq[string]) {.noreturn.} =
   if not trustedExecutable(aaExec, systemOwner) or not trustedExecutable(supervisorBin, systemOwner):
     reject("trusted supervisor binaries unavailable")
 
+  proc validLangEnv(v: string): bool =
+    result = false
+    if v.len < 1 or v.len > 64 or v == "C" or v == "POSIX": return
+    for ch in v:
+      if ch notin {'A'..'Z', 'a'..'z', '0'..'9', '_', '.', '@', '-'}:
+        return
+    result = true
+
+  proc validTzEnv(v: string): bool =
+    result = false
+    if v.len < 1 or v.len > 64: return
+    let startIdx = if v[0] == ':': 1 else: 0
+    if startIdx >= v.len: return
+    var prevDot = false
+    for i in startIdx ..< v.len:
+      let ch = v[i]
+      if ch notin {'A'..'Z', 'a'..'z', '0'..'9', '_', '/', '+', '.', '-'}:
+        return
+      if ch == '.':
+        if prevDot: return
+        prevDot = true
+      else:
+        prevDot = false
+    result = true
+
+  let rawLang = getEnv("LANG")
+  let sessionLang = if validLangEnv(rawLang): rawLang else: "C.UTF-8"
+  let rawTz = getEnv("TZ")
+  let sessionTz = if validTzEnv(rawTz): rawTz else: ""
+
   # Canonical named-supervisor-v7 discriminated webapp packet:
   # [0]="named-supervisor-v7" [1]="webapp" [2]=gpuMode [3]=effectiveProfileMode
   # [4]=managedRev [5]=appId [6]=instance [7]=snap.userRevision [8]=snap.root.revision
   # [9]=(online:"1"/"0") [10]=requestedProfile [11]=display [12]=maintenanceOp
+  # [13]=sessionLang [14]=sessionTz (carried inside the sealed packet so MN2
+  # broker-spawned sessions preserve the user's validated UTF-8 locale/TZ while
+  # the broker keeps a minimal LANG=C process environment).
   let packet = @[
     "named-supervisor-v7", "webapp", gpuMode, effectiveProfileMode,
     managedRev, appId, instance, snap.userRevision, snap.root.revision,
-    (if online: "1" else: "0"), requestedProfile, display, maintenanceOp
+    (if online: "1" else: "0"), requestedProfile, display, maintenanceOp,
+    sessionLang, sessionTz
   ]
   let planFd = createSealedArguments(packet)
   if planFd < 3: reject("cannot seal webapp supervisor plan")
@@ -189,7 +227,7 @@ proc runWebAppPreparation*(args: seq[string]) {.noreturn.} =
     discard posix.close(planFd)
     reject()
 
-  let cleanEnv = @[
+  var cleanEnv = @[
     "PATH=__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/bin:/bin",
     "HOME=" & account.home,
     "USER=" & account.name,
@@ -197,10 +235,10 @@ proc runWebAppPreparation*(args: seq[string]) {.noreturn.} =
     "XDG_RUNTIME_DIR=" & account.runtime,
     "DBUS_SESSION_BUS_ADDRESS=unix:path=" & account.runtime & "/bus",
     "WAYLAND_DISPLAY=" & display,
-    "LANG=C.UTF-8",
-    "LC_ALL=C.UTF-8",
-    "TZ=UTC",
+    "LANG=" & sessionLang,
   ]
+  if sessionTz.len > 0:
+    cleanEnv.add("TZ=" & sessionTz)
   unblockShutdown()
   let modeArg = if online: "--broker-launch" else: "--local-offline"
   execExplicit(@[aaExec, "--profile=labwc-webapp-supervisor", "--",

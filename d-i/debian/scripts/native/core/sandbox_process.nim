@@ -181,7 +181,8 @@ static int64_t ns_poll(const int *fds,size_t count,int timeout) {
 }
 static int ns_stop_signal(int fd) {
     struct signalfd_siginfo info;
-    ssize_t n=read(fd,&info,sizeof info);
+    ssize_t n;
+    do { n = read(fd, &info, sizeof info); } while (n < 0 && errno == EINTR);
     return n==sizeof info ? (int)info.ssi_signo : -1;
 }
 static int ns_pipe(int *pair) {return pipe2(pair,O_CLOEXEC);}
@@ -481,6 +482,7 @@ proc retireChild*(child: var OwnedChild; graceMs=0): bool =
     if signalRaw(child.monitor, child.pid, SIGKILL) != 0: return false
     waitChild(child, deadlineAfter(2000)) >= 0
   except CatchableError:
+    if child.pid > 1: discard signalRaw(child.monitor, child.pid, SIGKILL)
     false
   finally:
     closeOwned(child.monitor)

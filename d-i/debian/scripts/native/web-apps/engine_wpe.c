@@ -197,6 +197,7 @@ typedef struct {
     WPEDisplay *display;
     WebKitNetworkSession *session;
     WebKitSettings *settings;
+    WebKitWebsitePolicies *policies;
     WebKitWebView *view;
     WPEToplevel *top;
     GDBusConnection *bus;
@@ -206,6 +207,9 @@ typedef struct {
     int status;
     gboolean load_failed;
     gboolean showing_error_page;
+    gboolean enforcing_fixed_size;
+    int64_t crash_window_start_us;
+    int crash_count;
     int last_width;
     int last_height;
     gboolean last_maximized;
@@ -296,25 +300,34 @@ static void title_status(Engine *e, const char *status)
     wpe_toplevel_set_title(e->top, t);
 }
 
-static void apply_webkit_features(WebKitSettings *settings, gboolean webgpu, gboolean service_workers)
+static gboolean apply_webkit_features(WebKitSettings *settings, gboolean webgpu,
+                                      gboolean service_workers, gboolean webassembly)
 {
     WebKitFeatureList *list = webkit_settings_get_all_features();
-    if (!list) return;
+    if (!list) return FALSE;
     gsize len = webkit_feature_list_get_length(list);
-    int remaining = 2;
-    for (gsize i = 0; i < len && remaining > 0; ++i) {
+    gboolean webgpu_done = FALSE;
+    gboolean sw_done = FALSE;
+    gboolean wasm_enforced = FALSE;
+    for (gsize i = 0; i < len && !(webgpu_done && sw_done && wasm_enforced); ++i) {
         WebKitFeature *feat = webkit_feature_list_get(list, i);
         if (!feat) continue;
         const char *ident = webkit_feature_get_identifier(feat);
-        if (g_strcmp0(ident, "WebGPU") == 0) {
+        if (!webgpu_done && g_strcmp0(ident, "WebGPU") == 0) {
             webkit_settings_set_feature_enabled(settings, feat, webgpu);
-            remaining--;
-        } else if (g_strcmp0(ident, "ServiceWorkers") == 0) {
+            webgpu_done = TRUE;
+        } else if (!sw_done && g_strcmp0(ident, "ServiceWorkers") == 0) {
             webkit_settings_set_feature_enabled(settings, feat, service_workers);
-            remaining--;
+            sw_done = TRUE;
+        } else if (!wasm_enforced &&
+                   (g_strcmp0(ident, "WebAssembly") == 0 ||
+                    g_strcmp0(ident, "JavaScriptWebAssembly") == 0)) {
+            webkit_settings_set_feature_enabled(settings, feat, webassembly);
+            wasm_enforced = TRUE;
         }
     }
     webkit_feature_list_unref(list);
+    return wasm_enforced;
 }
 
 static void apply_dark_mode(Engine *e, gboolean dark)
@@ -613,7 +626,7 @@ static WebKitWebView *on_create_popup(WebKitWebView *view, WebKitNavigationActio
         return NULL;
     WebKitWebView *popup = g_object_new(WEBKIT_TYPE_WEB_VIEW,
         "display", e->display, "related-view", view, "settings", e->settings,
-        "is-muted", !e->cfg->audio,
+        "website-policies", e->policies, "is-muted", !e->cfg->audio,
         "default-content-security-policy", "block-all-mixed-content", NULL);
     if (!popup) return NULL;
     WPEView *pv = webkit_web_view_get_wpe_view(popup);
@@ -1097,7 +1110,8 @@ static void on_download_started(WebKitNetworkSession *session, WebKitDownload *d
     (void)session;
     WebKitURIRequest *req = webkit_download_get_request(dl);
     g_autofree char *orig = extract_origin(req ? webkit_uri_request_get_uri(req) : NULL);
-    if (e->cfg->download_limit_bytes <= 0 || !(e->cfg->portal_mask & PORTAL_BIT_FILE_CHOOSER) ||
+    if (!e->bus || e->cfg->download_limit_bytes <= 0 ||
+        !(e->cfg->portal_mask & PORTAL_BIT_FILE_CHOOSER) ||
         (e->active_downloads && e->active_downloads->len >= MAX_ACTIVE_DOWNLOADS) ||
         e->cfg->permission_cb(orig, "download", e->cfg->cb_data) == 0) {
         webkit_download_cancel(dl);
@@ -1232,8 +1246,15 @@ static gboolean on_load_failed(WebKitWebView *view, WebKitLoadEvent ev, const ch
                                GError *err, Engine *e)
 {
     (void)ev;
-    e->load_failed = TRUE;
-    title_status(e, "Load failed");
+    if (err && (g_error_matches(err, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED) ||
+                g_error_matches(err, WEBKIT_POLICY_ERROR,
+                                WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE))) {
+        return TRUE;
+    }
+    if (view == e->view) {
+        e->load_failed = TRUE;
+        title_status(e, "Load failed");
+    }
     render_error_page(e, view, uri, "Page Could Not Load",
                       err && err->message ? err->message : "The network or remote server returned an error.");
     return TRUE;
@@ -1243,8 +1264,10 @@ static gboolean on_tls_failed(WebKitWebView *view, const char *uri, GTlsCertific
                               GTlsCertificateFlags errors, Engine *e)
 {
     (void)cert; (void)errors;
-    e->load_failed = TRUE;
-    title_status(e, "Certificate rejected");
+    if (view == e->view) {
+        e->load_failed = TRUE;
+        title_status(e, "Certificate rejected");
+    }
     render_error_page(e, view, uri, "TLS Certificate Rejected",
                       "The connection could not be verified. Certificate errors are never bypassed.");
     return TRUE;
@@ -1252,10 +1275,38 @@ static gboolean on_tls_failed(WebKitWebView *view, const char *uri, GTlsCertific
 
 static void on_process_terminated(WebKitWebView *view, WebKitWebProcessTerminationReason reason, Engine *e)
 {
-    (void)reason;
     if (view != e->view) {
         close_popup_view(view, e);
         return;
+    }
+    if (reason == WEBKIT_WEB_PROCESS_TERMINATED_BY_API) {
+        e->status = 0;
+        g_main_loop_quit(e->loop);
+        return;
+    }
+    if (reason == WEBKIT_WEB_PROCESS_CRASHED ||
+        reason == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT) {
+        int64_t now = g_get_monotonic_time();
+        if (e->crash_window_start_us == 0 ||
+            (now - e->crash_window_start_us) > 30 * G_USEC_PER_SEC) {
+            e->crash_window_start_us = now;
+            e->crash_count = 0;
+        }
+        e->crash_count++;
+        if (e->crash_count <= 2) {
+            cancel_pending_consent(e, FALSE);
+            e->load_failed = FALSE;
+            e->showing_error_page = FALSE;
+            title_status(e, "Recovering…");
+            g_autofree char *frame = g_strdup_printf(
+                "{\"v\":1,\"op\":\"webprocess-recovered\",\"count\":%d}", e->crash_count);
+            send_json_frame(e, frame);
+            const char *cur = webkit_web_view_get_uri(e->view);
+            g_autofree char *target = g_strdup((cur && cur[0] && e->cfg->navigation_cb(cur, e->cfg->cb_data))
+                ? cur : e->cfg->initial_uri);
+            webkit_web_view_load_uri(e->view, target);
+            return;
+        }
     }
     e->status = 75;
     g_main_loop_quit(e->loop);
@@ -1265,6 +1316,18 @@ static void on_view_resized(WPEView *view, Engine *e)
 {
     int w = wpe_view_get_width(view);
     int h = wpe_view_get_height(view);
+    if (!e->cfg->resizable) {
+        if (!e->enforcing_fixed_size && e->top) {
+            WPEToplevelState st = wpe_toplevel_get_state(e->top);
+            if (!(st & (WPE_TOPLEVEL_STATE_MAXIMIZED | WPE_TOPLEVEL_STATE_FULLSCREEN)) &&
+                (w != e->cfg->width || h != e->cfg->height)) {
+                e->enforcing_fixed_size = TRUE;
+                wpe_toplevel_resize(e->top, e->cfg->width, e->cfg->height);
+                e->enforcing_fixed_size = FALSE;
+            }
+        }
+        return;
+    }
     if (w >= 240 && w <= 8192 && h >= 160 && h <= 8192) {
         e->last_width = w;
         e->last_height = h;
@@ -1697,16 +1760,33 @@ int webapp_engine_run(const EngineConfig *cfg)
     webkit_settings_set_enable_write_console_messages_to_stdout(settings, FALSE);
     if (cfg->user_agent && cfg->user_agent[0])
         webkit_settings_set_user_agent(settings, cfg->user_agent);
-    apply_webkit_features(settings, cfg->webgpu ? TRUE : FALSE, cfg->service_workers ? TRUE : FALSE);
+    gboolean wasm_enforced = apply_webkit_features(
+        settings, cfg->webgpu ? TRUE : FALSE,
+        cfg->service_workers ? TRUE : FALSE,
+        cfg->webassembly ? TRUE : FALSE);
+
+    WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies(
+        "autoplay",
+        (g_strcmp0(cfg->autoplay, "deny") == 0)
+            ? WEBKIT_AUTOPLAY_DENY
+            : WEBKIT_AUTOPLAY_ALLOW_WITHOUT_SOUND,
+        NULL);
+    if (!policies) return 70;
 
     g_autoptr(WebKitWebView) view = g_object_new(WEBKIT_TYPE_WEB_VIEW,
         "display", display, "web-context", context, "network-session", session,
-        "settings", settings, "is-muted", !cfg->audio,
+        "settings", settings, "website-policies", policies, "is-muted", !cfg->audio,
         "default-content-security-policy", "block-all-mixed-content", NULL);
-    if (!view) return 70;
+    if (!view) {
+        g_clear_object(&policies);
+        return 70;
+    }
     WPEView *platform_view = webkit_web_view_get_wpe_view(view);
     WPEToplevel *top = platform_view ? wpe_view_get_toplevel(platform_view) : NULL;
-    if (!top || !WPE_IS_TOPLEVEL_WAYLAND(top)) return 70;
+    if (!top || !WPE_IS_TOPLEVEL_WAYLAND(top)) {
+        g_clear_object(&policies);
+        return 70;
+    }
 
     wpe_toplevel_set_title(top, cfg->title);
     wpe_toplevel_resize(top, cfg->width, cfg->height);
@@ -1720,11 +1800,13 @@ int webapp_engine_run(const EngineConfig *cfg)
 
     g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
     g_autoptr(GCancellable) cancellable = g_cancellable_new();
-    g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    g_autoptr(GDBusConnection) bus = (cfg->portal_mask != 0)
+        ? g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL)
+        : NULL;
 
     Engine engine = {
         .loop = loop, .display = display, .session = session, .settings = settings,
-        .view = view, .top = top, .bus = bus, .cancellable = cancellable,
+        .policies = policies, .view = view, .top = top, .bus = bus, .cancellable = cancellable,
         .cfg = cfg, .last_width = cfg->width, .last_height = cfg->height,
         .last_maximized = cfg->maximized ? TRUE : FALSE,
         .active_choosers = g_ptr_array_new(),
@@ -1760,9 +1842,10 @@ int webapp_engine_run(const EngineConfig *cfg)
 
     webkit_web_view_load_uri(view, cfg->initial_uri);
     g_autofree char *ready_msg = g_strdup_printf(
-        "{\"v\":1,\"op\":\"ready\",\"webkit\":\"%u.%u.%u\",\"dmabuf_groups\":%u,\"gpu_mode\":\"%s\"}",
+        "{\"v\":1,\"op\":\"ready\",\"webkit\":\"%u.%u.%u\",\"dmabuf_groups\":%u,\"gpu_mode\":\"%s\",\"webassembly_enforced\":%s}",
         webkit_get_major_version(), webkit_get_minor_version(), webkit_get_micro_version(),
-        dmabuf_groups, cfg->gpu_mode ? cfg->gpu_mode : "software");
+        dmabuf_groups, cfg->gpu_mode ? cfg->gpu_mode : "software",
+        wasm_enforced ? "true" : "false");
     if (send_json_frame(&engine, ready_msg))
         g_main_loop_run(loop);
     else
@@ -1806,6 +1889,7 @@ int webapp_engine_run(const EngineConfig *cfg)
     g_signal_handlers_disconnect_by_data(platform_view, &engine);
     g_signal_handlers_disconnect_by_data(view, &engine);
     g_signal_handlers_disconnect_by_data(session, &engine);
+    g_clear_object(&engine.policies);
     return engine.status;
 }
 

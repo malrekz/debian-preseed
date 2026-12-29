@@ -11,13 +11,16 @@ const
 proc parseEnvironmentBlock*(data: string): seq[string] =
   if data.len == 0 or data.len > MaxEnvironmentBytes or data[^1] != '\0':
     raise newException(ValueError, "invalid environment block")
-  var names = initHashSet[string]()
+  var names = initHashSet[string](64)
+  result = newSeqOfCap[string](32)
   var offset = 0
   while offset < data.len:
     let stop = data.find('\0', offset)
-    let equal = data.find('=', offset)
-    if stop < 0 or equal <= offset or equal >= stop or
-        stop-offset > MaxEnvironmentEntryBytes or result.len >= MaxEnvironmentEntries:
+    if stop <= offset or stop - offset > MaxEnvironmentEntryBytes or
+        result.len >= MaxEnvironmentEntries:
+      raise newException(ValueError, "invalid environment record")
+    let equal = data.find('=', offset, stop - 1)
+    if equal <= offset:
       raise newException(ValueError, "invalid environment record")
     let name = data[offset..<equal]
     if name[0] notin {'a'..'z', 'A'..'Z', '_'}:
@@ -25,7 +28,6 @@ proc parseEnvironmentBlock*(data: string): seq[string] =
     for ch in name:
       if ch notin {'a'..'z', 'A'..'Z', '0'..'9', '_'}:
         raise newException(ValueError, "invalid environment name")
-    if name in names: raise newException(ValueError, "duplicate environment name")
-    names.incl(name)
+    if names.containsOrIncl(name): raise newException(ValueError, "duplicate environment name")
     result.add(data[offset..<stop])
     offset = stop + 1

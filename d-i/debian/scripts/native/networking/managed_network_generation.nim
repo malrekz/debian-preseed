@@ -168,14 +168,13 @@ proc compileCandidate*(sources: CandidateSources; trustPaths: openArray[string])
       "unknown firewall policy")
   result.dns = parseDnsCatalog(nodes[cmDns],bounds,trustPaths)
   result.veth = parseVethCatalog(nodes[cmVeth],bounds)
-  let veth = result.veth
-  check(not containsIpv4(veth.hostPool,result.dns.applicationAddress) and
-    not containsIpv4(veth.transitPool,result.dns.applicationAddress),
+  check(not containsIpv4(result.veth.hostPool,result.dns.applicationAddress) and
+    not containsIpv4(result.veth.transitPool,result.dns.applicationAddress),
     "dns.application.address","managed DNS endpoint overlaps lease/transit pool")
-  for server in result.dns.servers:
-    let ip = server.endpoint.address
+  for si in 0 ..< result.dns.servers.len:
+    let ip = result.dns.servers[si].endpoint.address
     if ':' notin ip:
-      check(not containsIpv4(veth.hostPool,ip) and not containsIpv4(veth.transitPool,ip),
+      check(not containsIpv4(result.veth.hostPool,ip) and not containsIpv4(result.veth.transitPool,ip),
         "dns.upstream.servers","upstream overlaps lease/transit pool")
   result.digest = sha256Hex(canonical)
   result.configurationDigest = result.digest
@@ -238,7 +237,7 @@ proc loadPinnedCandidate*(revision: var CandidateRevision;
     let n = readV2Raw(handle,leaf.cstring,addr source[0],csize_t(source.len))
     check(n in 1..immutableFileBytes,leaf,"unsafe or missing policy member")
     source.setLen(int(n))
-    sources[member] = source
+    sources[member] = move(source)
   result = compileCandidate(sources,dnsTrustPaths)
   check(finishV2Raw(handle,root.cstring) == 0,"candidate",
     "policy changed or contains unexpected members")
@@ -1049,8 +1048,9 @@ proc validDispatchSource(ip:IpAddress; family:IpAddressFamily):bool =
   if ip.address_v6[0]==255:return false
   ip!=parseIpAddress("::") and ip!=parseIpAddress("::1")
 
-proc compileTproxyBatch*(candidate:CandidateGeneration; selected:EffectiveCandidate;
-                         plane:DataPlanePlan; lease:uint64; ingress:DispatchIngress):TproxyBatch =
+proc compileTproxyBatchNamed(candidate:CandidateGeneration; selected:EffectiveCandidate;
+                             plane:DataPlanePlan; lease:uint64; ingress:DispatchIngress;
+                             tableName, markerValue:string):TproxyBatch =
   ## Unhooked regular chains in a newly owned private E table. The owner
   ## attaches each entry ONLY from the original-tuple authorization rule
   ## while the independent A/E/H gates are closed. A staged chain is NOT
@@ -1071,12 +1071,13 @@ proc compileTproxyBatch*(candidate:CandidateGeneration; selected:EffectiveCandid
   check(mark!=0 and (mark and not routing.mask)==0,"tproxy","invalid scoped intercept mark")
   check(plane.privateProxy and plane.processes.len>0,"tproxy","no selected private engine")
   result.ingress=ingress
-  result.table="mn_e_" & $lease
+  result.table=tableName
   check(candidate.digest.len==64 and candidate.digest.allCharsInSet({'0'..'9','a'..'f'}),
     "tproxy","invalid generation identity")
-  result.marker="labwc-managed-intercept-v2:" & candidate.digest & ":" & $lease
+  result.marker=markerValue
   let prefix=" inet " & result.table & " "
-  result.stage="create table inet " & result.table & " { comment \"" & result.marker & "\"; }\n"
+  result.stage=newStringOfCap(4096)
+  result.stage.add("create table inet " & result.table & " { comment \"" & result.marker & "\"; }\n")
   var ports=initHashSet[int]()
   var groups=initHashSet[int]()
   var channels:set[ChannelKind]
@@ -1144,6 +1145,11 @@ proc compileTproxyBatch*(candidate:CandidateGeneration; selected:EffectiveCandid
     if group.backend.driver==dkTproxy:
       check(i in groups,"tproxy","missing selected TPROXY group")
 
+proc compileTproxyBatch*(candidate:CandidateGeneration; selected:EffectiveCandidate;
+                         plane:DataPlanePlan; lease:uint64; ingress:DispatchIngress):TproxyBatch =
+  compileTproxyBatchNamed(candidate, selected, plane, lease, ingress,
+    "mn_e_" & $lease, "labwc-managed-intercept-v2:" & candidate.digest & ":" & $lease)
+
 proc compilePrivateIngressBatch*(candidate:CandidateGeneration; selected:EffectiveCandidate;
                                  plane:DataPlanePlan; lease:uint64; ingress:DispatchIngress;
                                  projection:OutboundProjection;
@@ -1161,14 +1167,11 @@ proc compilePrivateIngressBatch*(candidate:CandidateGeneration; selected:Effecti
     selected.transport.needsPrivateProxy and
     projection.isCompiled and not selected.transport.profile.channels[channelIcmp].enabled,
     "proxy.ingress","invalid selected ingress ownership")
-  result=compileTproxyBatch(candidate,selected,plane,lease,ingress)
-  if sharedAttachment:
-    let oldTable = result.table
-    let oldMarker = result.marker
-    result.table = "mn_a_" & $lease
-    result.marker = "labwc-managed-attach-v2:" & candidate.digest & ":" & $lease
-    result.stage = result.stage.replace("inet " & oldTable, "inet " & result.table)
-    result.stage = result.stage.replace(oldMarker, result.marker)
+  let targetTable = if sharedAttachment: "mn_a_" & $lease else: "mn_e_" & $lease
+  let targetMarker =
+    if sharedAttachment: "labwc-managed-attach-v2:" & candidate.digest & ":" & $lease
+    else: "labwc-managed-intercept-v2:" & candidate.digest & ":" & $lease
+  result=compileTproxyBatchNamed(candidate,selected,plane,lease,ingress,targetTable,targetMarker)
   let routing=candidate.veth.routing
   for role in RoutingRole:
     check(routing.mask!=0 and routing.marks[role]!=0 and
@@ -1455,7 +1458,7 @@ type
 proc safeLinkName(name:string):bool =
   name.len in 1..15 and name!="lo" and name.allCharsInSet({'a'..'z','0'..'9','-','_'})
 
-proc privateIngressReceiptBatch*(batch:TproxyBatch; ingress:RoutedIngress;
+proc privateIngressReceiptBatch*(batch:sink TproxyBatch; ingress:RoutedIngress;
                                  generation:string):RoutedFirewallBatch =
   ## Bind the interception-only compiler output to the same exact E
   ## interface/namespace inventory used by the native nft receipt owner.
@@ -1476,8 +1479,9 @@ proc privateIngressReceiptBatch*(batch:TproxyBatch; ingress:RoutedIngress;
     batch.openGate=="add element inet " & batch.table & " admission { " & $ingress.appIndex & " }\n" and
     batch.closeGate=="flush set inet " & batch.table & " admission\n",
     "proxy.ingress","interception batch does not identify the reserved router")
-  result=RoutedFirewallBatch(table:batch.table,marker:batch.marker,stage:batch.stage,
-    policyChain:"ingress_policy",openGate:batch.openGate,closeGate:batch.closeGate,
+  var moved = batch
+  result=RoutedFirewallBatch(table:move(moved.table),marker:move(moved.marker),stage:move(moved.stage),
+    policyChain:"ingress_policy",openGate:move(moved.openGate),closeGate:move(moved.closeGate),
     ingress:ingress,interceptOnly:true)
 
 proc cacheRequested(selected:EffectiveCandidate; channel:ChannelKind):bool =

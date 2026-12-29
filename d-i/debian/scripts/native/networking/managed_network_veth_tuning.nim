@@ -890,9 +890,11 @@ proc tunnelSlot*(catalog:VethCatalog; slot:int; ipv4Ready,ipv6Ready:bool;
     check(transit6.family==IpAddressFamily.IPv6,"veth.tunnel","missing lease ULA identity")
     var prefix:UlaPrefix
     for i in 0..<prefix.len:prefix[i]=transit6.address_v6[i]
-    check(ulaSlot(catalog,prefix,usTransit,slot).application==transit6,
+    let transitSlot = ulaSlot(catalog,prefix,usTransit,slot)
+    check(transitSlot.application==transit6,
       "veth.tunnel","foreign IPv6 transit identity")
-    result.ipv6= $ulaSlot(catalog,prefix,usTunnel,slot).application
+    let tunnelUla = ulaSlot(catalog,prefix,usTunnel,slot)
+    result.ipv6= $tunnelUla.application
 
 proc tunnelSlotSelfTest*():bool =
   result = false

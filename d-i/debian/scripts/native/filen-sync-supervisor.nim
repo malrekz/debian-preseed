@@ -15,7 +15,9 @@ import native_filen_bootstrap
 #include <stdio.h>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 static int filen_identity(const char *account) {
     char name[32];
@@ -89,6 +91,36 @@ static int filen_reap(pid_t pid, int *status) {
     }
     return rc == pid ? 1 : rc == 0 ? 0 : -1;
 }
+static void filen_wait_exit(pid_t pid, int timeout_ms) {
+    if (timeout_ms <= 0) return;
+    if (pid > 0) {
+        int pfd = (int)syscall(SYS_pidfd_open, pid, 0);
+        if (pfd >= 0) {
+            struct pollfd pf = {pfd, POLLIN, 0};
+            int prc = poll(&pf, 1, timeout_ms);
+            close(pfd);
+            if (prc >= 0 || errno == EINTR) return;
+        } else if (errno == ESRCH) {
+            return;
+        }
+    }
+    sigset_t chld;
+    sigemptyset(&chld);
+    sigaddset(&chld, SIGCHLD);
+    int sfd = signalfd(-1, &chld, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (sfd >= 0) {
+        struct pollfd pf = {sfd, POLLIN, 0};
+        int prc = poll(&pf, 1, timeout_ms);
+        if (prc > 0 && (pf.revents & POLLIN)) {
+            struct signalfd_siginfo info;
+            while (read(sfd, &info, sizeof info) == (ssize_t)sizeof info) {}
+        }
+        close(sfd);
+        if (prc >= 0 || errno == EINTR) return;
+    }
+    struct timespec ts = {timeout_ms / 1000, (long)(timeout_ms % 1000) * 1000000L};
+    (void)sigtimedwait(&chld, NULL, &ts);
+}
 static int filen_signalled(int status) { return WIFSIGNALED(status); }
 """.}
 proc identity(account: cstring): cint {.importc: "filen_identity", nodecl.}
@@ -97,6 +129,7 @@ proc blockSignals(): cint {.importc: "filen_block_signals", nodecl.}
 proc nextSignal(fd: cint): cint {.importc: "filen_signal", nodecl.}
 proc events(sigfd, output, spec, timeout: cint): cint {.importc: "filen_events", nodecl.}
 proc reap(pid: Pid, status: ptr cint): cint {.importc: "filen_reap", nodecl.}
+proc waitExitFallback(pid: Pid, timeout: cint) {.importc: "filen_wait_exit", nodecl.}
 proc signalled(status: cint): cint {.importc: "filen_signalled", nodecl.}
 
 const
@@ -154,7 +187,7 @@ proc stopChild(pid: var Pid, sigfd: cint): bool =
       if nowMs() >= deadline: break
       if events(sigfd, -1, -1, waitMs(deadline)) < 0 or not drain(sigfd, stopped):
         clean = false
-        sleep(20) # Broken event channel only; bounded cleanup.
+        waitExitFallback(pid, waitMs(deadline))
   return false
 
 proc messagesFor(settings: FilenSettings): Messages =

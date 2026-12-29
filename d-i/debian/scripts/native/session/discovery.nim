@@ -249,14 +249,19 @@ proc genericEnvironment(account:DesktopAccount; source:Table[string,string];
       if ch notin {'a'..'z','A'..'Z','0'..'9','_','.','-'}:reject()
     fields["LABWC_TERMINAL_TITLE"]=title
   if fields.len>256:reject()
-  var names:seq[string]
-  for name in fields.keys:names.add(name)
+  var names = newSeqOfCap[string](fields.len)
+  for name in fields.keys: names.add(name)
   names.sort()
-  result=genericPacketHeader & '\0'
+  result = newStringOfCap(2048)
+  result.add(genericPacketHeader)
+  result.add('\0')
   for name in names:
-    let value=fields[name]
-    if name.len+value.len+1>131071 or result.len+name.len+value.len+2>512*1024:reject()
-    result.add(name & "=" & value & '\0')
+    let value = fields[name]
+    if name.len+value.len+1>131071 or result.len+name.len+value.len+2>512*1024: reject()
+    result.add(name)
+    result.add('=')
+    result.add(value)
+    result.add('\0')
 
 proc prepareGenericEnvironment*():string =
   # Arm one hard deadline across NSS, filesystem identity and any read-only
@@ -318,10 +323,10 @@ const policyAnchor="__INSTALLER_PATH_DIR_USR__"
 const policyRoot="__INSTALLER_PATH_DIR_ETC__/labwc/managed-apps"
 
 proc genericLaunchMode*(preferences:ApplicationPreferences; requested:string):string =
-  readLaunchModeFor(preferences,admittedGenericMode(preferences,requested),requested=="auto")
+  readLaunchModeFor(preferences,admittedGenericMode(preferences,requested,allowEnrolledProfile=true),requested=="auto")
 
 proc genericLaunchMode*(requested,desktopId:string):string =
-  genericLaunchMode(genericPreferences(policyAnchor,policyRoot,desktopId),requested)
+  genericLaunchMode(genericPreferences(policyAnchor,policyRoot,desktopId,allowEnrolledProfile=true),requested)
 
 proc prepareGenericLaunch*(kind,requested:string; desktopId=""):string =
   ## Keep the environment, selected launch mode and cryptographic policy
@@ -331,7 +336,7 @@ proc prepareGenericLaunch*(kind,requested:string; desktopId=""):string =
        requested != "nvidia" and requested != "temporary"):reject()
   let packet=prepareGenericEnvironment()
   if desktopId.len>0 and optionalApplicationFromDesktop(policyAnchor,policyRoot,desktopId).len!=0:reject()
-  let preferences=genericPreferences(policyAnchor,policyRoot,desktopId)
+  let preferences=genericPreferences(policyAnchor,policyRoot,desktopId,allowEnrolledProfile=true)
   let mode=genericLaunchMode(preferences,requested)
   if not validPolicyRevision(preferences.policyRevision):reject()
   "LABWC_GENERIC_LAUNCH_V2\0" & mode & '\0' & preferences.policyRevision & '\0' & packet
@@ -341,13 +346,14 @@ proc namedEnvironment*(account:DesktopAccount; source:Table[string,string];
   ## Parse only our own base packet. Apply the compiled application fields
   ## before the caller's separately acquired dynamic DevOps exports.
   if not validPolicyRevision(policyRevision):reject()
-  let base=baseApplicationEnvironment(account,source)
-  var fields=initTable[string,string]()
-  for record in base.split('\0'):
-    if record.len==0:continue
-    let eq=record.find('=')
-    if eq<=0 or fields.hasKey(record[0..<eq]):reject()
-    fields[record[0..<eq]]=record[eq+1..^1]
+  let base = baseApplicationEnvironment(account, source)
+  var fields = initTable[string, string]()
+  for record in split(base, '\0'):
+    if record.len == 0: continue
+    let eq = record.find('=')
+    if eq <= 0: reject()
+    let key = record[0..<eq]
+    if fields.hasKeyOrPut(key, record[eq+1..^1]): reject()
   for entry in profile.initialEnvironment:
     fields[entry.name]=entry.value
   if profile.databaseDirectory.len>0:
@@ -583,7 +589,7 @@ proc resolveDesktopLaunch*(desktopId, action: string): string =
     let executable=genericDesktopCommand(desktopId)
     if requested=="pure-privacy":reject()
     if requested!="auto":
-      let genericPrefs=genericPreferences(policyAnchor,policyRoot,desktopId)
+      let genericPrefs=genericPreferences(policyAnchor,policyRoot,desktopId,allowEnrolledProfile=true)
       discard genericLaunchMode(genericPrefs,requested)
     assertSessionOpen(account)
     return "generic\t" & requested & "\t" & executable
@@ -676,10 +682,10 @@ proc desktopLauncherPolicy*(entries: openArray[string]): string =
     if optionalApplicationFromDesktop(policyAnchor,policyRoot,desktop,true).len!=0:reject()
     var actions:seq[string]
     try:
-      let prefs=genericPreferences(policyAnchor,policyRoot,desktop,true)
+      let prefs=genericPreferences(policyAnchor,policyRoot,desktop,true,allowEnrolledProfile=true)
       try:
         discard resolveHardwareMode(hardwareDefaults,
-          admittedGenericMode(prefs,modeNames[ord(modeLaunch)]),false,
+          admittedGenericMode(prefs,modeNames[ord(modeLaunch)],allowEnrolledProfile=true),false,
           prefs.accelerationAllowed(),prefs.fallbackRejectedFor("opengl",modeLaunch),prefs.disabledActions,
           strictProbe=true)
         actions.add(desktopActionNames[ord(modeLaunch)-1])
@@ -689,7 +695,7 @@ proc desktopLauncherPolicy*(entries: openArray[string]): string =
       for mode in [modeIntel,modeNvidia,modeTemporary]:
         try:
           discard resolveHardwareMode(hardwareDefaults,
-            admittedGenericMode(prefs,modeNames[ord(mode)]),false,
+            admittedGenericMode(prefs,modeNames[ord(mode)],allowEnrolledProfile=true),false,
             prefs.accelerationAllowed(),prefs.fallbackRejectedFor("opengl",mode),prefs.disabledActions,
             strictProbe=true)
           actions.add(desktopActionNames[ord(mode)-1])

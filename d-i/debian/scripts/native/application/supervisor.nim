@@ -56,6 +56,7 @@ type
     parentFd, signalFd, initFd, namespaceFd: cint
     sandbox: OwnedChild
     proxies: seq[OwnedProxy]
+    pollFds: seq[cint]
     authorized: bool
     shutdownDeadline: int64
   SupervisorExit = object of CatchableError
@@ -401,21 +402,22 @@ proc shutdownBudget(app: string; timeoutStopSec = 0): int =
 
 proc watch(owner: var Owner; extra: openArray[cint]; deadline: int64;
            startup: bool): uint64 =
-  var fds = @[owner.sandbox.monitor]
+  owner.pollFds.setLen(0)
+  owner.pollFds.add(owner.sandbox.monitor)
   var parentIdx = -1
   if owner.parentFd >= 3:
-    parentIdx = fds.len
-    fds.add(owner.parentFd)
-  let sigIdx = fds.len
-  fds.add(owner.signalFd)
-  let proxyStart = fds.len
+    parentIdx = owner.pollFds.len
+    owner.pollFds.add(owner.parentFd)
+  let sigIdx = owner.pollFds.len
+  owner.pollFds.add(owner.signalFd)
+  let proxyStart = owner.pollFds.len
   for proxy in owner.proxies:
-    fds.add(proxy.child.monitor)
-    if proxy.ready: fds.add(proxy.lifecycle)
-  let offset = fds.len
-  fds.add(extra)
+    owner.pollFds.add(proxy.child.monitor)
+    if proxy.ready: owner.pollFds.add(proxy.lifecycle)
+  let offset = owner.pollFds.len
+  owner.pollFds.add(extra)
   var bits: uint64
-  try: bits = pollUntil(fds, deadline)
+  try: bits = pollUntil(owner.pollFds, deadline)
   except IOError: exitWith(1)
   # Preserve an observed payload result ahead of concurrent infrastructure
   # shutdown. Startup exit is never equivalent to readiness.
@@ -444,9 +446,11 @@ when not defined(configuredSupervisor):
     let deadline = deadlineAfter(5000)
     for spec in owner.plan.proxies:
       owner.proxies.add(startOwnedProxy(spec, paths, proxyLauncher, managedEnvironment()))
+    var pending = newSeqOfCap[cint](owner.proxies.len)
+    var positions = newSeqOfCap[int](owner.proxies.len)
     while true:
-      var pending: seq[cint]
-      var positions: seq[int]
+      pending.setLen(0)
+      positions.setLen(0)
       for index, proxy in owner.proxies:
         if not proxy.ready:
           pending.add(proxy.lifecycle)
@@ -1051,12 +1055,13 @@ proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
           "unix:path=" & account.runtime & "/bus")
         var directCommand = @[
           "--die-with-parent", "--new-session", "--unshare-user", "--unshare-pid",
+          "--unshare-ipc", "--unshare-uts",
           "--uid", $getuid(), "--gid", $getgid(), "--cap-drop", "ALL", "--clearenv",
           "--dev-bind", "/", "/", "--proc", "__INSTALLER_PATH_DIR_PROC__",
           "--ro-bind-data", $temporaryResolverFd, "__INSTALLER_PATH_DIR_ETC__/resolv.conf",
           "--chdir", owner.plan.chdir]
         if not owner.plan.hostNetwork:
-          directCommand.insert("--unshare-net", 4)
+          directCommand.insert("--unshare-net", 6)
         directCommand.add(namedEnvironmentArguments(owner.plan.environment))
         directCommand.add(["--info-fd", $info[1], "--block-fd", $blockPipe[0],
           "--", gate, "--named-graceful", $authorization[0],
@@ -1427,8 +1432,8 @@ else:
     selected.brokerOwned = false
     selected.online = false
     selected.hostNetwork = false
-    selected.brokerDns = ""
-    selected.brokerDnsMode = "isolated"
+    selected.brokerDns = "-"
+    selected.brokerDnsMode = "none"
     var cleanupConfirmed = false
     superviseSandbox(selected, -1.cint, -1.cint, cleanupConfirmed)
 
@@ -1722,6 +1727,15 @@ proc supervisorSelfTest*(): bool =
   let chatPrepared=sandboxArguments(chatPlan,"1000","1000",100,101,102,103)
   if chatPlan.hostNetwork or chatPlan.online or "--share-net" in chatPrepared:return false
   chatPlan.brokerOwned=false
+  chatPlan.online=false
+  chatPlan.hostNetwork=false
+  chatPlan.brokerDns="-"
+  chatPlan.brokerDnsMode="none"
+  let localOfflinePrepared=sandboxArguments(chatPlan,"1000","1000",100,101,102,103)
+  if "--unshare-all" notin localOfflinePrepared or "--share-net" in localOfflinePrepared or
+      "local-isolated" notin localOfflinePrepared or
+      workloadResolverContents(chatPlan.brokerDns,"isolated",chatPlan.brokerDnsMode).len==0:
+    return false
   chatPlan.hostNetwork=true
   var hostDenied=false
   try:discard sandboxArguments(chatPlan,"1000","1000",100,101,102,103)

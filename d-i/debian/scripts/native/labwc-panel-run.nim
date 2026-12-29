@@ -2,7 +2,7 @@
 # discovery, arbitrary production command, periodic child polling or log files.
 when not defined(linux) or not defined(amd64):
   {.error: "unsupported native panel supervisor target".}
-import std/[monotimes, os, posix, strutils]
+import std/[monotimes, os, posix]
 
 {.emit: """
 #include <errno.h>
@@ -12,7 +12,9 @@ import std/[monotimes, os, posix, strutils]
 #include <spawn.h>
 #include <stdint.h>
 #include <sys/signalfd.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 extern char **environ;
 static sigset_t panel_previous_mask;
@@ -111,6 +113,36 @@ static int panel_reap(pid_t pid, int *status) {
     do { rc = waitpid(pid, status, WNOHANG); } while (rc < 0 && errno == EINTR);
     return rc == pid ? 1 : rc == 0 ? 0 : -1;
 }
+static void panel_wait_exit(pid_t pid, int timeout_ms) {
+    if (timeout_ms <= 0) return;
+    if (pid > 0) {
+        int pfd = (int)syscall(SYS_pidfd_open, pid, 0);
+        if (pfd >= 0) {
+            struct pollfd pf = {pfd, POLLIN, 0};
+            int prc = poll(&pf, 1, timeout_ms);
+            close(pfd);
+            if (prc >= 0 || errno == EINTR) return;
+        } else if (errno == ESRCH) {
+            return;
+        }
+    }
+    sigset_t chld;
+    sigemptyset(&chld);
+    sigaddset(&chld, SIGCHLD);
+    int sfd = signalfd(-1, &chld, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (sfd >= 0) {
+        struct pollfd pf = {sfd, POLLIN, 0};
+        int prc = poll(&pf, 1, timeout_ms);
+        if (prc > 0 && (pf.revents & POLLIN)) {
+            struct signalfd_siginfo info;
+            while (read(sfd, &info, sizeof info) == (ssize_t)sizeof info) {}
+        }
+        close(sfd);
+        if (prc >= 0 || errno == EINTR) return;
+    }
+    struct timespec ts = {timeout_ms / 1000, (long)(timeout_ms % 1000) * 1000000L};
+    (void)sigtimedwait(&chld, NULL, &ts);
+}
 static int panel_status(int status) {
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) {
@@ -137,6 +169,7 @@ proc spawn(command: cstring, argv: cstringArray, readers: ptr cint, pid: ptr Pid
   {.importc: "panel_spawn", nodecl.}
 proc waitEvents(sigfd, r0, r1, w0, w1, timeout: cint): cint {.importc: "panel_wait", nodecl.}
 proc reap(pid: Pid, status: ptr cint): cint {.importc: "panel_reap", nodecl.}
+proc waitExitFallback(pid: Pid, timeout: cint) {.importc: "panel_wait_exit", nodecl.}
 proc exitStatus(status: cint): cint {.importc: "panel_status", nodecl.}
 
 const
@@ -157,20 +190,33 @@ proc nowMs(): int64 = getMonoTime().ticks div 1_000_000
 
 proc queued(stream: Stream): int = stream.pending.len - stream.offset
 
-proc append(stream: var Stream, data: string) =
+proc append(stream: var Stream, data: openArray[char]) =
   # Compact only after a substantial consumed prefix, avoiding repeated
   # memmoves on partial writes to journal sockets.
   if stream.offset == stream.pending.len:
     stream.pending.setLen(0)
     stream.offset = 0
   elif stream.offset >= 65536:
-    stream.pending = stream.pending[stream.offset..^1]
+    let rem = stream.pending.len - stream.offset
+    if rem > 0:
+      moveMem(addr stream.pending[0], addr stream.pending[stream.offset], rem)
+    stream.pending.setLen(rem)
     stream.offset = 0
-  stream.pending.add(data)
+  if data.len > 0:
+    let prev = stream.pending.len
+    stream.pending.setLen(prev + data.len)
+    copyMem(addr stream.pending[prev], unsafeAddr data[0], data.len)
 
-proc line(stream: var Stream, data: string, now: int64) =
-  let canonical = data.strip(leading = false, chars = {'\r', '\n'})
-  if canonical == knownMessage:
+proc matchesKnownMessage(data: openArray[char]): bool {.inline.} =
+  var hi = data.len
+  while hi > 0 and data[hi - 1] in {'\r', '\n'}: dec hi
+  if hi != knownMessage.len: return false
+  for i in 0 ..< hi:
+    if data[i] != knownMessage[i]: return false
+  true
+
+proc line(stream: var Stream, data: openArray[char], now: int64) =
+  if matchesKnownMessage(data):
     if stream.seen:
       if stream.repeats == 0: stream.repeatAt = now + repeatInterval
       if stream.repeats < high(uint64): inc stream.repeats
@@ -210,23 +256,32 @@ proc readSource(stream: var Stream, now: int64): bool =
       stream.line(partial, now)
     stream.closeSource()
     return true
-  var data = newString(count)
-  copyMem(addr data[0], addr buffer[0], count)
   var start = 0
-  while start < data.len:
-    let finish = data.find('\n', start)
+  while start < count:
+    var finish = -1
+    for i in start ..< count:
+      if buffer[i] == '\n':
+        finish = i
+        break
     if finish < 0:
-      stream.partial.add(data[start..^1])
+      let chunkLen = count - start
+      let prev = stream.partial.len
+      stream.partial.setLen(prev + chunkLen)
+      copyMem(addr stream.partial[prev], addr buffer[start], chunkLen)
       break
-    stream.partial.add(data[start..finish])
-    let complete = move(stream.partial)
-    stream.partial = ""
-    stream.line(complete, now)
+    if stream.partial.len == 0:
+      stream.line(buffer.toOpenArray(start, finish), now)
+    else:
+      let chunkLen = finish - start + 1
+      let prev = stream.partial.len
+      stream.partial.setLen(prev + chunkLen)
+      copyMem(addr stream.partial[prev], addr buffer[start], chunkLen)
+      stream.line(stream.partial, now)
+      stream.partial.setLen(0)
     start = finish + 1
   if stream.partial.len > lineLimit:
-    let partial = move(stream.partial)
-    stream.partial = ""
-    stream.line(partial, now)
+    stream.line(stream.partial, now)
+    stream.partial.setLen(0)
   return true
 
 proc drain(stream: var Stream): bool =
@@ -263,7 +318,7 @@ proc teardown(pid: Pid, sigfd: cint, status: var cint,
     let ready = waitEvents(sigfd, -1, -1, -1, -1,
                            cint(max(0'i64, deadline - nowMs())))
     if ready < 0:
-      sleep(25) # Broken event channel: bounded cleanup only.
+      waitExitFallback(pid, cint(max(0'i64, deadline - nowMs())))
     else:
       var sigRem = 32
       while sigRem > 0:
@@ -283,8 +338,9 @@ proc supervise(command: seq[string]): tuple[ok: bool, status: cint] =
   var readers: array[2, cint] = [-1.cint, -1.cint]
   var pid: Pid
   let args = allocCStringArray(command)
-  let spawned = spawn(args[0], args, addr readers[0], addr pid)
-  deallocCStringArray(args)
+  let spawned = block:
+    defer: deallocCStringArray(args)
+    spawn(args[0], args, addr readers[0], addr pid)
   if spawned != 0: return (false, 0.cint)
   var streams = [Stream(fd: readers[0], destination: 1), Stream(fd: readers[1], destination: 2)]
   var status: cint

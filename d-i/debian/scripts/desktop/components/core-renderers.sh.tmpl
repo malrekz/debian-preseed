@@ -574,7 +574,9 @@ desktop_enable_waybar_webapps_route() {
   done
   run_in_target "enable Forky Waybar Web Apps right-release route" __INSTALLER_PATH_DIR_USR_BIN__/python3 -I -c '
 import json
+import os
 import re
+import tempfile
 from pathlib import Path
 
 waybar_dir = Path("__INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/waybar")
@@ -584,10 +586,25 @@ base_cmd = "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-waybar-exec --direct 
 conn_re = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 def write_atomic(target: Path, payload: object) -> None:
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.chmod(0o644)
-    tmp.replace(target)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent,
+            prefix=".waybar-", suffix=".tmp", delete=False
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
 
 def patch_system(raw: dict, connector: str = "") -> dict:
     updated = json.loads(json.dumps(raw))

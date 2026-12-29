@@ -50,13 +50,25 @@ proc activeAnimationColors*(p: Palette): array[4, Rgb] =
   let r = p.roles
   [p.accent, r[prAccentHover], r[prSuccess], p.ansi[6]]
 
+func matchTrimmed(s: string; lo, hi: int; lit: static string): bool {.inline.} =
+  if hi - lo + 1 != lit.len: return false
+  for i in 0 ..< lit.len:
+    if s[lo + i] != lit[i]: return false
+  true
+
 proc keyframeOffset(selector: string): int =
-  case selector.strip()
-  of "0%", "from", "100%", "to": 0
-  of "25%": 1
-  of "50%": 2
-  of "75%": 3
-  else: -1
+  result = -1
+  var lo = 0
+  var hi = selector.len - 1
+  while lo <= hi and selector[lo] in {' ', '\t', '\v', '\r', '\n', '\f'}: inc lo
+  while hi >= lo and selector[hi] in {' ', '\t', '\v', '\r', '\n', '\f'}: dec hi
+  if lo > hi: return
+  if matchTrimmed(selector, lo, hi, "0%") or matchTrimmed(selector, lo, hi, "from") or
+     matchTrimmed(selector, lo, hi, "100%") or matchTrimmed(selector, lo, hi, "to"):
+    result = 0
+  elif matchTrimmed(selector, lo, hi, "25%"): result = 1
+  elif matchTrimmed(selector, lo, hi, "50%"): result = 2
+  elif matchTrimmed(selector, lo, hi, "75%"): result = 3
 
 proc waybarTargetAnimation*(target: TargetId; mode: WaybarHoverAnimation): string =
   let path = Targets[target].path

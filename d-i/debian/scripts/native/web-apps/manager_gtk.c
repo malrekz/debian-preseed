@@ -779,7 +779,11 @@ static gboolean on_control_peer_io(gint fd, GIOCondition cond, gpointer data) {
         } else {
             g_string_assign(reply, "{\"ok\":false,\"error\":\"unsupported\"}");
         }
-        (void)send(fd, reply->str, reply->len, MSG_DONTWAIT | MSG_NOSIGNAL);
+        ssize_t sent;
+        do {
+            sent = send(fd, reply->str, reply->len, MSG_DONTWAIT | MSG_NOSIGNAL);
+        } while (sent < 0 && errno == EINTR);
+        (void)sent;
         g_string_free(reply, TRUE);
     }
     p->fd_src = 0;
@@ -815,9 +819,20 @@ static gboolean on_control_socket(gint listener, GIOCondition cond, gpointer dat
 
 static gboolean on_worker_complete(gint fd, GIOCondition cond, gpointer data) {
     Manager *m = data;
+    if (cond & (G_IO_ERR | G_IO_HUP | G_IO_NVAL)) {
+        m->s_comp = 0;
+        close_now(m);
+        return G_SOURCE_REMOVE;
+    }
     uint64_t count = 0;
-    if ((cond & (G_IO_ERR | G_IO_HUP | G_IO_NVAL)) ||
-        read(fd, &count, sizeof count) != sizeof count) {
+    ssize_t n;
+    do {
+        n = read(fd, &count, sizeof count);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        return G_SOURCE_CONTINUE;
+    }
+    if (n != (ssize_t)sizeof count) {
         m->s_comp = 0;
         close_now(m);
         return G_SOURCE_REMOVE;

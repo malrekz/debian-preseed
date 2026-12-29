@@ -48,7 +48,7 @@
 #define SCAN_DEPTH_LIMIT 8U
 #define SCAN_ENTRY_LIMIT 1025U
 #define SCAN_KEY_LIMIT 255U
-#define SCAN_STRING_LIMIT 256U
+#define SCAN_STRING_LIMIT ARG_LIMIT
 
 #define HOME_MAP_LIMIT 128U
 #define PERSIST_MAP_LIMIT 64U
@@ -1533,6 +1533,7 @@ static void *web_literal_alloc(void *ud, void *ptr, size_t old, size_t size) {
         return NULL;
     }
     if (block && size <= capacity) return ptr;
+    if (size > SIZE_MAX - sizeof(union web_literal_block)) return NULL;
     size_t overhead = block ? 0 : sizeof *block;
     if (overhead > WEB_LITERAL_MEMORY - w->allocated ||
         size - capacity > WEB_LITERAL_MEMORY - w->allocated - overhead)

@@ -6,6 +6,7 @@
 #include "ical_adapter.h"
 #include <libical/ical.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -217,6 +218,7 @@ int lc_ical_open(const char *raw, size_t length, int kind, void **out) {
     *out = NULL;
     int rc = preflight(raw, length);
     if (rc) return rc;
+    if (length >= SIZE_MAX) return LC_ICAL_INVALID;
     char *terminated = malloc(length + 1);
     if (!terminated) return LC_ICAL_MEMORY;
     memcpy(terminated, raw, length);

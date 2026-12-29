@@ -24,8 +24,8 @@
 --              SDL3, mpv; rejected on fixed-Cairo or unsupported families)
 --   "software" CPU/software renderer (all GUI families)
 --   "cairo"    Cairo renderer (GTK / fixed-Cairo owners only)
--- Explicit "opengl"/"vulkan" requires explicit gpu_fallback = "software" in the
--- same policy layer to permit software fallback on hardware unavailability.
+-- Explicit "opengl"/"vulkan" permits software fallback on hardware
+-- unavailability unless gpu_fallback = "reject" is set.
 --
 -- Fixed backend endpoints (audio PipeWire/Pulse, Wayland clipboard) are outside
 -- per-app resource/runtime_members switches; do not configure them here.
@@ -178,7 +178,7 @@ return {
     tasks_max = 0, -- 0 (inherit) | integer 1..65535
     timeout_start_sec = 30, -- integer 1..120
     timeout_stop_sec = 20, -- integer 1..20 (bounded by native teardown deadline)
-    -- Literal vendor argv only: max 16 tokens, <=256 bytes each, no "--" or sandbox/proxy bypass:
+    -- Literal vendor argv only: max 64 tokens, <=1024 bytes each, no "--" or sandbox/proxy bypass:
     arguments = {},
   },
 }

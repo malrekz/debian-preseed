@@ -461,11 +461,15 @@ proc hostStubEndpoints*(graph:DnsGraphOwner; candidate:CandidateGeneration;
         protocol:protocol,kind:(if owned:epManagedDns else:epResolverListener),
         ownerAuthorized:verified and owned))
 
+iterator dnsGraphProcessItems*(graph:DnsGraphOwner):ServiceProcess =
+  if graph!=nil:
+    for state in graph.roles:
+      if state.service!=nil:yield state.service
+      if state.probe!=nil:yield state.probe
+
 proc dnsGraphProcesses*(graph:DnsGraphOwner):seq[ServiceProcess] =
-  if graph==nil:return
-  for state in graph.roles:
-    if state.service!=nil:result.add(state.service)
-    if state.probe!=nil:result.add(state.probe)
+  for child in dnsGraphProcessItems(graph):
+    result.add(child)
 
 proc stopUncertainDnsChildren*(graph:DnsGraphOwner) =
   ## Emergency stop of exact owned processes only. This never removes

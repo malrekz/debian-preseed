@@ -401,7 +401,7 @@ proc runTemporary(request:Request; payload:seq[string]; fields:var Table[string,
   let account=discoverDesktopAccount()
   assertSessionOpen(account)
   if not trustedOwnerExecutable(bwrap):reject()
-  let current=genericPreferences(anchor,policyRoot,request.desktopId)
+  let current=genericPreferences(anchor,policyRoot,request.desktopId,allowEnrolledProfile=true)
   if current.policyRevision!=preferences.policyRevision:
     stderr.writeLine("labwc-app: warning: generic policy revision changed; using fresh root-owned policy")
   if genericLaunchMode(current,request.requested)!="temporary":reject()
@@ -469,7 +469,8 @@ proc runGenericPreparation*(args:seq[string]) {.noreturn.} =
     preferences = genericPreferences(anchor, policyRoot, request.desktopId, allowEnrolledProfile = true)
     if preferences.policyRevision != admitted.policyRevision:
       stderr.writeLine("labwc-app: warning: generic policy revision changed during preparation; using fresh root-owned policy")
-    if admitted.mode != "temporary" and not hasNetworkSelectors(preferences):
+    if admitted.mode != "temporary" and not hasNetworkSelectors(preferences) and
+        not preferences.networkDisabled():
       # The ordinary direct generic path has no filtered-bus owner. An explicit
       # override must never be treated as applied on this launch path.
       if hasDbusOverrides(preferences): reject()

@@ -1287,8 +1287,16 @@ run_target_grub_config_update() {
         installer_fatal "invalid install disk basename for scoped dualboot os-prober run: ${install_disk_name:-unset}"
         ;;
     esac
-    test_in_target test -x __INSTALLER_PATH_DIR_USR_BIN__/unshare.installer-real || \
-      installer_fatal "preserved real target unshare is unavailable for the scoped dualboot os-prober run"
+    if command -v target_real_unshare_command >__INSTALLER_PATH_DIR_DEV__/null 2>&1; then
+      target_unshare_bin=$(target_real_unshare_command) || return $?
+    elif test_in_target test -x __INSTALLER_PATH_DIR_USR_BIN__/unshare.installer-real; then
+      target_unshare_bin=__INSTALLER_PATH_DIR_USR_BIN__/unshare.installer-real
+    elif test_in_target test -x __INSTALLER_PATH_DIR_USR_BIN__/unshare &&
+         ! test_in_target grep -Fqx '# INSTALLER_TEMPORARY_FAKE_UNSHARE_V1' __INSTALLER_PATH_DIR_USR_BIN__/unshare; then
+      target_unshare_bin=__INSTALLER_PATH_DIR_USR_BIN__/unshare
+    else
+      installer_fatal "real target unshare is unavailable for the scoped dualboot os-prober run"
+    fi
 
     # os-prober scans every partition exposed below __INSTALLER_PATH_DIR_SYS__/block. Run the final
     # dual-boot discovery in a private mount namespace and mask USB-backed
@@ -1296,7 +1304,7 @@ run_target_grub_config_update() {
     # utility media cannot stall the unattended installation.
     # shellcheck disable=SC2016
     run_in_target "update GRUB configuration with unrelated USB storage hidden from os-prober" \
-      __INSTALLER_PATH_DIR_USR_BIN__/unshare.installer-real --mount __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
+      "$target_unshare_bin" --mount __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
 mount --make-rprivate /
 install_disk_name=$1
 grub_config_command=$2

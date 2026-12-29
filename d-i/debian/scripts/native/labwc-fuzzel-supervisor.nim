@@ -17,6 +17,7 @@ import std/[json, monotimes, os, posix, strutils, unicode]
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -170,6 +171,36 @@ static int reap_picker(pid_t pid, int *status) {
     }
     return -1;
 }
+static void picker_wait_exit(pid_t pid, int timeout_ms) {
+    if (timeout_ms <= 0) return;
+    if (pid > 0) {
+        int pfd = (int)syscall(SYS_pidfd_open, pid, 0);
+        if (pfd >= 0) {
+            struct pollfd pf = {pfd, POLLIN, 0};
+            int prc = poll(&pf, 1, timeout_ms);
+            close(pfd);
+            if (prc >= 0 || errno == EINTR) return;
+        } else if (errno == ESRCH) {
+            return;
+        }
+    }
+    sigset_t chld;
+    sigemptyset(&chld);
+    sigaddset(&chld, SIGCHLD);
+    int sfd = signalfd(-1, &chld, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (sfd >= 0) {
+        struct pollfd pf = {sfd, POLLIN, 0};
+        int prc = poll(&pf, 1, timeout_ms);
+        if (prc > 0 && (pf.revents & POLLIN)) {
+            struct signalfd_siginfo info;
+            while (read(sfd, &info, sizeof info) == (ssize_t)sizeof info) {}
+        }
+        close(sfd);
+        if (prc >= 0 || errno == EINTR) return;
+    }
+    struct timespec ts = {timeout_ms / 1000, (long)(timeout_ms % 1000) * 1000000L};
+    (void)sigtimedwait(&chld, NULL, &ts);
+}
 static int shell_status(int status) {
     return WIFEXITED(status) ? WEXITSTATUS(status) :
            WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 2;
@@ -215,6 +246,7 @@ proc spawnPicker(command: cstring, argv: cstringArray, input, picker: cint,
                  readers: ptr cint, pid: ptr Pid): cint {.importc: "spawn_picker", nodecl.}
 proc waitEvents(sigfd, r0, r1, timeout: cint): cint {.importc: "wait_events", nodecl.}
 proc reapPicker(pid: Pid, status: ptr cint): cint {.importc: "reap_picker", nodecl.}
+proc waitExitFallback(pid: Pid, timeout: cint) {.importc: "picker_wait_exit", nodecl.}
 proc shellStatus(status: cint): cint {.importc: "shell_status", nodecl.}
 proc waitOutput(fd, timeout: cint): cint {.importc: "wait_output", nodecl.}
 when not defined(fuzzelSupervisorContractTest) and not defined(fuzzelFrontendContractTest):
@@ -417,8 +449,9 @@ proc supervise(p: Prepared, input: cint, known: var bool): int =
   let args = allocCStringArray(command)
   var readers: array[2, cint] = [-1.cint, -1.cint]
   var pid: Pid
-  let rc = spawnPicker(args[0], args, input, (if p.picker: 1.cint else: 0.cint), addr readers[0], addr pid)
-  deallocCStringArray(args)
+  let rc = block:
+    defer: deallocCStringArray(args)
+    spawnPicker(args[0], args, input, (if p.picker: 1.cint else: 0.cint), addr readers[0], addr pid)
   if rc != 0: return 2
   known = false
   var status: cint
@@ -449,7 +482,8 @@ proc supervise(p: Prepared, input: cint, known: var bool): int =
         if not killed and nowMs() >= stopAt + 2000:
           discard kill(pid, SIGKILL)
           killed = true
-        sleep(20) # failure cleanup only; the healthy path is event-driven.
+        let phaseDeadline = stopAt + (if killed: 4000'i64 else: 2000'i64)
+        waitExitFallback(pid, cint(max(0'i64, phaseDeadline - nowMs())))
     known = exited
     if known: removeMarker()
   while true:

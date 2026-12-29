@@ -1,7 +1,7 @@
 ## GTK-independent manager model. All registry, NSS, Lua, icon, journal, and
 ## supervised launch/control operations run on ONE bounded worker thread, never
 ## in the GTK main context. Generation tokens prevent stale replies from winning.
-import std/[json, strutils, tables]
+import std/[json, monotimes, sets, strutils, tables, times]
 import ../session/account
 import identity, preferences, registry, literal, control_ipc, icon_store, predefined
 
@@ -20,6 +20,33 @@ type
     generation*: int64
     operation*: string
     jsonText*: string
+
+  CachedRecord = object
+    meta: LeafStat
+    record: WebRecord
+    error: string
+    searchKey: string
+
+  CachedIcon = object
+    receiptMeta: LeafStat
+    iconMeta: LeafStat
+    iconRev: string
+
+var
+  modelCacheReady {.threadvar.}: bool
+  recordCache {.threadvar.}: Table[string, CachedRecord]
+  iconCache {.threadvar.}: Table[string, CachedIcon]
+
+proc ensureModelCaches() =
+  if not modelCacheReady:
+    recordCache = initTable[string, CachedRecord]()
+    iconCache = initTable[string, CachedIcon]()
+    modelCacheReady = true
+
+proc invalidateModelCaches() =
+  if modelCacheReady:
+    recordCache.clear()
+    iconCache.clear()
 
 proc casefoldRaw(value: cstring; length: clong): cstring {.importc: "g_utf8_casefold", cdecl.}
 proc freeRaw(value: pointer) {.importc: "g_free", cdecl.}
@@ -75,17 +102,22 @@ proc securitySummaryText(root: RootConfiguration; netCaps: WebAppNetworkProjecti
     "System policy: " & (if root.available: "available" else: "unavailable")
 
 proc listRowsJson(r: Registry): JsonNode =
+  ensureModelCaches()
   var byId = initTable[string, seq[LiveInstanceInfo]]()
   if r.account.runtime.len > 0:
     for inst in queryLiveInstances(r.account.runtime, r.account.uid):
       byId.mgetOrPut(inst.id, @[]).add(inst)
   result = newJArray()
-  for row in r.list():
-    if row.error.len != 0:
+  var seenIds = initHashSet[string]()
+  let deadline = getMonoTime() + initDuration(seconds = 5)
+  for name in r.recordFilenames():
+    if getMonoTime() >= deadline: invalid("registry snapshot deadline exceeded")
+    let id = name[0 ..< name.len - 4]
+    if not validId(id):
       result.add(%*{
-        "id": row.record.id,
+        "id": "",
         "name": "Invalid registration",
-        "origin": row.error,
+        "origin": "invalid registration filename",
         "profile": "unavailable",
         "state": "error",
         "instance_count": 0,
@@ -93,41 +125,128 @@ proc listRowsJson(r: Registry): JsonNode =
         "has_icon": false,
         "icon_path": "",
         "icon_rev": "",
-        "search_key": folded(row.record.id),
-        "error": row.error,
+        "search_key": "",
+        "error": "invalid registration filename",
       })
       continue
-    let rec = row.record
-    let insts = byId.getOrDefault(rec.id)
+    seenIds.incl(id)
+    var recMeta: LeafStat
+    let statOk = r.statRecordLeaf(id, recMeta)
+    var recPtr: ptr WebRecord = nil
+    var skPtr: ptr string = nil
+    if statOk:
+      recordCache.withValue(id, cached):
+        if cached[].meta == recMeta:
+          if cached[].error.len != 0:
+            result.add(%*{
+              "id": cached[].record.id,
+              "name": "Invalid registration",
+              "origin": cached[].error,
+              "profile": "unavailable",
+              "state": "error",
+              "instance_count": 0,
+              "network_profile": "",
+              "has_icon": false,
+              "icon_path": "",
+              "icon_rev": "",
+              "search_key": cached[].searchKey,
+              "error": cached[].error,
+            })
+            continue
+          recPtr = addr cached[].record
+          skPtr = addr cached[].searchKey
+    var rec: WebRecord
+    var recErr = ""
+    var searchKey = ""
+    if recPtr == nil:
+      try:
+        rec = r.readRecord(id)
+        searchKey = folded(rec.id & " " & rec.name & " " & rec.url.origin & " " & rec.categories.join(" "))
+      except ValueError:
+        rec = WebRecord(id: id)
+        recErr = "invalid registration"
+        searchKey = folded(rec.id)
+      if statOk:
+        recordCache[id] = CachedRecord(meta: recMeta, record: rec, error: recErr, searchKey: searchKey)
+        recordCache.withValue(id, stored):
+          recPtr = addr stored[].record
+          skPtr = addr stored[].searchKey
+      else:
+        recordCache.del(id)
+        recPtr = addr rec
+        skPtr = addr searchKey
+      if recErr.len != 0:
+        result.add(%*{
+          "id": rec.id,
+          "name": "Invalid registration",
+          "origin": recErr,
+          "profile": "unavailable",
+          "state": "error",
+          "instance_count": 0,
+          "network_profile": "",
+          "has_icon": false,
+          "icon_path": "",
+          "icon_rev": "",
+          "search_key": searchKey,
+          "error": recErr,
+        })
+        continue
     var st = "saved"
     var netProf = ""
-    if insts.len > 0:
-      st = insts[0].state
-      for inst in insts:
-        if inst.state == "running":
-          st = "running"
-          netProf = if inst.online: inst.networkProfile else: "offline"
-          break
-      if netProf.len == 0:
-        netProf = if insts[0].online: insts[0].networkProfile else: "offline"
-    let iRev = r.ownedIconRevision(rec.id)
-    let iPath = if iRev.len > 0: r.account.home & "/.local/share/icons/hicolor/128x128/apps/" & iconLeaf(rec.id) else: ""
-    let cats = rec.categories.join(" ")
+    var instCount = 0
+    byId.withValue(recPtr[].id, instsPtr):
+      instCount = instsPtr[].len
+      if instCount > 0:
+        st = instsPtr[][0].state
+        for idx in 0 ..< instCount:
+          if instsPtr[][idx].state == "running":
+            st = "running"
+            netProf = if instsPtr[][idx].online: instsPtr[][idx].networkProfile else: "offline"
+            break
+        if netProf.len == 0:
+          netProf = if instsPtr[][0].online: instsPtr[][0].networkProfile else: "offline"
+    var rMeta, iMeta: LeafStat
+    let iState = r.statIconLeaves(recPtr[].id, rMeta, iMeta)
+    var iRev = ""
+    if iState == 0:
+      iconCache.del(recPtr[].id)
+    else:
+      var iconHit = false
+      if iState == 1:
+        iconCache.withValue(recPtr[].id, cachedIcon):
+          if cachedIcon[].receiptMeta == rMeta and cachedIcon[].iconMeta == iMeta:
+            iRev = cachedIcon[].iconRev
+            iconHit = true
+      if not iconHit:
+        iRev = r.ownedIconRevision(recPtr[].id)
+        if iState == 1:
+          iconCache[recPtr[].id] = CachedIcon(receiptMeta: rMeta, iconMeta: iMeta, iconRev: iRev)
+        else:
+          iconCache.del(recPtr[].id)
+    let iPath = if iRev.len > 0: r.account.home & "/.local/share/icons/hicolor/128x128/apps/" & iconLeaf(recPtr[].id) else: ""
     result.add(%*{
-      "id": rec.id,
-      "name": rec.name,
-      "origin": rec.url.origin,
-      "profile": $rec.profile,
-      "categories": rec.categories,
+      "id": recPtr[].id,
+      "name": recPtr[].name,
+      "origin": recPtr[].url.origin,
+      "profile": $recPtr[].profile,
+      "categories": recPtr[].categories,
       "state": st,
-      "instance_count": insts.len,
+      "instance_count": instCount,
       "network_profile": netProf,
       "has_icon": iPath.len > 0,
       "icon_path": iPath,
       "icon_rev": iRev,
-      "search_key": folded(rec.id & " " & rec.name & " " & rec.url.origin & " " & cats),
+      "search_key": skPtr[],
       "error": "",
     })
+  var staleRec: seq[string]
+  for k in recordCache.keys:
+    if k notin seenIds: staleRec.add(k)
+  for k in staleRec: recordCache.del(k)
+  var staleIcon: seq[string]
+  for k in iconCache.keys:
+    if k notin seenIds: staleIcon.add(k)
+  for k in staleIcon: iconCache.del(k)
 
 proc applySettingsPatch*(settings: var Settings; patch: JsonNode) =
   ## Apply a structured JSON map of {WebSettingKey: typedValue | null} cleanly.
@@ -198,7 +317,12 @@ proc executeManager*(job: ManagerJob): ManagerReply =
     ]
     let r = openRegistry(mutating)
     defer: r.close()
-    if mutating: r.recover()
+    if mutating:
+      r.recover()
+      invalidateModelCaches()
+    defer:
+      if mutating:
+        invalidateModelCaches()
     let netCaps = loadWebAppNetworkCapabilities()
 
     case job.operation

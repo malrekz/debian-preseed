@@ -77,6 +77,7 @@ static void *bounded_allocator(void *opaque, void *old, size_t old_size, size_t 
         return NULL;
     }
     if (block && new_size <= capacity) return old;
+    if (new_size > SIZE_MAX - sizeof(union mn_alloc_block)) return NULL;
     size_t overhead = block ? 0 : sizeof *block;
     if (overhead > budget->limit - budget->used ||
         new_size - capacity > budget->limit - budget->used - overhead)

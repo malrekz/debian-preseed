@@ -25,6 +25,7 @@ import std/[monotimes, os, posix, strutils, unicode]
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 extern char **environ;
 static sigset_t wall_previous, wall_signals;
@@ -272,6 +273,41 @@ static int wall_reap(pid_t pid, int *status) {
     }
     return rc == pid ? 1 : rc == 0 ? 0 : -1;
 }
+static void wall_wait_exit(pid_t pid, int pidfd, int timeout_ms) {
+    if (timeout_ms <= 0) return;
+    if (pidfd >= 0) {
+        struct pollfd pf = {pidfd, POLLIN, 0};
+        int prc = poll(&pf, 1, timeout_ms);
+        if ((prc >= 0 && !(pf.revents & (POLLERR | POLLNVAL))) || errno == EINTR) return;
+    }
+    if (pid > 0) {
+        int pfd = (int)syscall(SYS_pidfd_open, pid, 0);
+        if (pfd >= 0) {
+            struct pollfd pf = {pfd, POLLIN, 0};
+            int prc = poll(&pf, 1, timeout_ms);
+            close(pfd);
+            if (prc >= 0 || errno == EINTR) return;
+        } else if (errno == ESRCH) {
+            return;
+        }
+    }
+    sigset_t chld;
+    sigemptyset(&chld);
+    sigaddset(&chld, SIGCHLD);
+    int sfd = signalfd(-1, &chld, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (sfd >= 0) {
+        struct pollfd pf = {sfd, POLLIN, 0};
+        int prc = poll(&pf, 1, timeout_ms);
+        if (prc > 0 && (pf.revents & POLLIN)) {
+            struct signalfd_siginfo info;
+            while (read(sfd, &info, sizeof info) == (ssize_t)sizeof info) {}
+        }
+        close(sfd);
+        if (prc >= 0 || errno == EINTR) return;
+    }
+    struct timespec ts = {timeout_ms / 1000, (long)(timeout_ms % 1000) * 1000000L};
+    (void)sigtimedwait(&chld, NULL, &ts);
+}
 static int wall_send(pid_t pid, int pidfd, int signo) {
     /* Called only after waitpid(WNOHANG) proves direct-child ownership;
      * a live or unreaped direct child pins the numeric identity. */
@@ -297,6 +333,7 @@ proc events(sigfd, watch, timeout: cint): cint {.importc: "wall_events", nodecl.
 proc spawn(command: cstring, argv: cstringArray, pid: ptr Pid, pidfd: ptr cint): cint
   {.importc: "wall_spawn", nodecl.}
 proc reap(pid: Pid, status: ptr cint): cint {.importc: "wall_reap", nodecl.}
+proc waitExitFallback(pid: Pid, pidfd, timeout: cint) {.importc: "wall_wait_exit", nodecl.}
 proc send(pid: Pid, pidfd, signo: cint): cint {.importc: "wall_send", nodecl.}
 proc exitStatus(status: cint): cint {.importc: "wall_status", nodecl.}
 
@@ -354,7 +391,7 @@ proc stopChild(child: var Child, fd: cint, stopping: var bool): bool =
       if nowMs() >= deadline: break
       if events(fd, -1, waitMs(deadline)) < 0 or not drain(fd, stopping):
         result = false
-        sleep(20) # Broken event channel only; bounded cleanup still applies.
+        waitExitFallback(child.pid, child.pidfd, waitMs(deadline))
   if child.pidfd >= 0:
     discard posix.close(child.pidfd)
     child.pidfd = -1

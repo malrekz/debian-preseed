@@ -415,6 +415,7 @@ class WebAppContractRegression(unittest.TestCase):
 
         # F18: Waybar config reconciliation and firstboot validation checks
         ucfg = (SCRIPTS / 'desktop/components/user-config.sh').read_text(encoding='utf-8')
+        fb = (SCRIPTS / 'firstboot/04-validation.sh.tmpl').read_text(encoding='utf-8')
         self.assertIn('reconcile single-connector Waybar config includes', ucfg)
         self.assertIn('desktop-webapp-network-projection', fb)
         self.assertIn('desktop-webapp-gst-pipewire', fb)
@@ -452,6 +453,18 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertGreaterEqual(wa_aa.count('spa-0.2/** mr,'), 2)
         self.assertGreaterEqual(wa_aa.count('deny __INSTALLER_PATH_DIR_DEV__/snd/{,**} rwklm,'), 2)
         self.assertGreaterEqual(wa_aa.count('deny __INSTALLER_PATH_DIR_DEV__/sound/{,**} rwklm,'), 2)
+        self.assertIn('__INSTALLER_PATH_DIR_PROC__/[0-9]*/ns/{mnt,user,ipc,uts} r,', wa_aa)
+        self.assertIn('/{mnt,user,ipc,uts}:\\[[0-9]*\\] r,', wa_aa)
+        dw_aa = (TARGET / 'etc/apparmor.d/desktop/desktop-wrappers.tmpl').read_text(encoding='utf-8')
+        qb_profile = dw_aa.split('profile labwc-qbittorrent ', 1)[1].split('\n}', 1)[0]
+        self.assertIn('@{PROC}/[0-9]*/ns/{mnt,user,ipc,uts} r,', qb_profile)
+        self.assertIn('/{mnt,user,ipc,uts}:\\[[0-9]*\\] r,', qb_profile)
+        sup_nim = (NATIVE / 'application/supervisor.nim').read_text(encoding='utf-8')
+        self.assertIn('selected.brokerDns = "-"', sup_nim)
+        self.assertIn('selected.brokerDnsMode = "none"', sup_nim)
+        self.assertIn('"--unshare-ipc", "--unshare-uts"', sup_nim)
+        pref_c = (NATIVE / 'application/preferences_eval.c').read_text(encoding='utf-8')
+        self.assertIn('#define SCAN_STRING_LIMIT ARG_LIMIT', pref_c)
         sup = (NATIVE / 'application/webapp_supervisor.nim').read_text(encoding='utf-8')
         self.assertIn('__INSTALLER_PATH_DIR_ETC__/pipewire', sup)
         self.assertIn('("GST_REGISTRY_FORK", "no")', sup)
@@ -789,6 +802,135 @@ class WebAppContractRegression(unittest.TestCase):
         tor_aa = (TARGET / 'etc/apparmor.d/desktop/tor-browser').read_text(encoding='utf-8')
         self.assertIn('network inet stream,', tor_aa)
         self.assertIn('network inet6 stream,', tor_aa)
+
+    def test_wp1_wp2_hardening_coherence_and_runtime_contracts(self):
+        # WP1A: Actionable Nim & Nim->C diagnostics resolved cleanly.
+        gtk_ed = (NATIVE / 'labwc-appearance/gtk_editor.nim').read_text(encoding='utf-8')
+        self.assertIn('let statusText: cstring =', gtk_ed)
+        self.assertIn('cstring("Enabled (Custom)")', gtk_ed)
+        pal_css = (NATIVE / 'labwc-appearance/palette_css.nim').read_text(encoding='utf-8')
+        self.assertIn('func matchTrimmed(', pal_css)
+        self.assertIn('result = -1', pal_css)
+
+        # WP1C.3: All 9 legacy broken-channel sleep/nanosleep teardown loops replaced with pidfd/poll.
+        for rel in (
+            'labwc-panel-run.nim',
+            'filen-sync-supervisor.nim',
+            'labwc-wallpaper-supervisor.nim',
+            'labwc-fuzzel-supervisor.nim',
+            'application-log-supervisor.nim',
+            'labwc-greeter-client.nim',
+            'labwc-tomat-watch.nim',
+            'zram-setup-owner.nim',
+        ):
+            text = (NATIVE / rel).read_text(encoding='utf-8')
+            self.assertIn('SYS_pidfd_open', text, rel)
+            self.assertNotIn('sleep(20)', text, rel)
+            self.assertNotIn('sleep(25)', text, rel)
+            self.assertNotIn('sleep(min(20', text, rel)
+        sess_sup = (NATIVE / 'labwc-session-supervisor.nim').read_text(encoding='utf-8')
+        self.assertIn('dpSessionWaitExit(', sess_sup)
+        self.assertNotIn('sleep(20)', sess_sup)
+
+        # WP2A.2: zoneinfo & localtime permitted in bwrap, runtime, and wpe-aux AppArmor profiles.
+        wa_aa = (TARGET / 'etc/apparmor.d/desktop/web-apps.tmpl').read_text(encoding='utf-8')
+        for p_name in ('labwc-webapp-bwrap', 'labwc-webapp-runtime', 'labwc-webapp-wpe-aux'):
+            body = wa_aa.split(f'profile {p_name} ', 1)[1].split('\n}', 1)[0]
+            self.assertIn('zoneinfo', body, p_name)
+            self.assertIn('localtime', body, p_name)
+
+        # WP2A.2 + WP1C.1 + WP2B.3: webapp_prepare & webapp_supervisor env/poll/exit integrity.
+        wprep = (NATIVE / 'application/webapp_prepare.nim').read_text(encoding='utf-8')
+        self.assertIn('validLangEnv', wprep)
+        self.assertIn('validTzEnv', wprep)
+        self.assertIn('v == "C" or v == "POSIX"', wprep)
+        self.assertIn('sessionLang, sessionTz', wprep)
+        self.assertNotIn('"TZ=UTC"', wprep)
+        self.assertNotIn('"LC_ALL=C.UTF-8"', wprep)
+
+        wsup = (NATIVE / 'application/webapp_supervisor.nim').read_text(encoding='utf-8')
+        self.assertIn('proc validSessionLang*(', wsup)
+        self.assertIn('proc validSessionTz*(', wsup)
+        self.assertIn('v == "C" or v == "POSIX"', wsup)
+        self.assertIn('packet.len != 13 and packet.len != 15', wsup)
+        self.assertIn('plan.sessionLang', wsup)
+        self.assertIn('plan.sessionTz', wsup)
+        # Only internal dbus-proxy keeps deterministic TZ=UTC; runtime and consent envs do not.
+        self.assertEqual(wsup.count('TZ=UTC'), 1)
+        self.assertNotIn('("TZ", "UTC")', wsup)
+        self.assertNotIn('("LC_ALL", "C.UTF-8")', wsup)
+        self.assertIn('var fds = newSeqOfCap[TPollfd](16)', wsup)
+        self.assertIn('fds.setLen(0)', wsup)
+        self.assertIn('peerPollIdx.setLen(0)', wsup)
+        self.assertIn('toClose.setLen(0)', wsup)
+        chan_block = wsup.split('if chanIdx >= 0 and fds[chanIdx].revents != 0:', 1)[1].split('if sigIdx >= 0', 1)[0]
+        self.assertIn('result = 75', chan_block)
+        self.assertIn('(consentSock >= 3 or consentChild.pid > 1)', wsup)
+
+        # WP2A.1 + WP2A.3 + WP1C.1: desktopText spacing, projection 0600->0644 self-heal, bounded matches_blob.
+        reg = (WEBAPPS / 'registry.nim').read_text(encoding='utf-8')
+        self.assertIn(r'if i == 0 or i == text.high: result.add("\\s")', reg)
+        self.assertIn("else: result.add(' ')", reg)
+        self.assertIn('proc healProjectionModes(', reg)
+        apply_intent_fn = reg.split('proc applyIntent(', 1)[1].split('proc recover*(', 1)[0]
+        self.assertIn('r.healProjectionModes(intent.id)', apply_intent_fn)
+        self.assertIn('webapp_heal_projection_mode', reg)
+        self.assertIn('proc statRecordLeaf*(', reg)
+        self.assertIn('proc statIconLeaves*(', reg)
+        rfs = (WEBAPPS / 'registry_fs.c').read_text(encoding='utf-8')
+        self.assertIn('int webapp_heal_projection_mode(', rfs)
+        self.assertIn('strncmp(leaf, "local.webapp.", 13)', rfs)
+        self.assertIn('fchmod(fd, 0644) == 0 && fsync(fd) == 0 && fsync(parent) == 0', rfs)
+        self.assertIn('len < WA_BLOB_LIMIT ? len + 2U : WA_BLOB_LIMIT + 1U', rfs)
+
+        # WP2B.1 + WP2B.2 + WP1C.4: engine_wpe.c policies, benign load errors, !e->bus, crash self-healing, lazy bus, EINTR.
+        eng = (WEBAPPS / 'engine_wpe.c').read_text(encoding='utf-8')
+        self.assertIn('WEBKIT_AUTOPLAY_DENY', eng)
+        self.assertIn('webkit_website_policies_new_with_policies', eng)
+        self.assertGreaterEqual(eng.count('"website-policies"'), 2)
+        self.assertIn('webassembly_enforced', eng)
+        self.assertIn('enforcing_fixed_size', eng)
+        self.assertIn('WEBKIT_NETWORK_ERROR_CANCELLED', eng)
+        self.assertIn('WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE', eng)
+        dl_fn = eng.split('on_download_started(', 1)[1].split('static void remove_all_notifications', 1)[0]
+        self.assertIn('!e->bus', dl_fn)
+        self.assertIn('(cfg->portal_mask != 0)', eng)
+        self.assertIn('WEBKIT_WEB_PROCESS_TERMINATED_BY_API', eng)
+        self.assertIn('webprocess-recovered', eng)
+        self.assertIn('30 * G_USEC_PER_SEC', eng)
+        term_fn = eng.split('on_process_terminated(', 1)[1].split('static void on_view_resized', 1)[0]
+        self.assertIn('g_autofree char *target = g_strdup(', term_fn)
+        self.assertIn('e->load_failed = FALSE;', term_fn)
+        self.assertIn('e->showing_error_page = FALSE;', term_fn)
+        self.assertIn('do { n = recvmsg(fd, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC); } while (n < 0 && errno == EINTR);', eng)
+
+        # WP1C.1 + WP1C.4 + WP2B.3: manager_gtk EINTR/EAGAIN, runtime_main withValue, manager_model cache, control_ipc, core-renderers, help JSON.
+        mgtk = (WEBAPPS / 'manager_gtk.c').read_text(encoding='utf-8')
+        wc_fn = mgtk.split('on_worker_complete(', 1)[1].split('static void load_css', 1)[0]
+        self.assertIn('errno == EINTR', wc_fn)
+        self.assertIn('EWOULDBLOCK', wc_fn)
+        ctrl_io_fn = mgtk.split('on_control_peer_io(', 1)[1].split('static gboolean on_control_socket', 1)[0]
+        self.assertIn('while (sent < 0 && errno == EINTR);', ctrl_io_fn)
+        rmain = (WEBAPPS / 'runtime_main.nim').read_text(encoding='utf-8')
+        self.assertIn('st.originCache.withValue(origin, row):', rmain)
+        self.assertIn('redactLogLine(exc.msg)', rmain)
+        mmain = (WEBAPPS / 'manager_main.nim').read_text(encoding='utf-8')
+        self.assertIn('redactLogLine(exc.msg)', mmain)
+        mmod = (WEBAPPS / 'manager_model.nim').read_text(encoding='utf-8')
+        self.assertIn('recordCache', mmod)
+        self.assertIn('iconCache', mmod)
+        self.assertIn('searchKey: string', mmod)
+        self.assertIn('registry snapshot deadline exceeded', mmod)
+        self.assertIn('invalidateModelCaches()', mmod)
+        zram_sup = (NATIVE / 'zram-setup-owner.nim').read_text(encoding='utf-8')
+        self.assertIn('if(!done && now>=0){', zram_sup)
+        cipc = (WEBAPPS / 'control_ipc.nim').read_text(encoding='utf-8')
+        self.assertIn('defer: deallocCStringArray(cpaths)', cipc)
+        renderers = (SCRIPTS / 'desktop/components/core-renderers.sh.tmpl').read_text(encoding='utf-8')
+        self.assertIn('tempfile.NamedTemporaryFile', renderers)
+        help_doc = (TARGET / 'usr/local/share/desktop/labwc-help/articles/applications.webapps.json').read_text(encoding='utf-8')
+        self.assertIn('right-clicking the Waybar System or Settings button', help_doc)
+        self.assertNotIn('Waybar Web Apps button', help_doc)
 
 
 if __name__ == '__main__':

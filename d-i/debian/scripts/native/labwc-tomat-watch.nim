@@ -14,7 +14,9 @@ import std/[json, math, monotimes, os, posix, strutils, unicode]
 #include <signal.h>
 #include <spawn.h>
 #include <sys/signalfd.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 extern char **environ;
 static sigset_t tomat_watch_previous_mask, tomat_watch_signals;
@@ -130,6 +132,36 @@ static int tomat_watch_reap(pid_t pid, int *status) {
     }
     return rc == pid ? 1 : rc == 0 ? 0 : -1;
 }
+static void tomat_watch_wait_exit(pid_t pid, int timeout_ms) {
+    if (timeout_ms <= 0) return;
+    if (pid > 0) {
+        int pfd = (int)syscall(SYS_pidfd_open, pid, 0);
+        if (pfd >= 0) {
+            struct pollfd pf = {pfd, POLLIN, 0};
+            int prc = poll(&pf, 1, timeout_ms);
+            close(pfd);
+            if (prc >= 0 || errno == EINTR) return;
+        } else if (errno == ESRCH) {
+            return;
+        }
+    }
+    sigset_t chld;
+    sigemptyset(&chld);
+    sigaddset(&chld, SIGCHLD);
+    int sfd = signalfd(-1, &chld, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (sfd >= 0) {
+        struct pollfd pf = {sfd, POLLIN, 0};
+        int prc = poll(&pf, 1, timeout_ms);
+        if (prc > 0 && (pf.revents & POLLIN)) {
+            struct signalfd_siginfo info;
+            while (read(sfd, &info, sizeof info) == (ssize_t)sizeof info) {}
+        }
+        close(sfd);
+        if (prc >= 0 || errno == EINTR) return;
+    }
+    struct timespec ts = {timeout_ms / 1000, (long)(timeout_ms % 1000) * 1000000L};
+    (void)sigtimedwait(&chld, NULL, &ts);
+}
 static int tomat_watch_status(int status) {
     return WIFEXITED(status) ? WEXITSTATUS(status) :
            WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1;
@@ -141,6 +173,7 @@ proc spawn(command: cstring, argv: cstringArray, mode: cint, reader: ptr cint,
            pid: ptr Pid, envp: cstringArray): cint {.importc: "tomat_watch_spawn", nodecl.}
 proc events(sigfd, reader, writing, timeout: cint): cint {.importc: "tomat_watch_events", nodecl.}
 proc reap(pid: Pid, status: ptr cint): cint {.importc: "tomat_watch_reap", nodecl.}
+proc waitExitFallback(pid: Pid, timeout: cint) {.importc: "tomat_watch_wait_exit", nodecl.}
 proc waitChildSignal(fd, timeout: cint): cint {.importc: "tomat_watch_child_signal", nodecl.}
 proc exitStatus(status: cint): cint {.importc: "tomat_watch_status", nodecl.}
 
@@ -334,7 +367,7 @@ proc cleanup(pid: var Pid, fd: cint): bool =
       # falls back to bounded short waits until the same deadline.
       let remaining = cint(max(0'i64, deadline - nowMs()))
       if waitChildSignal(fd, remaining) < 0 or stopSignal(fd) < 0:
-        sleep(min(20, int(remaining)))
+        waitExitFallback(pid, cint(max(0'i64, deadline - nowMs())))
   observe(pid, status) and pid <= 0
 
 proc emitFrame(fd: cint, frame: string): int =
@@ -397,6 +430,7 @@ proc watch(colors: Palette, environment: seq[string]): int =
     if spawn(argv[0], argv, 1, addr reader, addr pid, envp) != 0:
       invalid("Tomat status child could not start")
     var input = newStringOfCap(8192)
+    var inputPos = 0
     var eof = false
     var exitDeadline = high(int64)
     while true:
@@ -405,16 +439,25 @@ proc watch(colors: Palette, environment: seq[string]): int =
       if signal > 0: return int(128 + signal)
       if not observe(pid, status): return 1
       if (pid <= 0 or eof) and exitDeadline == high(int64): exitDeadline = nowMs() + 2000
-      let newline = input.find('\n')
+      let newline = input.find('\n', inputPos)
       if newline >= 0:
-        if newline >= maxRecord: invalid("Tomat status exceeds record bound")
-        let rc = emitFrame(fd, formatStatus(input[0..<newline], colors))
+        if newline - inputPos >= maxRecord: invalid("Tomat status exceeds record bound")
+        let rc = emitFrame(fd, formatStatus(input[inputPos..<newline], colors))
         if rc != 0: return (if rc == -1: 0 else: rc)
-        input = input[newline+1..^1]
+        inputPos = newline + 1
+        if inputPos == input.len:
+          input.setLen(0)
+          inputPos = 0
+        elif inputPos >= 4096:
+          let tailLen = input.len - inputPos
+          moveMem(addr input[0], addr input[inputPos], tailLen)
+          input.setLen(tailLen)
+          inputPos = 0
         continue
-      if input.len >= maxRecord: invalid("Tomat status exceeds record bound")
+      let buffered = input.len - inputPos
+      if buffered >= maxRecord: invalid("Tomat status exceeds record bound")
       if eof:
-        if input.len != 0: invalid("incomplete Tomat status record")
+        if buffered != 0: invalid("incomplete Tomat status record")
         if pid <= 0: return int(exitStatus(status))
       if nowMs() >= exitDeadline: invalid("Tomat status child did not close or exit")
       let timeout = if exitDeadline == high(int64): -1.cint else: cint(max(0'i64, exitDeadline - nowMs()))
@@ -422,8 +465,13 @@ proc watch(colors: Palette, environment: seq[string]): int =
       if ready < 0: return 1
       if (ready and 8) != 0: return 0
       if (ready and 2) != 0 and reader >= 0:
+        if inputPos > 0 and input.len >= maxRecord:
+          let tailLen = input.len - inputPos
+          moveMem(addr input[0], addr input[inputPos], tailLen)
+          input.setLen(tailLen)
+          inputPos = 0
         var buffer: array[8192, char]
-        let n = posix.read(reader, addr buffer[0], min(buffer.len, maxRecord - input.len))
+        let n = posix.read(reader, addr buffer[0], min(buffer.len, maxRecord - (input.len - inputPos)))
         if n == 0:
           eof = true
           discard posix.close(reader)

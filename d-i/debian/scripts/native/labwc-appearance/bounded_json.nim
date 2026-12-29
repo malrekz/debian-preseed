@@ -7,7 +7,7 @@ type
   JsonLimits* = object
     bytes*, depth*, nodes*, members*, stringBytes*: int
   Parser = object
-    data: string
+    data: ptr string
     pos, nodes: int
     limits: JsonLimits
 
@@ -21,11 +21,12 @@ proc invalid*(message: string) {.noreturn.} =
   raise newException(DataError, message)
 
 proc whitespace(p: var Parser) =
-  while p.pos < p.data.len and p.data[p.pos] in {' ', '\t', '\r', '\n'}:
+  while p.pos < p.data[].len and p.data[][p.pos] in {' ', '\t', '\r', '\n'}:
     inc p.pos
 
 proc consume(p: var Parser; ch: char): bool =
-  if p.pos < p.data.len and p.data[p.pos] == ch:
+  result = false
+  if p.pos < p.data[].len and p.data[][p.pos] == ch:
     inc p.pos
     return true
 
@@ -34,7 +35,7 @@ proc expect(p: var Parser; ch: char) =
     invalid("invalid JSON delimiter")
 
 proc appendSegment(p: Parser; value: var string; first, last: int) =
-  if first < 0 or last < first or last > p.data.len:
+  if first < 0 or last < first or last > p.data[].len:
     invalid("invalid JSON string span")
   let count = last - first
   if count > p.limits.stringBytes - value.len:
@@ -44,7 +45,7 @@ proc appendSegment(p: Parser; value: var string; first, last: int) =
     # Copy the validated span directly, without allocating a substring.
     let previous = value.len
     value.setLen(previous + count)
-    copyMem(addr value[previous], unsafeAddr p.data[first], count)
+    copyMem(addr value[previous], unsafeAddr p.data[][first], count)
 
 proc hexDigit(ch: char): int =
   case ch
@@ -54,19 +55,19 @@ proc hexDigit(ch: char): int =
   else: invalid("invalid JSON unicode escape")
 
 proc hexQuad(p: var Parser; limit: int): int =
-  if limit > p.data.len or p.pos < 0 or p.pos > limit or limit - p.pos < 4:
+  if limit > p.data[].len or p.pos < 0 or p.pos > limit or limit - p.pos < 4:
     invalid("truncated JSON unicode escape")
   let finish = p.pos + 4
   result = 0
   while p.pos < finish:
-    result = result * 16 + hexDigit(p.data[p.pos])
+    result = result * 16 + hexDigit(p.data[][p.pos])
     inc p.pos
 
 proc appendEscape(p: var Parser; value: var string; limit: int) =
   # The backslash has already been consumed. The caller owns the span.
   if p.pos >= limit:
     invalid("truncated JSON escape")
-  let esc = p.data[p.pos]
+  let esc = p.data[][p.pos]
   inc p.pos
   case esc
   of '"', '\\', '/': value.add(esc)
@@ -94,10 +95,10 @@ proc appendEscape(p: var Parser; value: var string; limit: int) =
 proc readString(p: var Parser): string =
   p.expect('"')
   var first = p.pos
-  while p.pos < p.data.len:
+  while p.pos < p.data[].len:
     if p.pos - first > p.limits.stringBytes - result.len:
       invalid("JSON string exceeds limit")
-    let ch = p.data[p.pos]
+    let ch = p.data[][p.pos]
     if ch == '"':
       p.appendSegment(result, first, p.pos)
       inc p.pos
@@ -109,7 +110,7 @@ proc readString(p: var Parser): string =
       continue
     p.appendSegment(result, first, p.pos)
     inc p.pos
-    p.appendEscape(result, p.data.len)
+    p.appendEscape(result, p.data[].len)
     if result.len > p.limits.stringBytes:
       invalid("JSON string exceeds limit")
     first = p.pos
@@ -124,15 +125,15 @@ proc readNumber(p: var Parser): JsonNode =
   if negative: limit = low(BiggestInt)
   let cutoff = limit div 10
   if p.consume('0'):
-    if p.pos < p.data.len and p.data[p.pos] in {'0'..'9'}:
+    if p.pos < p.data[].len and p.data[][p.pos] in {'0'..'9'}:
       invalid("invalid JSON number")
   else:
-    if p.pos >= p.data.len or p.data[p.pos] notin {'1'..'9'}:
+    if p.pos >= p.data[].len or p.data[][p.pos] notin {'1'..'9'}:
       invalid("invalid JSON number")
-    while p.pos < p.data.len and p.data[p.pos] in {'0'..'9'}:
+    while p.pos < p.data[].len and p.data[][p.pos] in {'0'..'9'}:
       if p.pos - first >= 128: invalid("JSON number exceeds limit")
       if not overflow:
-        let digit = BiggestInt(ord(p.data[p.pos]) - ord('0'))
+        let digit = BiggestInt(ord(p.data[][p.pos]) - ord('0'))
         if integral < cutoff:
           overflow = true
         else:
@@ -146,7 +147,7 @@ proc readNumber(p: var Parser): JsonNode =
   if p.consume('.'):
     floating = true
     let start = p.pos
-    while p.pos < p.data.len and p.data[p.pos] in {'0'..'9'}:
+    while p.pos < p.data[].len and p.data[][p.pos] in {'0'..'9'}:
       if p.pos - first >= 128: invalid("JSON number exceeds limit")
       inc p.pos
     if p.pos == start:
@@ -156,7 +157,7 @@ proc readNumber(p: var Parser): JsonNode =
     if not p.consume('+'):
       discard p.consume('-')
     let start = p.pos
-    while p.pos < p.data.len and p.data[p.pos] in {'0'..'9'}:
+    while p.pos < p.data[].len and p.data[][p.pos] in {'0'..'9'}:
       if p.pos - first >= 128: invalid("JSON number exceeds limit")
       inc p.pos
     if p.pos == start:
@@ -170,7 +171,7 @@ proc readNumber(p: var Parser): JsonNode =
   # Large integer parts can be valid in a floating-point token. Only that
   # grammar needs the existing floating parser and a temporary substring.
   try:
-    let value = parseFloat(p.data[first ..< p.pos])
+    let value = parseFloat(p.data[][first ..< p.pos])
     if classify(value) in {fcNan, fcInf, fcNegInf}:
       invalid("nonfinite JSON number")
     return newJFloat(value)
@@ -178,10 +179,10 @@ proc readNumber(p: var Parser): JsonNode =
     invalid("JSON number is outside supported range")
 
 proc keyword(p: var Parser; word: string) =
-  if p.pos < 0 or p.pos > p.data.len or word.len > p.data.len - p.pos:
+  if p.pos < 0 or p.pos > p.data[].len or word.len > p.data[].len - p.pos:
     invalid("invalid JSON literal")
   for i in 0..<word.len:
-    if p.data[p.pos + i] != word[i]: invalid("invalid JSON literal")
+    if p.data[][p.pos + i] != word[i]: invalid("invalid JSON literal")
   p.pos += word.len
 
 proc readValue(p: var Parser; depth: int): JsonNode =
@@ -189,9 +190,9 @@ proc readValue(p: var Parser; depth: int): JsonNode =
     invalid("JSON structure exceeds limit")
   inc p.nodes
   p.whitespace()
-  if p.pos >= p.data.len:
+  if p.pos >= p.data[].len:
     invalid("truncated JSON value")
-  case p.data[p.pos]
+  case p.data[][p.pos]
   of '{':
     inc p.pos
     result = newJObject()
@@ -247,18 +248,33 @@ proc strictJson*(data: string; limits: JsonLimits): JsonNode =
     invalid("invalid JSON budget")
   if data.len == 0 or data.len > limits.bytes or validateUtf8(data) != -1:
     invalid("JSON input exceeds limit or is not UTF-8")
-  var parser = Parser(data: data, limits: limits)
+  var parser = Parser(data: unsafeAddr data, limits: limits)
   result = parser.readValue(0)
   parser.whitespace()
   if parser.pos != data.len:
     invalid("trailing JSON data")
 
-proc exactKeys*(node: JsonNode; names: openArray[string]) =
-  if node == nil or node.kind != JObject or node.len != names.len:
+proc requireObject*(node: JsonNode) =
+  if node == nil or node.kind != JObject:
     invalid("invalid data object schema")
-  for name in names:
-    if not node.hasKey(name):
-      invalid("missing data object member")
+
+proc requireObjectKey*(node: JsonNode; name: string) =
+  if not node.hasKey(name):
+    invalid("missing data object member")
+
+proc requireObjectCount*(node: JsonNode; expected: int) =
+  if node.len != expected:
+    invalid("invalid data object schema")
+
+template exactKeys*(node: JsonNode; names: openArray[string]) =
+  block:
+    let bjNode = node
+    requireObject(bjNode)
+    var bjCount = 0
+    for bjName in names:
+      inc bjCount
+      requireObjectKey(bjNode, bjName)
+    requireObjectCount(bjNode, bjCount)
 
 proc requireArray*(node: JsonNode; minimum, maximum: int) =
   if node == nil or node.kind != JArray or node.len < minimum or node.len > maximum:
@@ -297,18 +313,18 @@ type
     entries: seq[JsonStringEntry]
 
 proc indexedTrivia(p: var IndexedParser) =
+  let data = p.parser.data
   while true:
     p.parser.whitespace()
     let pos = p.parser.pos
-    let data = p.parser.data
-    if not p.jsonc or data.len - pos < 2 or data[pos] != '/': return
-    case data[pos + 1]
+    if not p.jsonc or data[].len - pos < 2 or data[][pos] != '/': return
+    case data[][pos + 1]
     of '/':
       p.parser.pos += 2
-      while p.parser.pos < data.len and data[p.parser.pos] notin {'\r', '\n'}:
+      while p.parser.pos < data[].len and data[][p.parser.pos] notin {'\r', '\n'}:
         inc p.parser.pos
     of '*':
-      let finish = data.find("*/", pos + 2)
+      let finish = data[].find("*/", pos + 2)
       if finish < 0: invalid("unterminated JSONC comment")
       p.parser.pos = finish + 2
     else: return
@@ -319,8 +335,8 @@ proc indexValue(p: var IndexedParser; identity: string; depth: int; member = "")
     invalid("indexed JSON structure exceeds limit")
   inc p.parser.nodes
   p.indexedTrivia()
-  if p.parser.pos >= p.parser.data.len: invalid("truncated indexed JSON value")
-  case p.parser.data[p.parser.pos]
+  if p.parser.pos >= p.parser.data[].len: invalid("truncated indexed JSON value")
+  case p.parser.data[][p.parser.pos]
   of '{':
     inc p.parser.pos
     p.indexedTrivia()
@@ -330,8 +346,7 @@ proc indexValue(p: var IndexedParser; identity: string; depth: int; member = "")
       if names.len >= p.parser.limits.members: invalid("indexed JSON object exceeds limit")
       p.indexedTrivia()
       let key = p.parser.readString()
-      if key in names: invalid("duplicate decoded JSON object key")
-      names.incl(key)
+      if names.containsOrIncl(key): invalid("duplicate decoded JSON object key")
       p.indexedTrivia()
       p.parser.expect(':')
       p.indexValue(identity & "k" & $key.len & ":" & key, depth + 1, key)
@@ -373,7 +388,7 @@ proc indexedJsonStrings*(data: string; jsonc = false): seq[JsonStringEntry] =
     members: 4096, stringBytes: 32768)
   if data.len == 0 or data.len > limits.bytes or validateUtf8(data) != -1:
     invalid("indexed JSON input exceeds bounds or is not UTF-8")
-  var p = IndexedParser(parser: Parser(data: data, limits: limits), jsonc: jsonc)
+  var p = IndexedParser(parser: Parser(data: unsafeAddr data, limits: limits), jsonc: jsonc)
   p.indexedTrivia()
   if p.parser.pos >= data.len or data[p.parser.pos] != '{':
     invalid("native JSON root must be an object")
@@ -396,7 +411,7 @@ proc decodedJsonString*(raw: string; entry: JsonStringEntry):
   result.value = newStringOfCap(entry.value.len)
   result.boundaries = newSeqOfCap[int](entry.value.len + 1)
   let finish = entry.last - 1
-  var reader = Parser(data: raw, pos: entry.first + 1,
+  var reader = Parser(data: unsafeAddr raw, pos: entry.first + 1,
     limits: JsonLimits(stringBytes: entry.value.len))
   while reader.pos < finish:
     let start = reader.pos

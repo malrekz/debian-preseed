@@ -106,7 +106,7 @@ static size_t append_body(char *ptr, size_t size, size_t count, void *userdata) 
     struct transfer *t = userdata;
     if (size && count > SIZE_MAX / size) return 0;
     size_t n = size * count;
-    if (n > t->body_limit - t->reply->body_len) return 0;
+    if (t->reply->body_len > t->body_limit || n > t->body_limit - t->reply->body_len) return 0;
     size_t needed = t->reply->body_len + n;
     if (needed > t->capacity) {
         size_t cap = t->capacity ? t->capacity : 4096;
@@ -115,6 +115,7 @@ static size_t append_body(char *ptr, size_t size, size_t count, void *userdata) 
             if (cap > t->body_limit / 2) { cap = t->body_limit; break; }
             cap *= 2;
         }
+        if (cap == 0 || cap > t->body_limit) return 0;
         char *data = realloc(t->reply->body, cap);
         if (!data) return 0;
         t->reply->body = data;

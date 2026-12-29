@@ -256,7 +256,11 @@ proc syncAnimControl(field: EditorField; resetModeWhenOff = false) =
   let customValue = animationCustomValue(field.grammars)
   let isCustom = enabled and hasCustom and field.draft == customValue
   switchSetActive(animSwitch, cbool(enabled))
-  labelText(animStateLabel, if not enabled: "Disabled" elif isCustom: "Enabled (Custom)" else: "Enabled")
+  let statusText: cstring =
+    if not enabled: cstring("Disabled")
+    elif isCustom: cstring("Enabled (Custom)")
+    else: cstring("Enabled")
+  labelText(animStateLabel, statusText)
   setVisible(animModeRow, cbool(hasCustom))
   if hasCustom:
     if enabled:

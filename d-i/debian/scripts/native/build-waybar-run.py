@@ -1184,10 +1184,22 @@ def cpu_capability_signature(data, machine):
     return json.dumps(records[0], ensure_ascii=True).encode('ascii')
 
 
-@functools.lru_cache(maxsize=1)
-def native_tuning(work):
+@functools.lru_cache(maxsize=4)
+def _native_tuning_cached(work, portable):
     """Probe the real target compiler; never reuse an ISA from another host."""
     native_architecture()
+    if portable:
+        flags = ('-march=x86-64-v2', '-mtune=generic')
+        try:
+            probe = subprocess.run(['/usr/bin/gcc', *flags, '-Q', '--help=target',
+                                    '-x', 'c', '-c', '-o', '/dev/null', '-'],
+                                   input=b'', stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   cwd=work, env=environment(work), timeout=10, check=True)
+            if probe.stdout and len(probe.stdout) <= 256 * 1024:
+                return flags, b'portable:x86-64-v2\n' + probe.stdout
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        return flags, b'portable:x86-64-v2'
     try:
         staged_cpu = work / 'cpuinfo'
         if staged_cpu.exists() or staged_cpu.is_symlink():
@@ -1210,6 +1222,12 @@ def native_tuning(work):
         return flags, signature + b'\n' + probe.stdout
     except (OSError, ValueError, subprocess.SubprocessError):
         return (), b'generic:compiler-or-cpu-probe-unavailable'
+
+
+def native_tuning(work):
+    """Probe the real target compiler; opt in to portable x86-64-v2 via NATIVE_PORTABLE_ISA=1."""
+    portable = os.environ.get('NATIVE_PORTABLE_ISA', '').strip() == '1'
+    return _native_tuning_cached(work, portable)
 
 
 CONTRACT_TEST_DEFINES = {'waybar-status': '-d:waybarStatusContractTest',
@@ -1319,6 +1337,7 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
                '--passC:-ffunction-sections', '--passC:-fdata-sections',
                '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                '--passL:-Wl,--gc-sections',
+               '--passL:-Wl,--as-needed',
                '--nimcache:' + str(work / ('cache-audit' if help_audit else 'cache-test' if test else 'cache-release')),
                '--out:' + str(executable)]
     if _MANUAL_WORKSPACE.get() is not None:
@@ -1333,6 +1352,8 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
         command += ['--app:lib', '--noMain:on', '--nimMainPrefix:' + prefix]
     else:
         command += ['--passC:-fPIE', '--passL:-pie']
+        if platform.machine() in ('x86_64', 'amd64'):
+            command.append('--passC:-fno-plt')
     for query, prefix in (('--cflags', '--passC:'), ('--libs', '--passL:')):
         extend_pkgconfig_flags(command, native_pkgconfig(work, kind, query), prefix)
     if kind in ('tomat-surface', 'tomat-config', 'tomat-hook', 'tomat-overlay'):
@@ -1368,9 +1389,9 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
     if webapp_feature_enabled(work, kind):
         command.extend(['-d:webappEnabled', '-d:webappFlatBuild'])
     if kind == 'help-gtk':
-        # The GUI alone owns threads. Retain only directly used libraries;
-        # pkg-config may also list the graphical stack's transitive ABI.
-        command.extend(['--passC:-I' + str(work), '--passL:-Wl,--as-needed'])
+        # The GUI alone owns threads; global --as-needed retains only directly
+        # used libraries from pkg-config's graphical stack transitive ABI.
+        command.append('--passC:-I' + str(work))
         if not help_audit:
             for query, prefix in (('--cflags', '--passC:'), ('--libs', '--passL:')):
                 extend_pkgconfig_flags(command, help_pkgconfig(work, query), prefix)
@@ -3054,14 +3075,14 @@ def main():
         # installed; the next build will acquire a new cache identity.
         try:
             if fingerprint(work, kind, arch, artifact_inputs) != key:
-                key = secret = None
+                key = None
         except (OSError, ValueError, subprocess.SubprocessError):
-            key = secret = None
+            key = None
         if key is None:
             print(f'native cache publication skipped ({kind}): ABI identity changed or unavailable',
                   file=sys.stderr)
     if key:
-        retain_release(work, key, secret, release)
+        retain_release(work, key, release)
     release.chmod(0o644)
 
 

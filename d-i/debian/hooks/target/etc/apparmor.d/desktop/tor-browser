@@ -7,6 +7,7 @@ profile tor-browser __INSTALLER_PATH_DIR_OPT_TOR_BROWSER__/Browser/{firefox,fire
   #include <abstractions/tor-browser-runtime>
   #include <abstractions/wrapper-base>
   __INSTALLER_PATH_DIR_OPT_TOR_BROWSER__/Browser/{firefox,firefox.real,abicheck,glxtest,vaapitest} rix,
+  __INSTALLER_PATH_DIR_OPT_TOR_BROWSER__/Browser/TorBrowser/Tor/tor rix,
   __INSTALLER_PATH_DIR_USR__/bin/dirname rix,
   network inet stream,
   network inet6 stream,

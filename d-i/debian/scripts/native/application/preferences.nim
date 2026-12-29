@@ -933,6 +933,7 @@ proc admitServicePreferences*(preferences: ApplicationPreferences; serviceId: st
     reject()
   for mode in modeLaunch..modeTemporary:
     if preferences.actions[mode] != gateUnset: reject()
+  if preferences.normalAction != gateUnset: reject()
   if preferences.network.enabled != gateFalse and preferences.network.profile.len == 0:
     reject()
 
@@ -992,6 +993,7 @@ proc genericOverlayHasRestrictions*(anchor, root, desktopId: string): bool =
   if hasNetworkSelectors(preferences) or preferences.network.enabled == gateFalse or
       preferences.network.proxy == proxyPolicyForbid or hasDbusOverrides(preferences) or
       preferences.modeExplicit or preferences.disabledActions != {} or
+      preferences.normalAction == gateFalse or
       preferences.xwaylandEnabled() or preferences.display.windowId.len > 0 or
       preferences.graphics.acceleration == gateFalse or
       preferences.graphics.renderer != rendererUnset or

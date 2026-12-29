@@ -505,7 +505,7 @@ class TutaExtraction(unittest.TestCase):
         repository = module(LIBEXEC / 'apt-repo-local')
         self.assertTrue(hasattr(repository, 'StreamReader'))
         self.assertFalse(hasattr(repository, 'DeadlineReader'))
-        source = (FORKY / 'hooks/target/usr/local/libexec/common/apt-repo-local.tmpl').read_text()
+        source = (ROOT / 'd-i/debian/hooks/target/usr/local/libexec/common/apt-repo-local.tmpl').read_text()
         self.assertNotIn('package payload streaming timed out', source)
 
     def test_uncertain_parser_cleanup_preserves_its_outer_vendor_workspace(self):

@@ -309,7 +309,31 @@ os.execv(command[0], command + argv)
         self.assertNotIn('find -P ', self.functions)
         self.assertNotIn('-perm /0100', self.functions)
         self.assertIn('-perm -0100', self.functions)
-        self.assertIn('! -user "$account_uid" -prune', self.functions)
+        self.assertIn('! -user "$account_uid" \\) -prune', self.functions)
+        self.assertIn('$target_home/.local/share/applications', self.functions)
+        self.assertIn('$target_home/.local/share/icons/hicolor/128x128/apps', self.functions)
+
+    def test_webapp_projection_files_preserve_0644_mode(self):
+        apps_dir = self.home / '.local/share/applications'
+        icons_dir = self.home / '.local/share/icons/hicolor/128x128/apps'
+        apps_dir.mkdir(parents=True)
+        icons_dir.mkdir(parents=True)
+        desktop = apps_dir / 'local.webapp.example.desktop'
+        icon = icons_dir / 'local.webapp.example.png'
+        desktop.write_text('[Desktop Entry]\nName=Example\n')
+        icon.write_bytes(b'\x89PNG\r\n\x1a\n')
+        desktop.chmod(0o644)
+        icon.chmod(0o644)
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                self.reset_private_modes()
+                desktop.chmod(0o644)
+                icon.chmod(0o644)
+                result = self.run_block(shell)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_private_modes()
+                self.assertEqual(self.mode(desktop), 0o644)
+                self.assertEqual(self.mode(icon), 0o644)
 
     def test_foreign_uid_tree_is_pruned_with_real_find_metadata(self):
         # A foreign home root must fail rather than silently pruning everything.

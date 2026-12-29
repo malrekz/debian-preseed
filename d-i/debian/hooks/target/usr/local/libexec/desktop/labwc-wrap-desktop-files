@@ -158,7 +158,7 @@ APP_CONFIG = (
         "desktop_names": ("tor-browser.desktop",),
         "action_app": "tor-browser",
         "field_code": "%u",
-        "normal_exec": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/tor-browser-run %u",
+        "normal_exec": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/tor-browser-run --normal %u",
         "policy_actions": (
             ("ANOM", "ANOM (temporary state, Safest security)",
              "__INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app %k --action=ANOM --"),

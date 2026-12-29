@@ -9,6 +9,7 @@ import std/monotimes
 #include <sys/poll.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/prctl.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -39,6 +40,19 @@ static void zs_kill(pid_t pid, int sig) {
        reserved until reaped; never target another process group by guessing. */
     if (getpgid(pid)==pid) (void)kill(-pid,sig);
     (void)kill(pid,sig);
+}
+static void zs_wait_exit(int pidfd, int64_t end) {
+    int64_t now = zs_now();
+    if (now < 0 || now >= end) return;
+    int rem = (end - now) > 10000 ? 10000 : (int)(end - now);
+    if (pidfd >= 0) {
+        struct pollfd pfd = {pidfd, POLLIN, 0};
+        int prc = poll(&pfd, 1, rem);
+        if (prc >= 0 || errno == EINTR) return;
+    }
+    /* Emergency-only fallback when pidfd_open or poll fails (EMFILE/ENOSYS). */
+    struct timespec ts = {0, 10000000};
+    nanosleep(&ts, NULL);
 }
 static int zs_child(char *const argv[], int lockfd, int timeout, char *out,
     int outcap, char *err, int errcap) {
@@ -113,22 +127,21 @@ static int zs_child(char *const argv[], int lockfd, int timeout, char *out,
         if(!owned)return 125;
         /* The child has not been reaped. Its process group cannot be reused.
            Stop it even if the leader exited while another writer held a pipe. */
+        int pidfd=(int)syscall(SYS_pidfd_open,pid,0);
         zs_kill(pid,SIGTERM);
         int64_t now=zs_now();
-        if(now>=0){
+        if(!done && now>=0){
             int64_t end=now+500;
             while((now=zs_now())>=0 && now<end){
-                if(!done){
-                    siginfo_t info;
-                    memset(&info,0,sizeof(info));
-                    if(waitid(P_PID,pid,&info,WEXITED|WNOHANG|WNOWAIT)<0){
-                        if(errno!=EINTR)break;
-                    } else if(info.si_pid==pid){
-                        done=1;
-                        break;
-                    }
+                siginfo_t info;
+                memset(&info,0,sizeof(info));
+                if(waitid(P_PID,pid,&info,WEXITED|WNOHANG|WNOWAIT)<0){
+                    if(errno!=EINTR)break;
+                } else if(info.si_pid==pid){
+                    done=1;
+                    break;
                 }
-                struct timespec ts={0,20000000};nanosleep(&ts,NULL);
+                zs_wait_exit(pidfd,end);
             }
         }
         zs_kill(pid,SIGKILL);
@@ -136,11 +149,12 @@ static int zs_child(char *const argv[], int lockfd, int timeout, char *out,
         int64_t end=now>=0 ? now+1000 : 0;
         for(;;){
             pid_t r=waitpid(pid,&status,WNOHANG);
-            if(r==pid)return 124;
+            if(r==pid){ if(pidfd>=0)close(pidfd); return 124; }
             if(r<0 && errno!=EINTR)break;
             if(now<0 || (now=zs_now())<0 || now>=end)break;
-            struct timespec ts={0,20000000};nanosleep(&ts,NULL);
+            zs_wait_exit(pidfd,end);
         }
+        if(pidfd>=0)close(pidfd);
         return 125;
     }
     pid_t reaped;

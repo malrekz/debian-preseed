@@ -38,6 +38,14 @@ proc webappSelfTest*(): bool =
   let desktopWithIcon = projection(r, true)
   if "Icon=local.webapp.mail\n" notin desktopWithIcon:
     return false
+  let spacedRecord = parseRecord("""return {id="project-mail", name="Project Mail",
+    url="https://example.com/", profile="persistent"}""", "project-mail")
+  let spacedDesktop = projection(spacedRecord)
+  if "Name=Project Mail\n" notin spacedDesktop or "Name=Project\\sMail\n" in spacedDesktop:
+    return false
+  if desktopText("  Lead Trail ") != "\\s Lead Trail\\s" or
+      desktopText("A\\B\tC\nD") != "A\\\\B\\tC\\nD":
+    return false
   for id in ["", "A", "-a", "foo-", "foo/bar", "foo.bar", "defaults", repeat('a',65)]:
     if validId(id): return false
   for invalidUrl in ["file:///etc/passwd","https://user:pass@example.com/","https://127.1/",

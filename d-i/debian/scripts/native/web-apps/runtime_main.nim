@@ -110,10 +110,10 @@ proc permissionCb(originRaw, featureRaw: cstring; data: pointer): cint {.cdecl, 
     # 1. Root-administrator policy denials are strictly unoverridable
     if feature in st.request.policyDeniedPermissions: return 0
     # 2. Explicit per-origin override or remembered persistent grant takes precedence over app default
-    if origin.len > 0 and st.originCache.hasKey(origin):
-      let row = st.originCache[origin]
-      if row.hasKey(feature):
-        return decisionCode(row[feature])
+    if origin.len > 0:
+      st.originCache.withValue(origin, row):
+        if row[].hasKey(feature):
+          return decisionCode(row[][feature])
     # 3. App-wide default permission
     let defaultDec = st.request.permissions.getOrDefault(feature, "deny")
     decisionCode(defaultDec)
@@ -221,8 +221,54 @@ proc main(): int =
   )
   int(engineRunRaw(addr cfg))
 
+proc matchesPrefixCI(s: string; pos: int; prefix: string): bool =
+  if pos + prefix.len > s.len: return false
+  for k in 0 ..< prefix.len:
+    var c = s[pos + k]
+    if c in {'A'..'Z'}: c = chr(ord(c) + 32)
+    if c != prefix[k]: return false
+  true
+
+proc redactLogLine(line: string): string =
+  result = newStringOfCap(min(line.len, 240))
+  var i = 0
+  let n = min(line.len, 240)
+  while i < n:
+    var headerHit = false
+    for hdr in ["authorization:", "cookie:", "set-cookie:"]:
+      if matchesPrefixCI(line, i, hdr):
+        result.add(hdr & " [REDACTED]")
+        headerHit = true
+        break
+    if headerHit: break
+    let isHttps = matchesPrefixCI(line, i, "https://")
+    if isHttps or matchesPrefixCI(line, i, "http://"):
+      result.add("[REDACTED-URL]")
+      var j = i + (if isHttps: 8 else: 7)
+      while j < n and line[j] notin {' ', '\t', '"', '\'', ')', ']', '>'}:
+        inc j
+      i = j
+      continue
+    var matched = false
+    for prefix in ["token=", "access_token=", "refresh_token=", "password=", "secret=", "bearer "]:
+      if matchesPrefixCI(line, i, prefix):
+        result.add(prefix & "[REDACTED]")
+        var j = i + prefix.len
+        while j < n and line[j] notin {' ', '\t', '&', ';', '"', '\'', ',', '}', ']'}:
+          inc j
+        i = j
+        matched = true
+        break
+    if matched: continue
+    let ch = line[i]
+    if ord(ch) >= 32 and ord(ch) != 127:
+      result.add(ch)
+    else:
+      result.add(' ')
+    inc i
+
 try:
   quit(main())
-except CatchableError:
-  stderr.writeLine("labwc-webapp-runtime: admitted payload rejected")
+except CatchableError as exc:
+  stderr.writeLine("labwc-webapp-runtime: admitted payload rejected: " & redactLogLine(exc.msg))
   quit(64)

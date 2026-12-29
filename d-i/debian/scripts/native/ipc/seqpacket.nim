@@ -32,8 +32,9 @@ static int mv_connect(uint32_t owner_uid, uint32_t owner_gid, const char *run, c
     if (fd < 0) return -1;
     struct sockaddr_un endpoint = {0};
     endpoint.sun_family = AF_UNIX;
-    if (strlen(path) >= sizeof endpoint.sun_path) goto fail;
-    memcpy(endpoint.sun_path, path, strlen(path)+1);
+    size_t path_len = strlen(path);
+    if (path_len >= sizeof endpoint.sun_path) goto fail;
+    memcpy(endpoint.sun_path, path, path_len + 1);
     if (connect(fd, (struct sockaddr*)&endpoint, sizeof endpoint)) {
         if (errno != EINPROGRESS || installer_native_wait_fd_cancel(fd,POLLOUT,deadline,cancel,count)) goto fail;
         int error = 0; socklen_t len = sizeof error;
@@ -110,7 +111,7 @@ proc cancellationAddress(cancel: openArray[cint]): pointer =
     result = cast[pointer](unsafeAddr cancel[0])
 
 proc connectBroker*(anchor, run, parent, endpoint: cstring; deadline: int64;
-                    cancel: seq[cint] = @[]): cint =
+                    cancel: openArray[cint] = []): cint =
   if remainingMillis(deadline) <= 0: return -1
   var uid, gid: uint32
   if not systemOwnerIds(anchor, uid, gid): return -1
@@ -118,13 +119,13 @@ proc connectBroker*(anchor, run, parent, endpoint: cstring; deadline: int64;
              cancellationAddress(cancel), csize_t(cancel.len))
 
 proc sendRight*(fd, right: cint; data: cstring; size: csize_t; deadline: int64;
-                cancel: seq[cint] = @[]): cint =
+                cancel: openArray[cint] = []): cint =
   if remainingMillis(deadline) <= 0: return -1
   sendRaw(fd, right, data, size, deadline,
           cancellationAddress(cancel), csize_t(cancel.len))
 
 proc receivePacket*(fd: cint; output: pointer; cap: csize_t; deadline: int64;
-                    cancel: seq[cint] = @[]): cint =
+                    cancel: openArray[cint] = []): cint =
   if remainingMillis(deadline) <= 0: return -1
   receiveRaw(fd, output, cap, deadline,
              cancellationAddress(cancel), csize_t(cancel.len))

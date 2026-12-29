@@ -867,18 +867,24 @@ proc queryLiveInstances*(runtimeDir: string; uid: uint32; idFilter = "";
   let label = if requireSupervisorLabel: "labwc-webapp-supervisor (enforce)" else: ""
   const batchMax = 32
   const stride = maxControlFrame + 1
+  let allocLen = min(batchMax, candidates.len)
+  var paths = newSeqOfCap[string](allocLen)
+  var respBuf = newString(allocLen * stride)
+  var respLens = newSeq[cint](allocLen)
   var offset = 0
   while offset < candidates.len:
     let batchLen = min(batchMax, candidates.len - offset)
-    var paths = newSeq[string](batchLen)
-    for i in 0..<batchLen: paths[i] = candidates[offset + i].sock
-    let cpaths = allocCStringArray(paths)
-    var respBuf = newString(batchLen * stride)
-    var respLens = newSeq[cint](batchLen)
-    let rc = probeBatchRaw(cpaths, cint(batchLen), uid, label.cstring, req.cstring,
-      csize_t(req.len), addr respBuf[0], csize_t(stride), addr respLens[0], 400,
-      (if reapDeadSockets: 1.cint else: 0.cint))
-    deallocCStringArray(cpaths)
+    paths.setLen(batchLen)
+    for i in 0..<batchLen:
+      paths[i] = candidates[offset + i].sock
+      respLens[i] = 0
+    var rc: cint = -1
+    block:
+      let cpaths = allocCStringArray(paths)
+      defer: deallocCStringArray(cpaths)
+      rc = probeBatchRaw(cpaths, cint(batchLen), uid, label.cstring, req.cstring,
+        csize_t(req.len), addr respBuf[0], csize_t(stride), addr respLens[0], 400,
+        (if reapDeadSockets: 1.cint else: 0.cint))
     if rc == 0:
       for i in 0..<batchLen:
         let n = int(respLens[i])

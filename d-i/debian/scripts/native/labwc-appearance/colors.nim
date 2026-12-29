@@ -64,9 +64,14 @@ proc allDigits(value: string): bool =
     if ch notin Digits: return false
   return true
 
-proc hexColor(value: string; hash: bool; lengths: openArray[int]): bool =
+func hexLenMask(lengths: openArray[int]): uint32 {.compileTime.} =
+  for n in lengths:
+    result = result or (1'u32 shl n)
+
+proc hexColor(value: string; hash: bool; mask: uint32): bool =
   let offset = if hash: 1 else: 0
-  if value.len <= offset or value.len - offset notin lengths:
+  let digits = value.len - offset
+  if digits <= 0 or digits > 31 or (mask and (1'u32 shl digits)) == 0'u32:
     return false
   if hash and value[0] != '#': return false
   for i in offset ..< value.len:
@@ -121,8 +126,8 @@ proc gtkExpression(value: string): bool =
 proc gtkColor(value: string; grammar: Grammar): bool =
   if value[0] == '#':
     if grammar == gGtk3:
-      return hexColor(value, true, [3, 6, 9, 12])
-    return hexColor(value, true, [3, 4, 6, 8, 9, 12, 16])
+      return hexColor(value, true, static(hexLenMask([3, 6, 9, 12])))
+    return hexColor(value, true, static(hexLenMask([3, 4, 6, 8, 9, 12, 16])))
   if value[0] == '@':
     return value.len > 1 and namedColor(value[1 .. ^1], true, true)
   return namedColor(value, true, true) or gtkExpression(value)
@@ -136,7 +141,7 @@ proc kittyColor(value: string): bool =
       return false
     base = value[0 ..< separator]
   if base[0] == '#':
-    return hexColor(base, true, [3, 6, 9, 12])
+    return hexColor(base, true, static(hexLenMask([3, 6, 9, 12])))
   if base.startsWith("rgb:") or base.startsWith("rgbi:"):
     let integer = base.startsWith("rgb:")
     let first = if integer: 4 else: 5
@@ -145,7 +150,7 @@ proc kittyColor(value: string): bool =
     if parts.len != 3: return false
     for part in parts:
       if integer:
-        if not hexColor(part, false, [1, 2, 3, 4]): return false
+        if not hexColor(part, false, static(hexLenMask([1, 2, 3, 4]))): return false
       else:
         let dot = part.find('.')
         if dot < 0:
@@ -163,16 +168,16 @@ proc lexicallyValid*(grammar: Grammar; value: string): bool =
     if ord(ch) < 32 or ord(ch) == 127: return false
   case grammar
   of gGtk3, gGtk4: gtkColor(value, grammar)
-  of gPango: hexColor(value, true, [3, 6, 9, 12]) or namedColor(value, false, false)
-  of gQt: hexColor(value, true, [3, 6, 8, 9, 12]) or namedColor(value, true, false)
-  of gMako: hexColor(value, true, [6, 8])
+  of gPango: hexColor(value, true, static(hexLenMask([3, 6, 9, 12]))) or namedColor(value, false, false)
+  of gQt: hexColor(value, true, static(hexLenMask([3, 6, 8, 9, 12]))) or namedColor(value, true, false)
+  of gMako: hexColor(value, true, static(hexLenMask([6, 8])))
   of gMakoProgress:
-    value.startsWith("over ") and value.len > 5 and hexColor(value[5 .. ^1], true, [6, 8])
-  of gFuzzel, gSwaylockRgba: hexColor(value, false, [8])
-  of gFoot, gSwaylockRgb: hexColor(value, false, [6])
+    value.startsWith("over ") and value.len > 5 and hexColor(value[5 .. ^1], true, static(hexLenMask([6, 8])))
+  of gFuzzel, gSwaylockRgba: hexColor(value, false, static(hexLenMask([8])))
+  of gFoot, gSwaylockRgb: hexColor(value, false, static(hexLenMask([6])))
   of gKitty: kittyColor(value)
   of gAlpha, gDecimal: unitNumber(value)
-  of gLabwcMenu: hexColor(value, true, [6])
+  of gLabwcMenu: hexColor(value, true, static(hexLenMask([6])))
   of gGtk3StatusAnim: value in ["none", "waybar-status-outline-cycle"]
   of gGtk3ButtonAnim: value in ["none", "waybar-button-outline-cycle"]
   of gGtk3ClockAnim: value in ["none", "waybar-clock-outline-cycle"]

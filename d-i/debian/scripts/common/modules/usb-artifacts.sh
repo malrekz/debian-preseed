@@ -244,7 +244,7 @@ installer_usb_artifact_secrets_prepare() (
 
   secrets_rel=${USB_ARTIFACT_SECRETS_PATH:-}
   if [ -z "$secrets_rel" ]; then
-    case "${INSTALLER_TARGET_FAMILY:-${STORAGE_FAMILY:-}}" in
+    case "${INSTALLER_HOST_VARIANT:-}" in
       server) secrets_rel='preseed/server/secrets' ;;
       *) secrets_rel='preseed/desktop/secrets' ;;
     esac
@@ -398,6 +398,161 @@ usb_snapshot_mount_source() {
 
 usb_snapshot_meta_value() {
   awk -F= -v k="$2" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$1" 2>/dev/null
+}
+
+usb_snapshot_cpu_isa_flags() {
+  cpuinfo_path=${INSTALLER_CPUINFO_FILE:-/proc/cpuinfo}
+  [ -r "$cpuinfo_path" ] || { printf 'unknown\n'; return 0; }
+  LC_ALL=C awk -F: '
+    $1 ~ /^flags[ \t]*$/ {
+      n = split($2, f, /[ \t]+/)
+      for (i = 1; i <= n; i++) has[f[i]] = 1
+      if (has["avx512f"]) print "avx512"
+      else if (has["avx2"]) print "avx2"
+      else if (has["sse4_2"]) print "sse4_2"
+      else print "baseline"
+      found = 1
+      exit
+    }
+    END { if (!found) print "unknown" }
+  ' "$cpuinfo_path" 2>/dev/null
+}
+
+usb_snapshot_cpu_isa_rank() {
+  case "$1" in
+    baseline) printf '0\n' ;;
+    sse4_2|x86-64-v2|portable) printf '1\n' ;;
+    avx2) printf '2\n' ;;
+    avx512) printf '3\n' ;;
+    *) printf -- '-1\n' ;;
+  esac
+}
+
+usb_snapshot_cpu_isa_compatible() {
+  snap_isa=$1
+  host_isa=${2:-$(usb_snapshot_cpu_isa_flags)}
+  [ -n "$snap_isa" ] && [ "$snap_isa" != unknown ] || return 0
+  [ -n "$host_isa" ] && [ "$host_isa" != unknown ] || return 0
+  snap_rank=$(usb_snapshot_cpu_isa_rank "$snap_isa")
+  host_rank=$(usb_snapshot_cpu_isa_rank "$host_isa")
+  [ "$snap_rank" -ge 0 ] && [ "$host_rank" -ge 0 ] || return 0
+  [ "$host_rank" -ge "$snap_rank" ]
+}
+
+usb_snapshot_archive_nonempty() {
+  cand=$(usb_snapshot_find_archive "$1") || return 1
+  [ -s "$cand" ]
+}
+
+usb_snapshot_di_decompressor_available() {
+  case "$1" in
+    zstd) command -v zstd >/dev/null 2>&1 ;;
+    gz) command -v gzip >/dev/null 2>&1 ;;
+    none|'') return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+usb_snapshot_archive_di_ready() {
+  cand=$(usb_snapshot_find_archive "$1") || return 1
+  [ -s "$cand" ] || return 1
+  case "$cand" in
+    *.zst) usb_snapshot_di_decompressor_available zstd ;;
+    *.gz) usb_snapshot_di_decompressor_available gz ;;
+    *) return 0 ;;
+  esac
+}
+
+# Pre-flight validation BEFORE touching or unmounting /target.
+# Verifies snapshot.ready, snapshot.meta (FORMAT=2, FAMILY, SUITE, ARCH,
+# CPU_ISA_FLAGS, CRYPTO_LUKS2_*), d-i decompressor availability, and required non-empty archives.
+usb_snapshot_validate_restorable() {
+  v_snap_dir=$1
+  v_family=$2
+  v_meta="$v_snap_dir/snapshot.meta"
+
+  if [ ! -f "$v_snap_dir/snapshot.ready" ] || [ -L "$v_snap_dir/snapshot.ready" ] ||
+     [ ! -f "$v_meta" ] || [ -L "$v_meta" ]; then
+    installer_warn "USB snapshot preflight failed: missing snapshot.ready or snapshot.meta" || :
+    return 1
+  fi
+  v_format=$(usb_snapshot_meta_value "$v_meta" FORMAT)
+  if [ "$v_format" != 2 ]; then
+    installer_warn "USB snapshot preflight failed: unsupported FORMAT=${v_format:-missing} (expected 2)" || :
+    return 1
+  fi
+  v_snap_family=$(usb_snapshot_meta_value "$v_meta" FAMILY)
+  if [ "$v_snap_family" != "$v_family" ]; then
+    installer_warn "USB snapshot preflight failed: family mismatch (snapshot=${v_snap_family:-missing}, target=${v_family})" || :
+    return 1
+  fi
+  v_snap_suite=$(usb_snapshot_meta_value "$v_meta" SUITE)
+  if [ -n "$v_snap_suite" ] && [ "$v_snap_suite" != unknown ] &&
+     [ -n "${INSTALLER_SUITE:-}" ] && [ "$v_snap_suite" != "$INSTALLER_SUITE" ]; then
+    installer_warn "USB snapshot preflight failed: suite mismatch (snapshot=${v_snap_suite}, target=${INSTALLER_SUITE})" || :
+    return 1
+  fi
+  v_snap_arch=$(usb_snapshot_meta_value "$v_meta" ARCH)
+  v_target_arch=${INSTALLER_ARCH_CLASS:-amd64}
+  if [ -n "$v_snap_arch" ] && [ "$v_snap_arch" != "$v_target_arch" ]; then
+    installer_warn "USB snapshot preflight failed: arch mismatch (snapshot=${v_snap_arch}, target=${v_target_arch})" || :
+    return 1
+  fi
+  v_snap_isa=$(usb_snapshot_meta_value "$v_meta" CPU_ISA_FLAGS)
+  v_host_isa=$(usb_snapshot_cpu_isa_flags)
+  if ! usb_snapshot_cpu_isa_compatible "$v_snap_isa" "$v_host_isa"; then
+    installer_warn "USB snapshot preflight failed: CPU ISA incompatible (snapshot=${v_snap_isa}, target=${v_host_isa})" || :
+    return 1
+  fi
+  v_snap_luks_root=$(usb_snapshot_meta_value "$v_meta" CRYPTO_LUKS2_ROOT)
+  v_target_luks_root=${CRYPTO_LUKS2_ROOT:-false}
+  if [ -n "$v_snap_luks_root" ] && [ "$v_snap_luks_root" != "$v_target_luks_root" ]; then
+    installer_warn "USB snapshot preflight failed: root LUKS2 policy mismatch (snapshot=${v_snap_luks_root}, target=${v_target_luks_root})" || :
+    return 1
+  fi
+  v_snap_luks_home=$(usb_snapshot_meta_value "$v_meta" CRYPTO_LUKS2_HOME)
+  v_target_luks_home=${CRYPTO_LUKS2_HOME:-false}
+  if [ -n "$v_snap_luks_home" ] && [ "$v_snap_luks_home" != "$v_target_luks_home" ]; then
+    installer_warn "USB snapshot preflight failed: home LUKS2 policy mismatch (snapshot=${v_snap_luks_home}, target=${v_target_luks_home})" || :
+    return 1
+  fi
+  v_root_codec=$(usb_snapshot_meta_value "$v_meta" ROOT_COMPRESS)
+  if ! usb_snapshot_di_decompressor_available "$v_root_codec"; then
+    installer_warn "USB snapshot preflight failed: d-i decompressor unavailable for ROOT_COMPRESS=${v_root_codec}" || :
+    return 1
+  fi
+
+  if [ "$v_family" = btrfs ]; then
+    for req_stream in \
+      "$v_snap_dir/btrfs/root/@.btrfs" \
+      "$v_snap_dir/btrfs/home/@home.btrfs" \
+      "$v_snap_dir/btrfs/opt/@opt.btrfs"
+    do
+      if ! usb_snapshot_archive_di_ready "$req_stream"; then
+        installer_warn "USB snapshot preflight failed: missing, empty, or undecompressible Btrfs artifact ${req_stream##*/}" || :
+        return 1
+      fi
+    done
+    if ! usb_snapshot_archive_nonempty "$v_snap_dir/partitions/boot.tar"; then
+      installer_warn "USB snapshot preflight failed: missing or empty required Btrfs artifact boot.tar" || :
+      return 1
+    fi
+  else
+    if ! usb_snapshot_archive_di_ready "$v_snap_dir/partitions/root.tar"; then
+      installer_warn "USB snapshot preflight failed: missing, empty, or undecompressible F2FS artifact root.tar" || :
+      return 1
+    fi
+    if ! usb_snapshot_archive_nonempty "$v_snap_dir/partitions/boot.tar"; then
+      installer_warn "USB snapshot preflight failed: missing or empty required F2FS artifact boot.tar" || :
+      return 1
+    fi
+    v_has_home=$(usb_snapshot_meta_value "$v_meta" HAS_HOME_PART)
+    if [ "$v_has_home" = true ] && ! usb_snapshot_archive_nonempty "$v_snap_dir/partitions/home.tar"; then
+      installer_warn "USB snapshot preflight failed: missing or empty required F2FS artifact home.tar" || :
+      return 1
+    fi
+  fi
+  return 0
 }
 
 # Tier-1 compressor: MUST be decompressible inside the d-i initrd BEFORE /target
@@ -645,12 +800,12 @@ while stack:
         if root == '/' and cpath in skip_dirs:
             continue
         try:
-            st = os.lstat(cpath)
+            if child.is_symlink():
+                continue
+            st = child.stat(follow_symlinks=False)
         except OSError:
             continue
         if st.st_dev != root_dev:
-            continue
-        if stat.S_ISLNK(st.st_mode):
             continue
         item = inspect(cpath, st)
         if item is not None:
@@ -779,8 +934,8 @@ usb_snapshot_btrfs_delete_subvol() {
 
 # Stream-archive one partition from inside target chroot (or d-i fallback)
 # directly into a compressed archive file on the USB staging directory.
-# mode="di-safe": BusyBox-tar-compatible PAX without --sparse/--xattrs (for F2FS /).
-# mode="full":    GNU tar with --xattrs --xattrs-include='*' --acls --sparse.
+# mode="di-safe": BusyBox-tar-compatible GNU format without --sparse/--xattrs (for F2FS /).
+# mode="full":    GNU tar PAX with --xattrs --xattrs-include='*' --acls --sparse.
 usb_snapshot_tar_capture() {
   mode=$1
   codec=$2
@@ -806,7 +961,7 @@ usb_snapshot_tar_capture() {
     else
       (
         chroot "$target_dir" /usr/bin/tar \
-          --format=pax --numeric-owner --one-file-system \
+          --format=gnu --numeric-owner --one-file-system \
           -cf - -C "$inside_dir" "$@" .
         rc=$?
         printf '%s\n' "$rc" >"$rc_file"
@@ -837,8 +992,16 @@ usb_snapshot_tar_restore() {
   inside_dir=$3
   archive_base=$4
   rc_file=$5
+  required=${6:-false}
 
-  archive=$(usb_snapshot_find_archive "$archive_base") || return 0
+  if ! archive=$(usb_snapshot_find_archive "$archive_base"); then
+    [ "$required" = true ] && return 1
+    return 0
+  fi
+  if [ ! -s "$archive" ]; then
+    [ "$required" = true ] && return 1
+    return 0
+  fi
   host_dst="${target_dir}${inside_dir}"
   [ "$inside_dir" = / ] && host_dst="$target_dir"
   mkdir -p "$host_dst"
@@ -917,16 +1080,28 @@ installer_usb_snapshot_capture() (
       btrfs subvolume delete "$active_snap" >/dev/null 2>&1 || :
     fi
     if [ "$top_mounted" = true ]; then
-      umount "$top_mnt" >/dev/null 2>&1 || :
+      if umount "$top_mnt" >/dev/null 2>&1; then
+        top_mounted=false
+      else
+        installer_error "failed to unmount Btrfs top-level mountpoint ${top_mnt}; retaining work directory to prevent data loss" || :
+        [ "$status" -ne 0 ] || status=76
+      fi
     fi
     if [ -n "$stage_dest" ] && [ -d "$stage_dest" ]; then
       rm -rf "$stage_dest" >/dev/null 2>&1 || :
     fi
     if [ "$usb_mounted" = true ]; then
       sync || :
-      umount "$usb_mnt" >/dev/null 2>&1 || :
+      if umount "$usb_mnt" >/dev/null 2>&1; then
+        usb_mounted=false
+      else
+        installer_error "failed to unmount USB snapshot mountpoint ${usb_mnt}; retaining work directory to prevent data loss" || :
+        [ "$status" -ne 0 ] || status=76
+      fi
     fi
-    rm -rf "$work" >/dev/null 2>&1 || :
+    if [ "$top_mounted" = false ] && [ "$usb_mounted" = false ]; then
+      rm -rf "$work" >/dev/null 2>&1 || :
+    fi
     exit "$status"
   }
   trap cleanup_capture 0
@@ -956,7 +1131,7 @@ installer_usb_snapshot_capture() (
   replace_in_place=false
   if [ "$avail_kb" -lt "$required_kb" ]; then
     if [ $((avail_kb + existing_kb)) -ge "$required_kb" ] && [ -d "$dest" ]; then
-      installer_info "USB partition has space for one snapshot copy (avail=${avail_kb}KiB, existing=${existing_kb}KiB, need~${required_kb}KiB); replacing prior snapshot" || :
+      installer_warn "USB partition only fits one snapshot copy (avail=${avail_kb}KiB, existing=${existing_kb}KiB, need~${required_kb}KiB); removing prior snapshot at ${dest} before capture" || :
       replace_in_place=true
     else
       installer_warn "insufficient free space on ${usb_part} for snapshot (avail=${avail_kb}KiB, need~${required_kb}KiB); preserving any prior snapshot" || :
@@ -974,6 +1149,8 @@ installer_usb_snapshot_capture() (
   syncthing_subvol=false
   has_home_part=false
   has_pool_part=false
+  has_data_part=false
+  has_var_tmp_part=false
 
   usb_send_btrfs_group() {
     grp_dev=$1
@@ -1034,6 +1211,7 @@ installer_usb_snapshot_capture() (
         --exclude=./efi --exclude='./efi/*'
     fi
     if [ -d "$target/data" ] && installer_mounts_has_mountpoint "$target/data"; then
+      has_data_part=true
       usb_snapshot_tar_capture full "$part_codec" "$target" /data "$stage_dest/partitions/data.tar${part_ext}" "$pipe_rc" \
         --exclude=./run --exclude='./run/*'
     fi
@@ -1042,13 +1220,14 @@ installer_usb_snapshot_capture() (
       usb_snapshot_tar_capture full "$part_codec" "$target" /pool "$stage_dest/partitions/pool.tar${part_ext}" "$pipe_rc"
     fi
     if [ -d "$target/var/tmp" ] && installer_mounts_has_mountpoint "$target/var/tmp"; then
+      has_var_tmp_part=true
       usb_snapshot_tar_capture full "$part_codec" "$target" /var/tmp "$stage_dest/partitions/var_tmp.tar${part_ext}" "$pipe_rc" \
         --exclude='./.installer-*'
     fi
   else
     # F2FS profile capture (no subvolumes):
     # Stage 1 captures F2FS xattrs/ACLs/capabilities/inode-flags separately into
-    # root.xattrs.json and streams / as a BusyBox-d-i-safe compressed PAX tar.
+    # root.xattrs.json and streams / as a BusyBox-d-i-safe compressed GNU tar.
     # Stage 2 captures separately mounted /home (with F2FS inode flags), /pool,
     # and /boot using full GNU tar + target zstd compression.
     usb_snapshot_f2fs_xattrs_capture "$target" / "$stage_dest/partitions/root.xattrs.json"
@@ -1077,6 +1256,10 @@ installer_usb_snapshot_capture() (
   fi
 
   created_utc=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf unknown)
+  cpu_isa_flags=$(usb_snapshot_cpu_isa_flags)
+  if [ "${NATIVE_PORTABLE_ISA:-0}" = 1 ]; then
+    cpu_isa_flags=sse4_2
+  fi
   {
     printf 'FORMAT=2\n'
     printf 'FAMILY=%s\n' "$family"
@@ -1087,6 +1270,11 @@ installer_usb_snapshot_capture() (
     printf 'PART_COMPRESS=%s\n' "$part_codec"
     printf 'HAS_HOME_PART=%s\n' "$has_home_part"
     printf 'HAS_POOL_PART=%s\n' "$has_pool_part"
+    printf 'HAS_DATA_PART=%s\n' "$has_data_part"
+    printf 'HAS_VAR_TMP_PART=%s\n' "$has_var_tmp_part"
+    printf 'CRYPTO_LUKS2_ROOT=%s\n' "${CRYPTO_LUKS2_ROOT:-false}"
+    printf 'CRYPTO_LUKS2_HOME=%s\n' "${CRYPTO_LUKS2_HOME:-false}"
+    printf 'CPU_ISA_FLAGS=%s\n' "$cpu_isa_flags"
     printf 'SYNCTHING_SUBVOL=%s\n' "$syncthing_subvol"
     printf 'CREATED_UTC=%s\n' "$created_utc"
   } >"$stage_dest/snapshot.meta"
@@ -1163,12 +1351,24 @@ installer_usb_snapshot_try_restore() (
     trap - 0
     trap '' HUP INT TERM
     if [ "$top_mounted" = true ]; then
-      umount "$top_mnt" >/dev/null 2>&1 || :
+      if umount "$top_mnt" >/dev/null 2>&1; then
+        top_mounted=false
+      else
+        installer_error "failed to unmount Btrfs top-level mountpoint ${top_mnt}; retaining work directory to prevent data loss" || :
+        [ "$status" -ne 0 ] || status=76
+      fi
     fi
     if [ "$usb_mounted" = true ]; then
-      umount "$usb_mnt" >/dev/null 2>&1 || :
+      if umount "$usb_mnt" >/dev/null 2>&1; then
+        usb_mounted=false
+      else
+        installer_error "failed to unmount USB snapshot mountpoint ${usb_mnt}; retaining work directory to prevent data loss" || :
+        [ "$status" -ne 0 ] || status=76
+      fi
     fi
-    rm -rf "$work" >/dev/null 2>&1 || :
+    if [ "$top_mounted" = false ] && [ "$usb_mounted" = false ]; then
+      rm -rf "$work" >/dev/null 2>&1 || :
+    fi
     exit "$status"
   }
   trap cleanup_restore 0
@@ -1181,21 +1381,15 @@ installer_usb_snapshot_try_restore() (
   usb_mounted=true
 
   snap_dir="$usb_mnt/$snap_rel"
-  if [ ! -f "$snap_dir/snapshot.ready" ] || [ -L "$snap_dir/snapshot.ready" ] ||
-     [ ! -f "$snap_dir/snapshot.meta" ] || [ -L "$snap_dir/snapshot.meta" ]; then
-    installer_info "no matching snapshot at ${snap_rel}; continuing normal installation" || :
+  if ! usb_snapshot_validate_restorable "$snap_dir" "$family"; then
+    installer_warn "USB snapshot at ${snap_rel} cannot be restored; falling back to normal installation" || :
     exit 0
   fi
-  if ! grep -Fqx "FAMILY=$family" "$snap_dir/snapshot.meta"; then
-    installer_info "snapshot family mismatch at ${snap_rel} (expected ${family}); continuing normal installation" || :
-    exit 0
-  fi
-  snap_suite=$(usb_snapshot_meta_value "$snap_dir/snapshot.meta" SUITE)
-  if [ -n "$snap_suite" ] && [ "$snap_suite" != unknown ] &&
-     [ -n "${INSTALLER_SUITE:-}" ] && [ "$snap_suite" != "$INSTALLER_SUITE" ]; then
-    installer_info "snapshot suite mismatch at ${snap_rel} (snapshot=${snap_suite}, target=${INSTALLER_SUITE}); continuing normal installation" || :
-    exit 0
-  fi
+
+  snap_has_home=$(usb_snapshot_meta_value "$snap_dir/snapshot.meta" HAS_HOME_PART)
+  snap_has_pool=$(usb_snapshot_meta_value "$snap_dir/snapshot.meta" HAS_POOL_PART)
+  snap_has_data=$(usb_snapshot_meta_value "$snap_dir/snapshot.meta" HAS_DATA_PART)
+  snap_has_var_tmp=$(usb_snapshot_meta_value "$snap_dir/snapshot.meta" HAS_VAR_TMP_PART)
 
   installer_info "restoring USB snapshot from ${usb_part}:${snap_rel} (family=${family})" || :
 
@@ -1209,10 +1403,16 @@ installer_usb_snapshot_try_restore() (
   usb_recv_btrfs_group() {
     grp_dev=$1
     grp_name=$2
+    grp_required=${3:-true}
     grp_dir="$snap_dir/btrfs/$grp_name"
-    [ -n "$grp_dev" ] && [ -b "$grp_dev" ] && [ -d "$grp_dir" ] || return 0
+    if [ -z "$grp_dev" ] || [ ! -b "$grp_dev" ] || [ ! -d "$grp_dir" ]; then
+      [ "$grp_required" = true ] && return 1
+      return 0
+    fi
     mount -t btrfs -o rw,noatime,nodev,nosuid,noexec,subvolid=5 "$grp_dev" "$top_mnt" || return 1
     top_mounted=true
+    received_count=0
+    root_received=false
     for stream in "$grp_dir"/*.btrfs.zst "$grp_dir"/*.btrfs.gz "$grp_dir"/*.btrfs; do
       [ -f "$stream" ] && [ ! -L "$stream" ] || continue
       leaf=${stream##*/}
@@ -1245,7 +1445,17 @@ installer_usb_snapshot_try_restore() (
       [ "$cons_rc" -eq 0 ] && [ "$prod_rc" = 0 ] || return 1
       btrfs subvolume snapshot "$top_mnt/.usb-snap-$sub" "$top_mnt/$sub" || return 1
       btrfs subvolume delete "$top_mnt/.usb-snap-$sub" || return 1
+      received_count=$((received_count + 1))
+      if [ "$sub" = @ ]; then
+        root_received=true
+      fi
     done
+    if [ "$grp_required" = true ] && [ "$received_count" -eq 0 ]; then
+      return 1
+    fi
+    if [ "$grp_name" = root ] && [ "$root_received" != true ]; then
+      return 1
+    fi
     # Ensure optional @home_syncthing exists if required by the target profile.
     if [ "$grp_name" = home ] && command -v layout_syncthing_home_enabled >/dev/null 2>&1 &&
        layout_syncthing_home_enabled && [ ! -d "$top_mnt/@home_syncthing" ]; then
@@ -1256,10 +1466,19 @@ installer_usb_snapshot_try_restore() (
   }
 
   if [ "$family" = btrfs ]; then
+    # Capture live mounted Btrfs devices BEFORE unmounting /target (transparently
+    # resolves dm-crypt mappers on LUKS2 installs as well as plain partitions).
+    live_root_dev=$(usb_snapshot_mount_source "$target")
+    [ -n "$live_root_dev" ] || live_root_dev=${DEV_PART_ROOT:-}
+    live_home_dev=$(usb_snapshot_mount_source "$target${DIR_HOME:-/home}")
+    [ -n "$live_home_dev" ] || live_home_dev=${DEV_PART_HOME:-}
+    live_opt_dev=$(usb_snapshot_mount_source "$target${DIR_OPT:-/opt}")
+    [ -n "$live_opt_dev" ] || live_opt_dev=${DEV_PART_OPT:-}
+
     usb_snapshot_unmount_tree "$target"
-    usb_recv_btrfs_group "${DEV_PART_ROOT:-}" root
-    usb_recv_btrfs_group "${DEV_PART_HOME:-}" home
-    usb_recv_btrfs_group "${DEV_PART_OPT:-}" opt
+    usb_recv_btrfs_group "$live_root_dev" root true
+    usb_recv_btrfs_group "$live_home_dev" home true
+    usb_recv_btrfs_group "$live_opt_dev" opt true
 
     prep_dir "$target"
     mount_block_device "$DEV_PART_ROOT" "$target" btrfs "$MNT_BTRFS_ROOT_OPTS"
@@ -1287,24 +1506,24 @@ installer_usb_snapshot_try_restore() (
     prepare_install_volatile_dirs
 
     # Root @ is mounted, so target GNU tar + zstd can restore non-Btrfs tiers with full fidelity.
-    usb_snapshot_tar_restore target "$target" /boot "$snap_dir/partitions/boot.tar" "$pipe_rc"
-    usb_snapshot_tar_restore target "$target" /data "$snap_dir/partitions/data.tar" "$pipe_rc"
-    usb_snapshot_tar_restore target "$target" /pool "$snap_dir/partitions/pool.tar" "$pipe_rc"
-    usb_snapshot_tar_restore target "$target" /var/tmp "$snap_dir/partitions/var_tmp.tar" "$pipe_rc"
+    usb_snapshot_tar_restore target "$target" /boot "$snap_dir/partitions/boot.tar" "$pipe_rc" true
+    usb_snapshot_tar_restore target "$target" /data "$snap_dir/partitions/data.tar" "$pipe_rc" "${snap_has_data:-false}"
+    usb_snapshot_tar_restore target "$target" /pool "$snap_dir/partitions/pool.tar" "$pipe_rc" "${snap_has_pool:-false}"
+    usb_snapshot_tar_restore target "$target" /var/tmp "$snap_dir/partitions/var_tmp.tar" "$pipe_rc" "${snap_has_var_tmp:-false}"
     install -d -m 2755 "$target$DIR_VAR_LOG_JOURNAL"
   else
     # F2FS two-stage restore:
     # Stage 1: bootstrap-extract F2FS / using d-i decompressor + tar.
-    usb_snapshot_tar_restore di "$target" / "$snap_dir/partitions/root.tar" "$pipe_rc"
+    usb_snapshot_tar_restore di "$target" / "$snap_dir/partitions/root.tar" "$pipe_rc" true
     # Stage 2: replay security.capability, POSIX ACLs, xattrs, and F2FS inode flags on /.
     usb_snapshot_f2fs_xattrs_restore "$target" / "$snap_dir/partitions/root.xattrs.json"
     # Stage 3: extract secondary partitions via restored target GNU tar + zstd.
     # Extract home/pool archives whenever present in the snapshot (handles both
     # dedicated /home|/pool partitions and inline /home|/pool directories seamlessly).
-    usb_snapshot_tar_restore target "$target" /home "$snap_dir/partitions/home.tar" "$pipe_rc"
+    usb_snapshot_tar_restore target "$target" /home "$snap_dir/partitions/home.tar" "$pipe_rc" "${snap_has_home:-false}"
     usb_snapshot_f2fs_xattrs_restore "$target" /home "$snap_dir/partitions/home.xattrs.json"
-    usb_snapshot_tar_restore target "$target" /pool "$snap_dir/partitions/pool.tar" "$pipe_rc"
-    usb_snapshot_tar_restore target "$target" /boot "$snap_dir/partitions/boot.tar" "$pipe_rc"
+    usb_snapshot_tar_restore target "$target" /pool "$snap_dir/partitions/pool.tar" "$pipe_rc" "${snap_has_pool:-false}"
+    usb_snapshot_tar_restore target "$target" /boot "$snap_dir/partitions/boot.tar" "$pipe_rc" true
     install -d -m 2755 "$target${DIR_VAR_LOG_JOURNAL:-/var/log/journal}"
     if command -v f2fs_prepare_volatile_dirs >/dev/null 2>&1; then
       f2fs_prepare_volatile_dirs
@@ -1316,10 +1535,20 @@ installer_usb_snapshot_try_restore() (
   for etc_file in fstab fstab.layout-cache fstab.orig crypttab; do
     if [ -f "$fresh_etc/$etc_file" ]; then
       cp -f "$fresh_etc/$etc_file" "$target/etc/$etc_file"
-      chmod 0644 "$target/etc/$etc_file"
+      case "$etc_file" in
+        crypttab) chmod 0600 "$target/etc/$etc_file" ;;
+        *) chmod 0644 "$target/etc/$etc_file" ;;
+      esac
     fi
   done
   sync
+
+  # Assert restored OS root integrity before recording usb-snapshot.restored.
+  if [ ! -x "$target/bin/sh" ] || [ ! -d "$target/etc" ] || [ ! -f "$target/etc/fstab" ] ||
+     { [ ! -x "$target/usr/sbin/grub-install" ] && [ ! -x "$target/sbin/init" ] && [ ! -x "$target/lib/systemd/systemd" ]; }; then
+    installer_fatal "restored USB snapshot failed post-restore OS root integrity check under ${target}"
+    exit 1
+  fi
 
   {
     printf 'FAMILY=%s\n' "$family"
@@ -1332,6 +1561,285 @@ installer_usb_snapshot_try_restore() (
   usb_mounted=false
   installer_info "USB snapshot restored onto ${target} (family=${family}); marked ${state}/usb-snapshot.restored" || :
   exit 0
+)
+
+# Atomically rebind one single-quoted scalar assignment in a restored target
+# shell configuration file without executing captured config or requiring
+# BOOTSTRAP_PREPARED_SOURCE_ROOT.
+usb_snapshot_rebind_shell_var() (
+  set -eu
+  cfg=$1
+  key=$2
+  value=$3
+  mode=${4:-0600}
+  [ -f "$cfg" ] && [ ! -L "$cfg" ] || {
+    installer_fatal "unable to rebind missing or symlink target config: $cfg"
+    exit 1
+  }
+  if command -v installer_metadata_value >/dev/null 2>&1; then
+    [ "$(installer_metadata_value "$cfg" uid)" = 0 ] || {
+      installer_fatal "refusing to rebind non-root target config: $cfg"
+      exit 1
+    }
+  fi
+  case "$key" in
+    [A-Za-z_][A-Za-z0-9_]*) ;;
+    *) installer_fatal "invalid target config key: $key"; exit 1 ;;
+  esac
+  case "$value" in
+    *[!A-Za-z0-9_./:-]*)
+      installer_fatal "unsafe scalar value for ${key} in ${cfg}"
+      exit 1
+      ;;
+  esac
+  work=$(mktemp "${cfg}.rebind.XXXXXX") || exit 1
+  trap 'rm -f -- "$work"' 0
+  LC_ALL=C awk -v key="$key" -v val="$value" '
+    $0 ~ ("^" key "=") {
+      n++
+      printf "%s=\047%s\047\n", key, val
+      next
+    }
+    { print }
+    END { if (n != 1) exit 1 }
+  ' "$cfg" >"$work" || {
+    installer_fatal "failed to rebind ${key} in ${cfg}"
+    exit 1
+  }
+  chmod "$mode" "$work" || exit 1
+  mv -f "$work" "$cfg" || exit 1
+)
+
+# Rebind disk UUID device scalars in the restored /etc/default/grub-profiles
+# and regenerate /etc/grub.d/40_custom entries without requiring the
+# bootstrap-base template renderer (which is intentionally skipped on restore).
+usb_snapshot_rebind_grub_profiles() (
+  set -eu
+  ensure_target_grub_profile_mounts || exit 1
+  ensure_target_grubenv_ready || exit 1
+  ensure_target_bootable_kernel_pairs || exit 1
+  grub_root_device=$(installer_filesystem_device "${DEV_PART_ROOT}") || exit 1
+  grub_boot_path=$(grub_profile_filesystem_path "${DEV_PART_BOOT}") || exit 1
+  grub_efi_path=$(grub_profile_filesystem_path "${DEV_PART_EFI}") || exit 1
+  grub_root_path=$(grub_profile_filesystem_path "$grub_root_device") || exit 1
+  grub_rescue_uuid=$(installer_rescue_usb_search_uuid) || exit 1
+
+  profiles_cfg="${TARGET_ROOT}${DIR_ETC:-/etc}/default/grub-profiles"
+  usb_snapshot_rebind_shell_var "$profiles_cfg" dev_part_boot "$grub_boot_path" 0600
+  usb_snapshot_rebind_shell_var "$profiles_cfg" dev_part_root "$grub_root_path" 0600
+  usb_snapshot_rebind_shell_var "$profiles_cfg" dev_part_efi "$grub_efi_path" 0600
+  usb_snapshot_rebind_shell_var "$profiles_cfg" rescue_usb_uuid "$grub_rescue_uuid" 0600
+
+  attempt_in_target "install GRUB profile entries" /bin/sh "${DIR_ETC:-/etc}/grub.d/40_custom" --install || {
+    installer_fatal "failed to install GRUB profile entries"
+    exit 1
+  }
+  disable_stock_kernel_menu || exit 1
+)
+
+# Self-contained LUKS2/TPM2 rebind for snapshot-restored targets.
+# Never requires BOOTSTRAP_PREPARED_SOURCE_ROOT (which does not exist when
+# 00rendertarget/bootstrap-base was skipped on restore).
+usb_snapshot_rebind_luks2_target() (
+  set -eu
+  [ "${CRYPTO_LUKS2_ROOT:-false}" = true ] || [ "${CRYPTO_LUKS2_HOME:-false}" = true ] || exit 0
+  target=${TARGET_ROOT:-/target}
+  state=$(installer_runtime_state_dir) || exit 1
+  fin_dir=${TMP_ENV_DIR:?missing finalization workspace}
+  seed_base=${SEED_BASE:-$(installer_seed_base "")}
+
+  if [ -z "${ACCOUNT_USERNAME:-}" ] && command -v installer_load_primary_account >/dev/null 2>&1; then
+    installer_load_primary_account
+  fi
+  crypto_operator=${ACCOUNT_USERNAME:-}
+  case "$crypto_operator" in ''|*[!a-z0-9_-]*) installer_fatal 'invalid crypto operator identity' ;; esac
+
+  crypto_bootstrap="$state/crypto-bootstrap.key"
+  [ -f "$crypto_bootstrap" ] && [ ! -L "$crypto_bootstrap" ] || installer_fatal 'private bootstrap key is unavailable'
+  crypto_bootstrap_value=$(cat "$crypto_bootstrap")
+  [ "${#crypto_bootstrap_value}" -eq 64 ] || installer_fatal 'invalid bootstrap key length'
+  case "$crypto_bootstrap_value" in *[!0-9a-f]*) installer_fatal 'invalid bootstrap key encoding' ;; esac
+  unset crypto_bootstrap_value
+
+  crypto_disk_record=${FILE_INSTALLER_SELECTED_DISK_IDENTITY:?selected disk identity path must be loaded}
+  [ -f "$crypto_disk_record" ] && [ ! -L "$crypto_disk_record" ] || installer_fatal 'selected disk identity receipt is unavailable'
+  IFS= read -r crypto_disk_identity <"$crypto_disk_record" || installer_fatal 'selected disk identity receipt cannot be read'
+  crypto_disk_digest=${crypto_disk_identity%"  -"}
+  [ "${#crypto_disk_digest}" -eq 64 ] && [ "$crypto_disk_identity" = "$crypto_disk_digest  -" ] ||
+    installer_fatal 'invalid selected disk identity receipt'
+  case "$crypto_disk_digest" in *[!0-9a-f]*) installer_fatal 'invalid selected disk identity digest' ;; esac
+
+  crypto_detector="$fin_dir/crypto-detect-disk.sh"
+  bootstrap_fetch_seed_file "$seed_base" "$(installer_repo_file_value scripts/partman/detect-disk.sh)" "$crypto_detector" 0700
+  "$crypto_detector" --verify-identity "$DEV_INSTALL_DISK" "$crypto_disk_record" ||
+    installer_fatal 'selected physical disk changed before snapshot LUKS2 rebind'
+
+  exec 4<"$crypto_bootstrap" 7<"$DEV_INSTALL_DISK"
+  crypto_root_uuid=
+  crypto_home_uuid=
+  crypto_root_slot=
+  crypto_home_slot=
+  if [ "${CRYPTO_LUKS2_ROOT:-false}" = true ]; then
+    "$crypto_detector" --verify-identity "$DEV_INSTALL_DISK" "$crypto_disk_record" "$DEV_PART_ROOT" ||
+      installer_fatal 'root crypto partition differs from the selected disk'
+    exec 5<"$DEV_PART_ROOT"
+    crypto_root_uuid=$(capture_in_target 'read the selected root LUKS identity' \
+      "${DIR_USR_BIN:-/usr/bin}/timeout" --signal=TERM --kill-after=5s 30s \
+      "${DIR_USR_SBIN:-/usr/sbin}/cryptsetup" luksUUID /proc/self/fd/5) || installer_fatal 'root crypto UUID cannot be read'
+    crypto_root_slot=${RUNTIME_ROOT_SLOT:?frozen root partition slot must be set}
+  fi
+  if [ "${CRYPTO_LUKS2_HOME:-false}" = true ]; then
+    "$crypto_detector" --verify-identity "$DEV_INSTALL_DISK" "$crypto_disk_record" "$DEV_PART_HOME" ||
+      installer_fatal 'home crypto partition differs from the selected disk'
+    exec 6<"$DEV_PART_HOME"
+    crypto_home_uuid=$(capture_in_target 'read the selected home LUKS identity' \
+      "${DIR_USR_BIN:-/usr/bin}/timeout" --signal=TERM --kill-after=5s 30s \
+      "${DIR_USR_SBIN:-/usr/sbin}/cryptsetup" luksUUID /proc/self/fd/6) || installer_fatal 'home crypto UUID cannot be read'
+    crypto_home_slot=${RUNTIME_HOME_SLOT:?frozen home partition slot must be set}
+  fi
+  "$crypto_detector" --verify-identity "$DEV_INSTALL_DISK" "$crypto_disk_record" ||
+    installer_fatal 'selected physical disk changed during snapshot LUKS2 descriptor capture'
+
+  # Purge stale source-machine TPM2 enrollment transaction, credential, and
+  # marker files so crypto-bootstrap.py sees a clean target state instead of
+  # failing closed with exit 76 (OutcomeUnknown) on the source machine's receipt.
+  crypto_state_dir="${target}${DIR_CRYPTO_STATE:-/var/lib/tpm2-enrollment}"
+  [ -d "$crypto_state_dir" ] && [ ! -L "$crypto_state_dir" ] ||
+    installer_fatal 'restored target is missing /var/lib/tpm2-enrollment state directory'
+  crypto_cred_path="${target}${FILE_CRYPTO_BOOTSTRAP_CREDENTIAL:-/var/lib/tpm2-enrollment/install-passphrase.cred}"
+  rm -f -- \
+    "${target}${FILE_CRYPTO_BOOTSTRAP_TRANSACTION:-/var/lib/tpm2-enrollment/bootstrap-transaction.json}" \
+    "$crypto_cred_path" \
+    "${crypto_cred_path}.candidate" \
+    "${target}${FILE_CRYPTO_MUTATION:-/var/lib/tpm2-enrollment/mutation.json}" \
+    "${target}${FILE_CRYPTO_COMPLETE:-/var/lib/tpm2-enrollment/tpm2-enroll.complete}" \
+    "${target}${FILE_CRYPTO_PENDING:-/var/lib/tpm2-enrollment/tpm2-enroll.pending}" \
+    "${crypto_state_dir}/boot-artifacts-cleaned" \
+    "${crypto_state_dir}/enrollment.lock"
+
+  # Rebind /var/lib/tpm2-enrollment/config.env before running crypto-bootstrap.py
+  # so enrollment reads the new disk's ROOT_LUKS_UUID, HOME_LUKS_UUID, PRIMARY_USER.
+  crypto_state_cfg="${target}${FILE_CRYPTO_STATE_CONFIG:-/var/lib/tpm2-enrollment/config.env}"
+  [ -f "$crypto_state_cfg" ] && [ ! -L "$crypto_state_cfg" ] ||
+    installer_fatal 'restored target is missing /var/lib/tpm2-enrollment/config.env'
+  usb_snapshot_rebind_shell_var "$crypto_state_cfg" PRIMARY_USER "$crypto_operator" 0600
+  usb_snapshot_rebind_shell_var "$crypto_state_cfg" CRYPTO_LUKS2_ROOT "${CRYPTO_LUKS2_ROOT:-false}" 0600
+  usb_snapshot_rebind_shell_var "$crypto_state_cfg" CRYPTO_LUKS2_HOME "${CRYPTO_LUKS2_HOME:-false}" 0600
+  usb_snapshot_rebind_shell_var "$crypto_state_cfg" ROOT_LUKS_UUID "$crypto_root_uuid" 0600
+  usb_snapshot_rebind_shell_var "$crypto_state_cfg" HOME_LUKS_UUID "$crypto_home_uuid" 0600
+  usb_snapshot_rebind_shell_var "$crypto_state_cfg" ROOT_CRYPT_NAME "${ROOT_CRYPT_NAME:-cryptroot}" 0600
+  usb_snapshot_rebind_shell_var "$crypto_state_cfg" HOME_CRYPT_NAME "${HOME_CRYPT_NAME:-crypthome}" 0600
+
+  tpm2_root_cfg="${target}${FILE_TPM2_CRYPTROOT_CONFIG:-/etc/tpm2-cryptroot.conf}"
+  if [ "${CRYPTO_LUKS2_ROOT:-false}" = true ]; then
+    [ -f "$tpm2_root_cfg" ] && [ ! -L "$tpm2_root_cfg" ] ||
+      installer_fatal 'restored target is missing /etc/tpm2-cryptroot.conf'
+    usb_snapshot_rebind_shell_var "$tpm2_root_cfg" TPM2_CRYPTROOT_NAME "${ROOT_CRYPT_NAME:-cryptroot}" 0600
+    usb_snapshot_rebind_shell_var "$tpm2_root_cfg" TPM2_CRYPTROOT_UUID "$crypto_root_uuid" 0600
+  fi
+
+  crypto_crypttab="${target}${DIR_ETC:-/etc}/crypttab"
+  [ ! -L "$crypto_crypttab" ] || installer_fatal 'refusing symlinked target crypttab'
+  crypto_candidate=$(mktemp "${target}${DIR_ETC:-/etc}/.crypttab.XXXXXX")
+  if [ -f "$crypto_crypttab" ]; then
+    awk -v root="${ROOT_CRYPT_NAME:-cryptroot}" -v home="${HOME_CRYPT_NAME:-crypthome}" \
+        -v ru="$crypto_root_uuid" -v hu="$crypto_home_uuid" '
+      /^[[:space:]]*#/ || NF==0 { print; next }
+      ru!="" && ($1==root || $2=="UUID=" ru) { next }
+      hu!="" && ($1==home || $2=="UUID=" hu) { next }
+      { print }
+    ' "$crypto_crypttab" >"$crypto_candidate"
+  fi
+  if [ "${CRYPTO_LUKS2_ROOT:-false}" = true ]; then
+    printf '%s UUID=%s none luks,initramfs\n' "${ROOT_CRYPT_NAME:-cryptroot}" "$crypto_root_uuid" >>"$crypto_candidate"
+  fi
+  if [ "${CRYPTO_LUKS2_HOME:-false}" = true ]; then
+    printf '%s UUID=%s none luks,tpm2-device=auto\n' "${HOME_CRYPT_NAME:-crypthome}" "$crypto_home_uuid" >>"$crypto_candidate"
+  fi
+  chmod 0600 "$crypto_candidate"
+  mv -f "$crypto_candidate" "$crypto_crypttab"
+
+  setup_stage=$(mktemp -d "${target}${DIR_TMP:-/tmp}/install-setup.XXXXXX") || exit 1
+  chmod 0700 "$setup_stage"
+  setup_cleanup() {
+    sc_rc=$?
+    trap - 0
+    exec 4<&- 5<&- 6<&- 7<&- 2>/dev/null || :
+    rm -rf -- "$setup_stage" >/dev/null 2>&1 || sc_rc=1
+    exit "$sc_rc"
+  }
+  trap setup_cleanup 0
+  trap 'exit 1' HUP INT TERM
+  bootstrap_fetch_seed_file "$seed_base" "$(installer_repo_file_value scripts/late/crypto-bootstrap.py.tmpl)" "$setup_stage/setup.py" 0600
+  setup_inside="${setup_stage#"$target"}/setup.py"
+  run_in_target 'verify selected-device temporary TPM enrollment and sealed recovery' \
+    "${DIR_USR_BIN:-/usr/bin}/python3" -I -B "$setup_inside" \
+    "$DEV_INSTALL_DISK" "$crypto_disk_digest" "$crypto_root_slot" "$crypto_home_slot"
+  exec 4<&- 5<&- 6<&- 7<&-
+
+  install -d -m 0700 "$crypto_state_dir"
+  crypto_pending_path="${target}${FILE_CRYPTO_PENDING:-/var/lib/tpm2-enrollment/tpm2-enroll.pending}"
+  printf '%s\n' "$crypto_operator" >"$crypto_pending_path"
+  chmod 0600 "$crypto_pending_path"
+  rm -f "$crypto_bootstrap" "$state/crypto.answers.cfg"
+  installer_info 'rebound restored LUKS2 crypttab, TPM2 enrollment config, and temporary bootstrap credentials' || :
+)
+
+# Atomically rebind backup_device_uuid and parent_device_uuid in restored
+# /etc/timeshift/timeshift.json to the newly formatted Btrfs root filesystem.
+usb_snapshot_rebind_timeshift_target() (
+  set -eu
+  [ "${STORAGE_FAMILY:-}" = btrfs ] || exit 0
+  target=${TARGET_ROOT:-/target}
+  ts_cfg_rel=${FILE_TIMESHIFT_CONFIG:-/etc/timeshift/timeshift.json}
+  ts_cfg="${target}${ts_cfg_rel}"
+  [ -f "$ts_cfg" ] && [ ! -L "$ts_cfg" ] || exit 0
+
+  root_fs_dev=$(installer_filesystem_device "${DEV_PART_ROOT}") || exit 1
+  [ -b "$root_fs_dev" ] || installer_fatal 'Timeshift root filesystem device is unavailable'
+  backup_uuid=$(blkid -s UUID -o value "$root_fs_dev") || exit 1
+  case "$backup_uuid" in ''|*[!a-fA-F0-9-]*) installer_fatal 'invalid restored Timeshift backup_device_uuid' ;; esac
+  parent_uuid=
+  if [ "${CRYPTO_LUKS2_ROOT:-false}" = true ]; then
+    parent_uuid=$(blkid -s UUID -o value "$DEV_PART_ROOT") || exit 1
+    case "$parent_uuid" in ''|*[!a-fA-F0-9-]*) installer_fatal 'invalid restored Timeshift parent_device_uuid' ;; esac
+  fi
+
+  chroot "$target" /usr/bin/python3 -I -B - "$ts_cfg_rel" "$backup_uuid" "$parent_uuid" <<'PYEOF'
+import json, os, sys, tempfile
+
+cfg_path, backup_uuid, parent_uuid = sys.argv[1], sys.argv[2], sys.argv[3]
+if os.path.islink(cfg_path) or not os.path.isfile(cfg_path):
+    raise SystemExit('refusing symlink or missing timeshift config')
+with open(cfg_path, 'r', encoding='utf-8') as fh:
+    doc = json.load(fh)
+if not isinstance(doc, dict):
+    raise SystemExit('invalid timeshift config JSON object')
+doc['backup_device_uuid'] = backup_uuid
+doc['parent_device_uuid'] = parent_uuid
+parent_dir = os.path.dirname(cfg_path) or '/etc/timeshift'
+tmp_path = None
+try:
+    with tempfile.NamedTemporaryFile(
+        mode='w', encoding='utf-8', dir=parent_dir,
+        prefix='.timeshift-', suffix='.tmp', delete=False
+    ) as tf:
+        tmp_path = tf.name
+        json.dump(doc, tf, indent=2, ensure_ascii=False)
+        tf.write('\n')
+        tf.flush()
+        os.fsync(tf.fileno())
+    os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, cfg_path)
+except Exception:
+    if tmp_path is not None:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+    raise
+PYEOF
+  installer_info "rebound restored Timeshift backup_device_uuid=${backup_uuid}" || :
 )
 
 installer_usb_snapshot_finalize_restored_target() (
@@ -1364,10 +1872,15 @@ installer_usb_snapshot_finalize_restored_target() (
   own_proc=0
   own_sys=0
   own_efivars=0
+  own_sb_mounted=0
   cleanup_finalize() {
     rc=$?
     trap - 0
     trap '' HUP INT TERM
+    if [ "$own_sb_mounted" -eq 1 ] && command -v close_target_secure_boot_state >/dev/null 2>&1; then
+      close_target_secure_boot_state >/dev/null 2>&1 || :
+      own_sb_mounted=0
+    fi
     [ "$own_efivars" -eq 0 ] || umount "$target/sys/firmware/efi/efivars" >/dev/null 2>&1 || :
     [ "$own_sys" -eq 0 ] || umount "$target/sys" >/dev/null 2>&1 || :
     [ "$own_proc" -eq 0 ] || umount "$target/proc" >/dev/null 2>&1 || :
@@ -1398,7 +1911,11 @@ installer_usb_snapshot_finalize_restored_target() (
   fi
   if [ -d /sys/firmware/efi/efivars ] && [ -d "$target/sys/firmware/efi/efivars" ] &&
      ! installer_mounts_has_mountpoint "$target/sys/firmware/efi/efivars"; then
-    if mount --bind /sys/firmware/efi/efivars "$target/sys/firmware/efi/efivars" 2>/dev/null; then
+    if ! grep -qs ' /sys/firmware/efi/efivars efivarfs ' /proc/mounts; then
+      mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || :
+    fi
+    if grep -qs ' /sys/firmware/efi/efivars efivarfs ' /proc/mounts &&
+       mount --bind /sys/firmware/efi/efivars "$target/sys/firmware/efi/efivars" 2>/dev/null; then
       own_efivars=1
     fi
   fi
@@ -1443,8 +1960,20 @@ installer_usb_snapshot_finalize_restored_target() (
     fi
   fi
 
-  # 3. Fresh entropy seed, SSH host keys, and cloned per-machine service state.
-  rm -f "$target/var/lib/systemd/random-seed"
+  # 3. Fresh entropy seed, SSH host keys, initramfs resume hygiene, and cloned per-machine service state.
+  rm -f "$target/var/lib/systemd/random-seed" \
+        "$target/var/lib/systemd/timesync/clock" \
+        "$target/var/lib/installer-state/installer.log" \
+        "$target/var/lib/installer-state/syslog" \
+        "$target/var/lib/installer-state/selected-disk.identity"
+  if [ -d "$target/var/lib/dhcp" ] && [ ! -L "$target/var/lib/dhcp" ]; then
+    rm -f "$target"/var/lib/dhcp/*
+  fi
+  if [ -d "$target/etc/initramfs-tools" ] && [ ! -L "$target/etc/initramfs-tools" ]; then
+    install -d -m 0755 "$target/etc/initramfs-tools/conf.d"
+    printf 'RESUME=none\n' >"$target/etc/initramfs-tools/conf.d/resume"
+    chmod 0644 "$target/etc/initramfs-tools/conf.d/resume"
+  fi
   if [ -x "$target/usr/bin/ssh-keygen" ] && [ -d "$target/etc/ssh" ]; then
     rm -f "$target"/etc/ssh/ssh_host_*_key "$target"/etc/ssh/ssh_host_*_key.pub
     chroot "$target" /usr/bin/ssh-keygen -A
@@ -1462,8 +1991,9 @@ installer_usb_snapshot_finalize_restored_target() (
   INSTALLER_TARGET_DIR=$target
   TMP_ENV_DIR=$fin_work
   STORAGE_FAMILY=$(usb_snapshot_family_name)
+  HOOK_FAMILY=${INSTALLER_HOOK_FAMILY:-${INSTALLER_HOST_FAMILY:-$STORAGE_FAMILY}}
   HOST_PROFILE=${HOST_PROFILE:-${INSTALLER_HOST_PROFILE:-}}
-  export TARGET_ROOT INSTALLER_TARGET_DIR TMP_ENV_DIR STORAGE_FAMILY HOST_PROFILE
+  export TARGET_ROOT INSTALLER_TARGET_DIR TMP_ENV_DIR STORAGE_FAMILY HOOK_FAMILY HOST_PROFILE
 
   if command -v installer_seed_base >/dev/null 2>&1 &&
      command -v bootstrap_fetch_seed_file >/dev/null 2>&1; then
@@ -1472,28 +2002,46 @@ installer_usb_snapshot_finalize_restored_target() (
     if command -v bootstrap_source_common_support_libs >/dev/null 2>&1; then
       bootstrap_source_common_support_libs "$SEED_BASE" "$fin_work/support" fetch hook target
     fi
-    mkdir -p "${DIR_INSTALLER_LATE_ENV:-$fin_work/late-env}"
-    bootstrap_fetch_seed_file "$SEED_BASE" "$(installer_repo_file_value scripts/late/crypto.sh)" "$fin_work/crypto.sh" 0700
-    /bin/sh -eu "$fin_work/crypto.sh"
+    install -d -m 0700 "${DIR_INSTALLER_LATE_ENV:-$fin_work/late-env}"
+
+    case "$STORAGE_FAMILY" in
+      f2fs) runtime_script_selector='scripts/runtime/f2fs.sh' ;;
+      *) runtime_script_selector='scripts/runtime/btrfs.sh' ;;
+    esac
+    bootstrap_fetch_seed_file "$SEED_BASE" "$(installer_repo_file_value scripts/runtime/common.sh)" "$TMP_ENV_DIR/runtime-common.sh" 0600
+    bootstrap_fetch_seed_file "$SEED_BASE" "$(installer_repo_file_value "$runtime_script_selector")" "$TMP_ENV_DIR/runtime.sh" 0600
+    bootstrap_fetch_seed_file "$SEED_BASE" "$(installer_repo_file_value scripts/runtime/account.sh)" "$TMP_ENV_DIR/account-runtime.sh" 0600
+    RUNTIME_COMMON_LIB="$TMP_ENV_DIR/runtime-common.sh"
+    export RUNTIME_COMMON_LIB
 
     for late_mod in core.sh target-assets.sh zram-swap.sh grub.sh; do
       bootstrap_fetch_seed_file "$SEED_BASE" "$(installer_repo_file_value "scripts/late/$late_mod")" "$fin_work/$late_mod" 0600
       # shellcheck disable=SC1090,SC1091
       . "$fin_work/$late_mod"
     done
-    if command -v late_command_set_grub_arch_policy >/dev/null 2>&1; then
-      INSTALLER_ARCH_CLASS=${INSTALLER_ARCH_CLASS:-amd64}
+    policy_env_path=
+    if command -v installer_class_policy_env_path >/dev/null 2>&1; then
+      policy_env_path=$(installer_class_policy_env_path 2>/dev/null || true)
+    fi
+    if [ -n "$policy_env_path" ] && [ -r "$policy_env_path" ] &&
+       command -v late_command_require_class_policy_env >/dev/null 2>&1; then
+      late_command_require_class_policy_env
+    elif command -v late_command_set_grub_arch_policy >/dev/null 2>&1; then
+      INSTALLER_ARCH_CLASS=${INSTALLER_ARCH_CLASS:-$(installer_selected_class_for_purpose arch 2>/dev/null || printf 'amd64\n')}
+      export INSTALLER_ARCH_CLASS
       late_command_set_grub_arch_policy
     fi
 
-    # Fetch GRUB profile templates required by install_target_grub_profiles so
-    # /etc/default/grub-profiles and /etc/grub.d/40_custom reflect the NEW disk UUIDs.
-    bootstrap_fetch_seed_file "$SEED_BASE" "$(installer_repo_file_value hooks/target/etc/default/grub-profiles.tmpl)" "$TMP_ENV_DIR/grub-profiles" 0600
-    bootstrap_fetch_seed_file "$SEED_BASE" "$(installer_repo_file_value hooks/target/etc/grub.d/40_custom.tmpl)" "$TMP_ENV_DIR/grub-profile-generator" 0600
+    usb_snapshot_rebind_luks2_target
   fi
 
-  # 5. Rebind dedicated raw ZRAM/swap PARTUUIDs to the newly partitioned disk.
+  # 5. Rebind Timeshift UUIDs (Btrfs) and dedicated raw ZRAM/swap PARTUUIDs.
+  usb_snapshot_rebind_timeshift_target
+  ZRAM_BACKING_RAW_DEVICE=${ZRAM_BACKING_RAW_DEVICE:-${DEV_PART_RAW_ZRAM:-}}
+  SWAP_FALLBACK_RAW_DEVICE=${SWAP_FALLBACK_RAW_DEVICE:-${DEV_PART_RAW_SWAP:-}}
+  export ZRAM_BACKING_RAW_DEVICE SWAP_FALLBACK_RAW_DEVICE
   if command -v rebind_target_personal_storage >/dev/null 2>&1 &&
+     [ -n "${ZRAM_BACKING_RAW_DEVICE:-}" ] && [ -n "${SWAP_FALLBACK_RAW_DEVICE:-}" ] &&
      [ -n "${FILE_ZRAM_DEFAULT:-}" ] && [ -f "$target$FILE_ZRAM_DEFAULT" ] &&
      [ -n "${FILE_ZRAM_CONFIG:-}" ] && [ -f "$target$FILE_ZRAM_CONFIG" ] &&
      [ -n "${FILE_SWAP_FALLBACK_CONFIG:-}" ] && [ -f "$target$FILE_SWAP_FALLBACK_CONFIG" ] &&
@@ -1501,26 +2049,65 @@ installer_usb_snapshot_finalize_restored_target() (
     rebind_target_personal_storage
   fi
 
-  # 6. Rebuild initramfs, refresh UEFI GRUB payload, rebind GRUB profiles & grub.cfg.
-  chroot "$target" /usr/sbin/update-initramfs -u -k all
+  # 6. Prepare per-host Secure Boot state, sign kernels/DKMS + rebuild initramfs,
+  # refresh UEFI GRUB payload, rebind GRUB profiles & grub.cfg, and queue MOK reset.
+  sb_mode=
+  if command -v target_secure_boot_state_mode >/dev/null 2>&1; then
+    sb_mode=$(target_secure_boot_state_mode)
+    ensure_target_secure_boot_state_mount
+    own_sb_mounted=1
+    if [ "$sb_mode" = luks ] &&
+       [ -n "${DEV_PART_VAR_LIB_SHSIGNED:-}" ] &&
+       [ -f "$target${FILE_SECURE_BOOT_CONFIG:-/etc/secure-boot.conf}" ]; then
+      usb_snapshot_rebind_shell_var \
+        "$target${FILE_SECURE_BOOT_CONFIG:-/etc/secure-boot.conf}" \
+        SECURE_BOOT_LUKS_DEVICE \
+        "$DEV_PART_VAR_LIB_SHSIGNED" \
+        0600
+    fi
+    prepare_target_secure_boot_runtime
+  fi
+
+  if command -v repair_target_installed_kernels >/dev/null 2>&1 &&
+     [ -n "${FILE_SECURE_BOOT_TOOL:-}" ] && [ -x "$target$FILE_SECURE_BOOT_TOOL" ]; then
+    repair_target_installed_kernels
+  else
+    chroot "$target" /usr/sbin/update-initramfs -u -k all
+  fi
   if command -v refresh_target_grub_efi >/dev/null 2>&1; then
     refresh_target_grub_efi
   fi
-  if command -v install_target_grub_profiles >/dev/null 2>&1 &&
-     [ -r "$TMP_ENV_DIR/grub-profiles" ] && [ -r "$TMP_ENV_DIR/grub-profile-generator" ]; then
-    install_target_grub_profiles
+  if [ -f "$target${DIR_ETC:-/etc}/default/grub-profiles" ] &&
+     [ -x "$target${DIR_ETC:-/etc}/grub.d/40_custom" ] &&
+     command -v ensure_target_grub_profile_mounts >/dev/null 2>&1; then
+    usb_snapshot_rebind_grub_profiles
   fi
   if command -v run_target_grub_config_update >/dev/null 2>&1; then
     run_target_grub_config_update
   else
     chroot "$target" /usr/sbin/update-grub
   fi
-  if command -v target_secure_boot_state_mode >/dev/null 2>&1 &&
-     [ "$(target_secure_boot_state_mode)" = luks ]; then
-    prepare_target_secure_boot_runtime
-    finalize_target_secure_boot_mok_reset ||
-      installer_warn 'Secure Boot MOK reset deferred during snapshot restore finalization'
+  if [ "$STORAGE_FAMILY" = btrfs ] &&
+     [ -x "$target${FILE_GRUB_BTRFS_REFRESH_HELPER:-/usr/local/libexec/grub-btrfs-refresh}" ]; then
+    attempt_in_target 'refresh managed GRUB Btrfs snapshot menu' \
+      "${FILE_GRUB_BTRFS_REFRESH_HELPER:-/usr/local/libexec/grub-btrfs-refresh}" ||
+      installer_warn 'grub-btrfs-refresh failed during snapshot restore finalization'
+  fi
+  if [ -n "$sb_mode" ] && command -v finalize_target_secure_boot_mok_reset >/dev/null 2>&1; then
+    if (finalize_target_secure_boot_mok_reset); then
+      :
+    else
+      case " ${GRUB_SECURITY_CORE_FLAGS:-} " in
+        *" module.sig_enforce=1 "*)
+          installer_fatal "MOK reset/boot preparation failed during snapshot restore while module signature enforcement is enabled" ;;
+        *)
+          installer_warn "Secure Boot MOK reset deferred during snapshot restore finalization" ;;
+      esac
+    fi
+  fi
+  if [ "$own_sb_mounted" -eq 1 ] && command -v close_target_secure_boot_state >/dev/null 2>&1; then
     close_target_secure_boot_state
+    own_sb_mounted=0
   fi
 
   sync

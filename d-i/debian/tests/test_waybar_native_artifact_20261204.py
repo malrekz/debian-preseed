@@ -9,11 +9,14 @@ import io
 import json
 import struct
 import os
+import platform
 import subprocess
 import shutil
 import socket
 import select
+import stat
 import tempfile
+import types
 import unittest
 from unittest import mock
 from fixture_render import rendered_path_text
@@ -819,7 +822,60 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
         self.assertNotIn('caller fallback remains available', common)
         source = compiler.read_text()
         self.assertLess(source.index('executable_admission_smoke(release, work, kind)'),
-                        source.index('retain_release(work, key, secret, release)\n    release.chmod'))
+                        source.index('retain_release(work, key, release)\n    release.chmod'))
+
+    def test_main_fresh_compile_retains_release_with_three_arg_signature(self):
+        compiler = SEED / 'scripts/native/build-waybar-run.py'
+        spec = importlib.util.spec_from_file_location('main_retain_release_fixture', compiler)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        expected_dest = '__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/zram-config'
+        with tempfile.TemporaryDirectory(prefix='native-main-test.') as tmp:
+            fake_tmp = Path(tmp).resolve()
+            work = fake_tmp / 'installer-native-helper.fixture'
+            work.mkdir(mode=0o700)
+            release = work / 'release'
+            release.write_bytes(b'\x7fELF')
+            release.chmod(0o700)
+            fake_stat = types.SimpleNamespace(
+                st_mode=stat.S_IFDIR | 0o700,
+                st_uid=0,
+                st_gid=0,
+            )
+            orig_lstat = Path.lstat
+
+            def fake_lstat(path_self):
+                if path_self == work:
+                    return fake_stat
+                return orig_lstat(path_self)
+
+            for second_fp, should_retain in (('a' * 64, True), ('b' * 64, False)):
+                release.chmod(0o700)
+                with self.subTest(second_fp=second_fp), \
+                        mock.patch.object(module, '__file__', str(work / 'build-waybar-run.py')), \
+                        mock.patch.object(module.sys, 'argv', ['build-waybar-run.py', 'zram-config', expected_dest]), \
+                        mock.patch.object(module.os, 'getuid', return_value=0), \
+                        mock.patch.object(module.os, 'geteuid', return_value=0), \
+                        mock.patch.object(module, 'Path', side_effect=lambda *a: fake_tmp if a == ('/tmp',) else Path(*a)), \
+                        mock.patch.object(Path, 'lstat', autospec=True, side_effect=fake_lstat), \
+                        mock.patch.object(module, 'native_architecture', return_value='amd64'), \
+                        mock.patch.object(module, 'prepare_native_inputs', return_value=None), \
+                        mock.patch.object(module, 'input_fingerprint', return_value=('i' * 64, 'i' * 64)), \
+                        mock.patch.object(module, 'native_pkgconfig', return_value=[]), \
+                        mock.patch.object(module, 'TRANSFER_ABI_PACKAGES', {'zram-config': ()}), \
+                        mock.patch.object(module, 'fingerprint', side_effect=['a' * 64, second_fp]), \
+                        mock.patch.object(module, 'restore_release', return_value=None), \
+                        mock.patch.object(module, 'build', return_value=release), \
+                        mock.patch.object(module, 'verify_elf'), \
+                        mock.patch.object(module, 'executable_admission_smoke'), \
+                        mock.patch.object(module, 'zram_executable_smoke'), \
+                        mock.patch.object(module, 'retain_release') as retain:
+                    module.main()
+                    if should_retain:
+                        retain.assert_called_once_with(work, 'a' * 64, release)
+                    else:
+                        retain.assert_not_called()
+                    self.assertEqual(stat.S_IMODE(release.stat().st_mode), 0o644)
 
     def test_tomat_hook_loader_admission_includes_pure_self_test(self):
         compiler = SEED / 'scripts/native/build-waybar-run.py'
@@ -1676,12 +1732,25 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
             self.assertIn('--passC:-fdata-sections', command)
             self.assertIn('--passL:-Wl,-z,relro,-z,now,-z,noexecstack', command)
             self.assertIn('--passL:-Wl,--gc-sections', command)
+            self.assertIn('--passL:-Wl,--as-needed', command)
+            if platform.machine() in ('x86_64', 'amd64'):
+                self.assertIn('--passC:-fno-plt', command)
             lib_command = module.compile_command(first, 'timeshift-retention', 1)
             self.assertIn('-d:noSignalHandler', lib_command)
             self.assertIn('-d:useMalloc', lib_command)
+            self.assertIn('--passL:-Wl,--as-needed', lib_command)
+            self.assertNotIn('--passC:-fno-plt', lib_command)
             self.assertNotIn('--passC:-fPIC', lib_command)
             with mock.patch.object(module, 'compile_command', return_value=['/usr/bin/nim', '-d:changed']):
                 self.assertNotEqual(baseline, module.compilation_recipe_identity(first, 'zram-config'))
+        with mock.patch.dict(os.environ, {'NATIVE_PORTABLE_ISA': '1'}), \
+                mock.patch.object(module, 'native_architecture'), \
+                mock.patch.object(module.subprocess, 'run',
+                                  return_value=types.SimpleNamespace(stdout=b'target-desc')):
+            module._native_tuning_cached.cache_clear()
+            flags, target_sig = module.native_tuning(first)
+            self.assertEqual(flags, ('-march=x86-64-v2', '-mtune=generic'))
+            self.assertIn(b'portable:x86-64-v2', target_sig)
 
     def test_native_parallel_build_uses_staged_memavailable_over_page_cache_depleted_sysconf(self):
         compiler = SEED / 'scripts/native/build-waybar-run.py'

@@ -119,7 +119,7 @@ if [ -f "$LC_STATE/usb-snapshot.restored" ] && [ ! -L "$LC_STATE/usb-snapshot.re
       trap - 0
       exit 0
       ;;
-    hook-finish-09-cuda-legacy-cleanup|hook-finish-10-nvidia-legacy-cleanup|hook-finish-94zz-20-normalize-apt|hook-finish-94zz-30-custom-apt|hook-finish-94zz-40-usb-snapshot)
+    hook-finish-05localechooser|hook-finish-06user-setup|hook-finish-09-cuda-legacy-cleanup|hook-finish-10-nvidia-legacy-cleanup|hook-finish-10apt-cdrom-setup|hook-finish-55netcfg-copy-config|hook-finish-90base-installer|hook-finish-94zz-20-normalize-apt|hook-finish-94zz-30-custom-apt|hook-finish-94zz-40-usb-snapshot)
       printf '[usb-snapshot] skipping %s on restored target\n' "$id" >&2
       installer_lifecycle_complete
       trap - 0

@@ -232,6 +232,11 @@ static int decode_png_rgba(const uint8_t *in, size_t in_len,
         return -1;
     }
 
+    if (w == 0 || h == 0 || (size_t)w > SIZE_MAX / 4U / (size_t)h ||
+        (size_t)h > SIZE_MAX / sizeof(png_bytep)) {
+        png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+        return -1;
+    }
     size_t total = (size_t)w * (size_t)h * 4U;
     pixels = (uint8_t *)malloc(total);
     rows = (png_bytep *)malloc((size_t)h * sizeof(png_bytep));
@@ -308,7 +313,8 @@ static int decode_jpeg_rgba(const uint8_t *in, size_t in_len,
     }
     uint32_t w = cinfo.output_width;
     uint32_t h = cinfo.output_height;
-    if (w == 0 || h == 0 || w > ICON_MAX_DIM || h > ICON_MAX_DIM || cinfo.output_components != 3) {
+    if (w == 0 || h == 0 || w > ICON_MAX_DIM || h > ICON_MAX_DIM ||
+        (size_t)w > SIZE_MAX / 4U / (size_t)h || cinfo.output_components != 3) {
         jpeg_destroy_decompress(&cinfo);
         return -1;
     }
@@ -356,7 +362,8 @@ static int decode_webp_rgba(const uint8_t *in, size_t in_len,
         return -1;
     int iw = 0, ih = 0;
     if (!WebPGetInfo(in, in_len, &iw, &ih)) return -1;
-    if (iw <= 0 || ih <= 0 || (uint32_t)iw > ICON_MAX_DIM || (uint32_t)ih > ICON_MAX_DIM)
+    if (iw <= 0 || ih <= 0 || (uint32_t)iw > ICON_MAX_DIM || (uint32_t)ih > ICON_MAX_DIM ||
+        (size_t)iw > SIZE_MAX / 4U / (size_t)ih || iw > INT_MAX / 4)
         return -1;
     size_t total = (size_t)iw * (size_t)ih * 4U;
     uint8_t *copy = (uint8_t *)malloc(total);

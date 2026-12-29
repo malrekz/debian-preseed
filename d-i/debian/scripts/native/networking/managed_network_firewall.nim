@@ -879,15 +879,15 @@ proc compileOutboundProjection*(catalog:FirewallCatalog; policy:CompiledFirewall
       # and exact service endpoints. No 65535-entry per-prefix expansion.
       var cuts= @[1,65536]
       charge(rules.len+inventory.endpoints.len)
-      for rule in rules:
-        if rule.direction!=fdOutbound or rule.protocol!=protocol or rule.kind!=fmPorts or rule.anyPort:continue
-        for port in rule.ports:
+      for rIdx in 0 ..< rules.len:
+        if rules[rIdx].direction!=fdOutbound or rules[rIdx].protocol!=protocol or rules[rIdx].kind!=fmPorts or rules[rIdx].anyPort:continue
+        for port in rules[rIdx].ports:
           cuts.add(port)
           cuts.add(port+1)
-      for endpoint in inventory.endpoints:
-        if endpoint.protocol==protocol and normalizeAddress(endpoint.address)==prefix.address:
-          cuts.add(endpoint.port)
-          cuts.add(endpoint.port+1)
+      for eIdx in 0 ..< inventory.endpoints.len:
+        if inventory.endpoints[eIdx].protocol==protocol and normalizeAddress(inventory.endpoints[eIdx].address)==prefix.address:
+          cuts.add(inventory.endpoints[eIdx].port)
+          cuts.add(inventory.endpoints[eIdx].port+1)
       cuts.sort()
       var cells:seq[TupleCell]
       for i in 0..<cuts.len-1:
@@ -926,11 +926,12 @@ proc compileOutboundProjection*(catalog:FirewallCatalog; policy:CompiledFirewall
           inc rowCount
           cells.add(TupleCell(remote:prefix,protocol:protocol,zone:zone,endpoint:facts.endpoint,
             ports: @[PortInterval(first:cuts[i],last:cuts[i+1]-1)]))
-      output.cells.add(cells)
+      for idx in 0 ..< cells.len:
+        output.cells.add(move(cells[idx]))
   if inventory.ipv4Ready:visit(Cidr(address:parseIpAddress("0.0.0.0"),bits:0))
   if inventory.ipv6Ready:visit(Cidr(address:parseIpAddress("::"),bits:0))
   output.compiled=true
-  result=output
+  result=move(output)
 
 proc ordinaryControlPartitions(catalog:FirewallCatalog; policy:CompiledFirewall;
     inventory:TupleInventory; protocols:set[WireProtocol]; directions:set[Direction];
@@ -1024,41 +1025,43 @@ proc compileInboundListenerProjection*(catalog:FirewallCatalog; policy:CompiledF
   var output:InboundProjection
   var requested,bound:set[WireProtocol]
   var keys=initHashSet[string]()
-  for uplink in uplinks:
-    let family=uplink.address.family
-    check(family notin families and normalizeAddress(uplink.address)==uplink.address and
-      uplink.address in inventory.hostAddresses and uplink.ifindex>0 and
-      uplink.ifname.len in 1..15 and
+  for ui in 0 ..< uplinks.len:
+    let family=uplinks[ui].address.family
+    check(family notin families and normalizeAddress(uplinks[ui].address)==uplinks[ui].address and
+      uplinks[ui].address in inventory.hostAddresses and uplinks[ui].ifindex>0 and
+      uplinks[ui].ifname.len in 1..15 and
       (if family==IpAddressFamily.IPv4:inventory.ipv4Ready else:inventory.ipv6Ready),
       "firewall.inbound","invalid selected uplink receipt")
     families.incl(family)
-  for rule in policy.allows:
-    if rule.direction!=fdInbound or rule.protocol notin {fpTcp,fpUdp}:continue
-    requested.incl(rule.protocol)
-    if rule.kind!=fmListener:continue
-    check(catalog.listeners.hasKey(rule.listener),"firewall.inbound","unknown listener")
-    let listener=catalog.listeners[rule.listener]
+  for ri in 0 ..< policy.allows.len:
+    if policy.allows[ri].direction!=fdInbound or policy.allows[ri].protocol notin {fpTcp,fpUdp}:continue
+    let ruleProtocol = policy.allows[ri].protocol
+    requested.incl(ruleProtocol)
+    if policy.allows[ri].kind!=fmListener:continue
+    let ruleListener = policy.allows[ri].listener
+    check(catalog.listeners.hasKey(ruleListener),"firewall.inbound","unknown listener")
+    let listener=catalog.listeners[ruleListener]
     if not listener.enabled:continue
-    let channel=if rule.protocol==fpTcp:channelTcp else:channelUdp
+    let channel=if ruleProtocol==fpTcp:channelTcp else:channelUdp
     check(channel in channels,"firewall.inbound","listener channel disabled")
-    for uplink in uplinks:
-      let port=if uplink.wifi:listener.wifiPort else:listener.ethernetPort
+    for ui in 0 ..< uplinks.len:
+      let port=if uplinks[ui].wifi:listener.wifiPort else:listener.ethernetPort
       check(port in 1..65535,"firewall.inbound","invalid selected listener port")
-      let binding=InboundListenerBinding(listener:rule.listener,uplink:uplink,
-        protocol:rule.protocol,port:port)
-      let key = $uplink.address & "/" & $ord(rule.protocol) & "/" & $port
+      var binding=InboundListenerBinding(listener:ruleListener,uplink:uplinks[ui],
+        protocol:ruleProtocol,port:port)
+      let key = $uplinks[ui].address & "/" & $ord(ruleProtocol) & "/" & $port
       if key in keys:
         check(binding in output.bindings,"firewall.inbound","ambiguous listener port ownership")
       else:
         check(output.bindings.len<maximum,"firewall.inbound","binding capacity exceeded")
         keys.incl(key)
-        output.bindings.add(binding)
-        bound.incl(rule.protocol)
+        output.bindings.add(move(binding))
+        bound.incl(ruleProtocol)
   check(requested==bound,"firewall.inbound",
     "each requested inbound protocol requires an explicit qualified listener binding")
   if output.bindings.len==0:
     output.compiled=true
-    return output
+    return move(output)
   # Remote source classification is structural. Outbound service endpoint
   # grants (remote destination ports) must not leak into inbound policy.
   var scoped=inventory
@@ -1113,9 +1116,9 @@ proc compileInboundListenerProjection*(catalog:FirewallCatalog; policy:CompiledF
           inc rows
           ranges.add(PortInterval(first:points[j],last:points[j+1]-1))
       if ranges.len>0:output.cells.add(InboundPolicyCell(binding:i,remote:prefix,
-        zone:zone,remotePorts:ranges))
+        zone:zone,remotePorts:move(ranges)))
   output.compiled=true
-  result=output
+  result=move(output)
 
 proc plannedInboundCell*(projection:InboundProjection; local,remote:IpAddress;
     protocol:WireProtocol; port,ifindex,sourcePort:int):int =

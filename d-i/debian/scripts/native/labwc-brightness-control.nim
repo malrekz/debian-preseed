@@ -37,8 +37,8 @@ proc fixedExec(path: string, args: seq[string]) {.noreturn.} =
   if closeRange(3.cuint, high(cuint), 0.cint) != 0:
     fail("cannot close inherited brightness descriptors")
   let argv = allocCStringArray(args)
+  defer: deallocCStringArray(argv)
   discard posix.execv(path.cstring, argv)
-  deallocCStringArray(argv)
   fail("brightness helper could not be executed")
 
 proc percentage(raw: string): string =

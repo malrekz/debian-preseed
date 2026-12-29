@@ -22,6 +22,7 @@ import std/[os, posix, unicode]
 #include <sys/file.h>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -472,12 +473,46 @@ proc dpSignalFdRaw(): cint {.importc: "dp_signal_descriptor", nodecl.}
 proc dpSignalFd*(): cint = dpSignalFdRaw()
 
 when defined(desktopSessionSupervisor):
+  {.emit: """
+static void dp_session_wait_exit(pid_t pid, int timeout_ms) {
+    if (timeout_ms <= 0) return;
+    if (pid > 0) {
+        int pfd = (int)syscall(SYS_pidfd_open, pid, 0);
+        if (pfd >= 0) {
+            struct pollfd pf = {pfd, POLLIN, 0};
+            int prc = poll(&pf, 1, timeout_ms);
+            close(pfd);
+            if (prc >= 0 || errno == EINTR) return;
+        } else if (errno == ESRCH) {
+            return;
+        }
+    }
+    sigset_t chld;
+    sigemptyset(&chld);
+    sigaddset(&chld, SIGCHLD);
+    int sfd = signalfd(-1, &chld, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (sfd >= 0) {
+        struct pollfd pf = {sfd, POLLIN, 0};
+        int prc = poll(&pf, 1, timeout_ms);
+        if (prc > 0 && (pf.revents & POLLIN)) {
+            struct signalfd_siginfo info;
+            while (read(sfd, &info, sizeof info) == (ssize_t)sizeof info) {}
+        }
+        close(sfd);
+        if (prc >= 0 || errno == EINTR) return;
+    }
+    struct timespec ts = {timeout_ms / 1000, (long)(timeout_ms % 1000) * 1000000L};
+    (void)sigtimedwait(&chld, NULL, &ts);
+}
+""".}
   proc dpSessionAdmitRaw(runtime, path: cstring; fd: cint): cint
     {.importc: "dp_session_admit", nodecl.}
   proc dpSessionStartRaw(argv: cstringArray; pid: ptr Pid): cint
     {.importc: "dp_session_start", nodecl.}
   proc dpSessionEventRaw(timeout: cint): cint
     {.importc: "dp_session_event", nodecl.}
+  proc dpSessionWaitExitRaw(pid: Pid; timeout: cint)
+    {.importc: "dp_session_wait_exit", nodecl.}
   proc dpSessionReapRaw(pid: Pid; status: ptr cint): cint
     {.importc: "dp_reap", nodecl.}
   proc dpSessionStatusRaw(status: cint): cint
@@ -490,6 +525,7 @@ when defined(desktopSessionSupervisor):
   proc dpSessionStart*(argv: cstringArray; pid: ptr Pid): cint =
     dpSessionStartRaw(argv, pid)
   proc dpSessionEvent*(timeout: cint): cint = dpSessionEventRaw(timeout)
+  proc dpSessionWaitExit*(pid: Pid; timeout: cint) = dpSessionWaitExitRaw(pid, timeout)
   proc dpSessionReap*(pid: Pid; status: ptr cint): cint =
     dpSessionReapRaw(pid, status)
   proc dpSessionStatus*(status: cint): cint = dpSessionStatusRaw(status)

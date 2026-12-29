@@ -1266,7 +1266,7 @@ def download_artifact(
     )
     try:
         info = destination.lstat()
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_CACHE_ARCHIVE_BYTES:
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_ARCHIVE_BYTES:
             fail(f"downloaded {artifact.name} archive exceeds its size bound")
     except OSError:
         fail(f"downloaded {artifact.name} artifact is unavailable")
@@ -1350,7 +1350,7 @@ def download_plugin_file(
                         if not chunk:
                             break
                         observed += len(chunk)
-                        if observed > MAX_CACHE_ARCHIVE_BYTES:
+                        if observed > MAX_ARCHIVE_BYTES:
                             fail(f"yt-dlp plugin {plugin_file.plugin_id} exceeds its size bound")
                         digest.update(chunk)
                         target.write(chunk)

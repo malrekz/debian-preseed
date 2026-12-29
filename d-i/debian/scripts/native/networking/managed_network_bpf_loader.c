@@ -442,8 +442,9 @@ static int mn_bpf_index_exact(struct mn_bpf *p,unsigned map,const uint8_t scope[
     unsigned char *sorted=NULL;
     int rc=-1;
     if(count) {
+        if(stride==0||count>SIZE_MAX/stride)goto out;
         sorted=malloc(count*stride);
-        if(!sorted)return -1;
+        if(!sorted)goto out;
         memcpy(sorted,expected,count*stride);
         qsort(sorted,count,stride,compare);
         for(size_t i=1;i<count;++i)

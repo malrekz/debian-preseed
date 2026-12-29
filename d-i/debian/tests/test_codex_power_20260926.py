@@ -240,6 +240,7 @@ class BackendReadinessTests(unittest.TestCase):
         import hashlib
         import importlib.util
         import shutil
+        import subprocess
         import time
         if shutil.which('nim') != '/usr/bin/nim' or not shutil.which('gcc'):
             self.skipTest('native compiler required in the isolated guest')

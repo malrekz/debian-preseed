@@ -33,7 +33,7 @@ type
     container, keyframe: bool
     ruleIndex: int
   Parser = object
-    raw: string
+    raw: ptr string
     pos: int
     stack: seq[Frame]
 
@@ -47,18 +47,22 @@ const
 proc supportsCss*(target: TargetId): bool =
   Targets[target].path.endsWith(".css")
 
-proc at(p: Parser; token: string): bool =
-  p.pos <= p.raw.len and token.len <= p.raw.len - p.pos and
-    p.raw[p.pos ..< p.pos + token.len] == token
+proc at(p: Parser; token: string): bool {.inline.} =
+  result = false
+  if p.pos < 0 or p.pos > p.raw[].len or token.len > p.raw[].len - p.pos:
+    return
+  for i in 0 ..< token.len:
+    if p.raw[][p.pos + i] != token[i]: return
+  result = true
 
 proc skipComment(p: var Parser) =
-  let finish = p.raw.find("*/", p.pos + 2)
+  let finish = p.raw[].find("*/", p.pos + 2)
   if finish < 0: invalid("unterminated CSS comment")
   p.pos = finish + 2
 
 proc trivia(p: var Parser) =
-  while p.pos < p.raw.len:
-    if p.raw[p.pos] in SpaceChars:
+  while p.pos < p.raw[].len:
+    if p.raw[][p.pos] in SpaceChars:
       inc p.pos
     elif p.at("/*"):
       p.skipComment()
@@ -69,37 +73,39 @@ proc segment(p: var Parser; terminators: set[char]; comment: var bool): ByteSpan
   ## and quoted/escaped text. Comments in owned values are refused below.
   let start = p.pos
   var quote = '\0'
-  var stack: seq[char]
-  while p.pos < p.raw.len:
-    let ch = p.raw[p.pos]
+  var stack: array[32, char]
+  var depth = 0
+  while p.pos < p.raw[].len:
+    let ch = p.raw[][p.pos]
     if ch == '\\':
       p.pos += 2
-      if p.pos > p.raw.len: invalid("truncated CSS escape")
+      if p.pos > p.raw[].len: invalid("truncated CSS escape")
       continue
     if quote != '\0':
       if ch == quote: quote = '\0'
       elif ch in {'\r', '\n'}: invalid("newline in CSS string")
       inc p.pos
       continue
-    if p.at("/*"):
+    if ch == '/' and p.pos + 1 < p.raw[].len and p.raw[][p.pos + 1] == '*':
       comment = true
       p.skipComment()
       continue
     if ch in {'"', '\''}:
       quote = ch
     elif ch in {'(', '['}:
-      if stack.len >= 32: invalid("CSS expression nesting limit")
-      stack.add(if ch == '(': ')' else: ']')
+      if depth >= stack.len: invalid("CSS expression nesting limit")
+      stack[depth] = if ch == '(': ')' else: ']'
+      inc depth
     elif ch in {')', ']'}:
-      if stack.len == 0 or stack[^1] != ch:
+      if depth == 0 or stack[depth - 1] != ch:
         invalid("unbalanced CSS expression")
-      discard stack.pop()
-    elif stack.len == 0 and ch in terminators:
+      dec depth
+    elif depth == 0 and ch in terminators:
       return (start, p.pos)
     elif ch in {'{', '}'}:
       invalid("unexpected CSS block inside expression")
     inc p.pos
-  if quote != '\0' or stack.len != 0:
+  if quote != '\0' or depth != 0:
     invalid("unterminated CSS expression")
   return (start, p.pos)
 
@@ -117,7 +123,7 @@ proc parseCss*(target: TargetId; raw: string): CssDocument =
   result.target = target
   result.raw = raw
   result.index = initTable[string, seq[int]]()
-  var p = Parser(raw: raw)
+  var p = Parser(raw: unsafeAddr raw)
   var ruleIndex = 0
   while true:
     p.trivia()
@@ -240,7 +246,7 @@ proc compileCssAnchors*(reg: Registry; target: TargetId; authored: string): CssA
     while true:
       let start = nextMarker(canonical.value, cursor)
       if start < 0: break
-      let prefixLength = if canonical.value[start .. ^1].startsWith(ThemePrefix):
+      let prefixLength = if canonical.value.continuesWith(ThemePrefix, start):
                            ThemePrefix.len else: InstallerPrefix.len
       let finish = canonical.value.find("__", start + prefixLength)
       if finish < 0 or finish == start + prefixLength or pattern.tokens.len >= 32:

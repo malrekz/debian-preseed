@@ -612,19 +612,29 @@ normalize_account_home_permissions() {
 
   # Prune before chmod or descent. NFS bind parents are root-owned and immutable;
   # their unmounted endpoints must stay 0000. -xdev alone does not protect them.
+  # Also prune owned 0644 web-app desktop and icon projection directories.
   # Numeric -user also works with the installer's BusyBox find (unlike -uid).
-  find "$target_home" -xdev ! -user "$account_uid" -prune -o -type d -exec chmod 0700 {} + || {
+  find "$target_home" -xdev \( -path "$target_home/.local/share/applications" -o -path "$target_home/.local/share/icons/hicolor/128x128/apps" -o ! -user "$account_uid" \) -prune -o -type d -exec chmod 0700 {} + || {
     log "fatal: failed to normalize target account home directories"
     exit 1
   }
-  find "$target_home" -xdev ! -user "$account_uid" -prune -o -type f -perm -0100 -exec chmod 0700 {} + || {
+  find "$target_home" -xdev \( -path "$target_home/.local/share/applications" -o -path "$target_home/.local/share/icons/hicolor/128x128/apps" -o ! -user "$account_uid" \) -prune -o -type f -perm -0100 -exec chmod 0700 {} + || {
     log "fatal: failed to normalize executable target account files"
     exit 1
   }
-  find "$target_home" -xdev ! -user "$account_uid" -prune -o -type f ! -perm -0100 -exec chmod 0600 {} + || {
+  find "$target_home" -xdev \( -path "$target_home/.local/share/applications" -o -path "$target_home/.local/share/icons/hicolor/128x128/apps" -o ! -user "$account_uid" \) -prune -o -type f ! -perm -0100 -exec chmod 0600 {} + || {
     log "fatal: failed to normalize non-executable target account files"
     exit 1
   }
+  for proj_dir in \
+    "$target_home/.local/share/applications" \
+    "$target_home/.local/share/icons/hicolor/128x128/apps"
+  do
+    if [ -d "$proj_dir" ] && [ ! -L "$proj_dir" ]; then
+      owned_proj=$(find "$proj_dir" -maxdepth 0 -type d -user "$account_uid" -print) &&
+        [ "$owned_proj" = "$proj_dir" ] && chmod 0700 "$proj_dir" || true
+    fi
+  done
   log "info: normalized account-owned home directories to 0700 and regular files to 0600 or 0700"
 }
 

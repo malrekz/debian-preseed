@@ -44,6 +44,7 @@ type
     appId*, instance*, userRevision*, webRevision*: string
     online*: bool
     requestedProfile*, display*, maintenanceOp*: string
+    sessionLang*, sessionTz*: string
 
 {.emit: """
 #include <errno.h>
@@ -262,8 +263,33 @@ proc writeAtomicRaw(dir, leaf: cstring; uid: uint32; data: cstring; len: csize_t
 proc reject(msg = "webapp supervisor rejected") {.noreturn.} =
   raise newException(ValueError, msg)
 
+proc validSessionLang*(v: string): bool =
+  result = false
+  if v.len < 1 or v.len > 64 or v == "C" or v == "POSIX": return
+  for ch in v:
+    if ch notin {'A'..'Z', 'a'..'z', '0'..'9', '_', '.', '@', '-'}:
+      return
+  result = true
+
+proc validSessionTz*(v: string): bool =
+  result = false
+  if v.len < 1 or v.len > 64: return
+  let startIdx = if v[0] == ':': 1 else: 0
+  if startIdx >= v.len: return
+  var prevDot = false
+  for i in startIdx ..< v.len:
+    let ch = v[i]
+    if ch notin {'A'..'Z', 'a'..'z', '0'..'9', '_', '/', '+', '.', '-'}:
+      return
+    if ch == '.':
+      if prevDot: return
+      prevDot = true
+    else:
+      prevDot = false
+  result = true
+
 proc parseWebAppSupervisorPlan*(packet: openArray[string]): WebAppPlan =
-  if packet.len != 13 or packet[0] != "named-supervisor-v7" or packet[1] != "webapp":
+  if (packet.len != 13 and packet.len != 15) or packet[0] != "named-supervisor-v7" or packet[1] != "webapp":
     reject()
   result.gpuMode = packet[2]
   result.profileMode = packet[3]
@@ -277,6 +303,11 @@ proc parseWebAppSupervisorPlan*(packet: openArray[string]): WebAppPlan =
   result.requestedProfile = packet[10]
   result.display = packet[11]
   result.maintenanceOp = packet[12]
+  if packet.len == 15:
+    if packet[13].len > 0 and not validSessionLang(packet[13]): reject()
+    if packet[14].len > 0 and not validSessionTz(packet[14]): reject()
+    result.sessionLang = packet[13]
+    result.sessionTz = packet[14]
   if result.gpuMode notin ["launch", "intel", "nvidia"] or
       result.profileMode notin ["persistent", "ephemeral"] or
       not validPolicyRevision(result.policyRevision) or
@@ -826,6 +857,17 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
     if gpuEffective == "opengl":
       cmd.add(gpuMountArguments(gpuSelection, gpuRoots.dev))
     cmd.add(["--chdir", "/home/webapp"])
+    let envLang = getEnv("LANG")
+    let sessionLang =
+      if validSessionLang(plan.sessionLang): plan.sessionLang
+      elif validSessionLang(envLang): envLang
+      else: "C.UTF-8"
+    let envTz = getEnv("TZ")
+    let sessionTz =
+      if validSessionTz(plan.sessionTz): plan.sessionTz
+      elif validSessionTz(envTz): envTz
+      else: ""
+
     # Fixed clean environment (zero host HOME, zero DBUS_SYSTEM_BUS_ADDRESS, zero WEBKIT_*/WPE_*)
     var envPairsList = @[
       ("HOME", "/home/webapp"),
@@ -837,12 +879,12 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
       ("XDG_STATE_HOME", "/home/webapp/.local/state"),
       ("XDG_RUNTIME_DIR", runtimeDest),
       ("DBUS_SESSION_BUS_ADDRESS", "unix:path=" & runtimeDest & "/bus"),
-      ("LANG", "C.UTF-8"),
-      ("LC_ALL", "C.UTF-8"),
-      ("TZ", "UTC"),
+      ("LANG", sessionLang),
       ("PATH", "__INSTALLER_PATH_DIR_USR__/bin:/bin"),
       ("GST_REGISTRY_FORK", "no"),
     ]
+    if sessionTz.len > 0:
+      envPairsList.add(("TZ", sessionTz))
     if not maintenance:
       envPairsList.add(("WAYLAND_DISPLAY", plan.display))
     if gpuEffective == "opengl":
@@ -1028,7 +1070,7 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
                 feat notin ["http_auth", "external_link", "popup"],
             }
             discard sendControlFrame(consentSock, reqFrame)
-            let mgrEnv = @[
+            var mgrEnv = @[
               "PATH=" & managedPath, "HOME=" & account.home,
               "USER=" & account.name, "LOGNAME=" & account.name,
               "XDG_RUNTIME_DIR=" & account.runtime,
@@ -1036,8 +1078,10 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
               "GDK_BACKEND=wayland",
               "WAYLAND_DISPLAY=" & plan.display,
               "DBUS_SESSION_BUS_ADDRESS=unix:path=" & account.runtime & "/bus",
-              "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "TZ=UTC",
+              "LANG=" & sessionLang,
             ]
+            if sessionTz.len > 0:
+              mgrEnv.add("TZ=" & sessionTz)
             try:
               consentChild = spawnOwned(@[managerBin, "--consent-fd", $cPair[1]],
                 mgrEnv, [cPair[1]], false)
@@ -1068,6 +1112,10 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
       while pendingPeers.len > 0:
         closePeerAt(pendingPeers.len - 1, "instance stopping")
 
+    var fds = newSeqOfCap[TPollfd](16)
+    var peerPollIdx = newSeqOfCap[tuple[peerIdx, pollIdx: int]](maxPendingPeers)
+    var toClose = newSeqOfCap[int](maxPendingPeers)
+
     while true:
       if stopRequested:
         if sandboxExited and ctrlPair[0] < 3: break
@@ -1080,7 +1128,9 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
           closePeerAt(pi, "timeout")
         dec pi
 
-      var fds: seq[TPollfd] = @[]
+      fds.setLen(0)
+      peerPollIdx.setLen(0)
+      toClose.setLen(0)
       let chanIdx = if brokerOwned and not stopRequested: fds.len else: -1
       if brokerOwned and not stopRequested:
         fds.add(TPollfd(fd: channel, events: cshort(POLLIN)))
@@ -1109,7 +1159,6 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
       if not stopRequested and consentChild.monitor >= 3:
         fds.add(TPollfd(fd: consentChild.monitor, events: cshort(POLLIN)))
 
-      var peerPollIdx: seq[tuple[peerIdx, pollIdx: int]]
       if not stopRequested:
         for idx, p in pendingPeers:
           if p.awaitingNonce.len == 0:
@@ -1149,6 +1198,7 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
       if chanIdx >= 0 and fds[chanIdx].revents != 0:
         runtimeState = "stopping"
         discard sendControlFrame(ctrlPair[0], %*{"v": 1, "op": "stop"})
+        result = 75
         stopRequested = true
         stopDeadline = deadlineAfter(3500)
         finishConsent("deny", false)
@@ -1186,7 +1236,8 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
         elif st == 1:
           handleRuntimeMsg(msg)
       # 5. Active consent UI reply or exit
-      if consentSockIdx >= 0 and fds[consentSockIdx].revents != 0:
+      if consentSockIdx >= 0 and fds[consentSockIdx].revents != 0 and
+          (consentSock >= 3 or consentChild.pid > 1):
         var reply: JsonNode
         let st = recvControlFrame(consentSock, reply)
         if st == 1 and reply.getOrDefault("nonce").getStr("") == consentNonce:
@@ -1197,10 +1248,10 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
           finishConsent((if dec == "allow": "allow" else: "deny"), rem, u, p)
         elif st < 0:
           finishConsent("deny", false)
-      if consentPidIdx >= 0 and fds[consentPidIdx].revents != 0:
+      if consentPidIdx >= 0 and fds[consentPidIdx].revents != 0 and
+          (consentSock >= 3 or consentChild.pid > 1):
         finishConsent("deny", false)
       # 6. Service already-accepted control peers non-blockingly (zero blocking poll!)
-      var toClose: seq[int]
       for entry in peerPollIdx:
         let rev = fds[entry.pollIdx].revents
         if rev == 0: continue

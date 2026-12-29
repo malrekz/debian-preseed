@@ -18,7 +18,7 @@ type
     name*, identity*: string
     children: Table[string, int]
   XmlParser = object
-    raw: string
+    raw: ptr string
     pos: int
     mode: XmlMode
     stack: seq[Frame]
@@ -32,52 +32,56 @@ const
   NameStart = {'a'..'z', 'A'..'Z', '_'}
   NameChars = NameStart + {'0'..'9', '.', '-', ':'}
 
-proc at(p: XmlParser; token: string): bool =
-  p.pos <= p.raw.len and token.len <= p.raw.len - p.pos and
-    p.raw[p.pos ..< p.pos + token.len] == token
+proc at(p: XmlParser; token: string): bool {.inline.} =
+  result = false
+  if p.pos < 0 or p.pos > p.raw[].len or token.len > p.raw[].len - p.pos:
+    return
+  for i in 0 ..< token.len:
+    if p.raw[][p.pos + i] != token[i]: return
+  result = true
 
 proc skipSpace(p: var XmlParser) =
-  while p.pos < p.raw.len and p.raw[p.pos] in XmlSpace: inc p.pos
+  while p.pos < p.raw[].len and p.raw[][p.pos] in XmlSpace: inc p.pos
 
 proc require(p: var XmlParser; ch: char) =
-  if p.pos >= p.raw.len or p.raw[p.pos] != ch:
+  if p.pos >= p.raw[].len or p.raw[][p.pos] != ch:
     invalid("invalid XML delimiter")
   inc p.pos
 
 proc name(p: var XmlParser): string =
   let first = p.pos
-  if p.pos >= p.raw.len or p.raw[p.pos] notin NameStart:
+  if p.pos >= p.raw[].len or p.raw[][p.pos] notin NameStart:
     invalid("invalid XML name")
   inc p.pos
-  while p.pos < p.raw.len and p.raw[p.pos] in NameChars:
+  while p.pos < p.raw[].len and p.raw[][p.pos] in NameChars:
     inc p.pos
     if p.pos - first > MaxXmlName: invalid("XML name exceeds limit")
-  return p.raw[first ..< p.pos]
+  return p.raw[][first ..< p.pos]
 
 proc attribute(p: var XmlParser): Attribute =
   result.name = p.name()
   p.skipSpace()
   p.require('=')
   p.skipSpace()
-  if p.pos >= p.raw.len or p.raw[p.pos] notin {'"', '\''}:
+  if p.pos >= p.raw[].len or p.raw[][p.pos] notin {'"', '\''}:
     invalid("XML attribute requires quotes")
-  let quote = p.raw[p.pos]
+  let quote = p.raw[][p.pos]
   inc p.pos
   let first = p.pos
-  while p.pos < p.raw.len and p.raw[p.pos] != quote:
-    if p.raw[p.pos] == '<' or ord(p.raw[p.pos]) < 32 and p.raw[p.pos] notin XmlSpace:
+  while p.pos < p.raw[].len and p.raw[][p.pos] != quote:
+    if p.raw[][p.pos] == '<' or ord(p.raw[][p.pos]) < 32 and p.raw[][p.pos] notin XmlSpace:
       invalid("invalid XML attribute text")
     if p.pos - first >= 32768: invalid("XML attribute exceeds limit")
     inc p.pos
-  if p.pos >= p.raw.len: invalid("unterminated XML attribute")
+  if p.pos >= p.raw[].len: invalid("unterminated XML attribute")
   result.span = (first, p.pos)
-  result.value = slice(p.raw, result.span)
+  result.value = slice(p.raw[], result.span)
   inc p.pos
 
 proc parseElements*(raw: string; mode: XmlMode): seq[Element] =
   documentInput(raw)
   if mode == pangoFragment and raw.len > 32768: invalid("Pango fragment exceeds limit")
-  var p = XmlParser(raw: raw, mode: mode)
+  var p = XmlParser(raw: unsafeAddr raw, mode: mode)
   # Synthetic root gives each top-level element a stable sibling identity.
   p.stack.add(Frame(identity: "", children: initTable[string, int]()))
   while p.pos < raw.len:
@@ -133,8 +137,7 @@ proc parseElements*(raw: string; mode: XmlMode): seq[Element] =
       if p.pos == before or names.len >= MaxXmlAttributes:
         invalid("invalid XML attribute separator or count")
       let attr = p.attribute()
-      if attr.name in names: invalid("duplicate XML attribute")
-      names.incl(attr.name)
+      if names.containsOrIncl(attr.name): invalid("duplicate XML attribute")
       element.attributes.add(attr)
     if mode == svgDocument:
       for attr in element.attributes:

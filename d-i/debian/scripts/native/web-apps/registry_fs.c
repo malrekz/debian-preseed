@@ -147,6 +147,55 @@ int webapp_read(int parent, const char *leaf, uint32_t uid, int mode,
     if (!user_ok(uid) || !directory_ok(parent, uid, 0)) return -1;
     return read_owned(parent, leaf, uid, mode, buffer, cap, NULL);
 }
+int webapp_stat_leaf(int parent, const char *leaf, uint32_t uid, int mode,
+                     uint64_t meta[5]) {
+    if (!user_ok(uid) || !directory_ok(parent, uid, 0) || !leaf_ok(leaf) || !meta)
+        return -1;
+    struct stat st;
+    if (fstatat(parent, leaf, &st, AT_SYMLINK_NOFOLLOW) != 0)
+        return errno == ENOENT ? WA_MISSING : -1;
+    if (!S_ISREG(st.st_mode) || st.st_uid != uid || st.st_nlink != 1 ||
+        (st.st_mode & 07777) != (mode_t)mode || st.st_size < 0)
+        return -1;
+    meta[0] = (uint64_t)st.st_dev;
+    meta[1] = (uint64_t)st.st_ino;
+    meta[2] = (uint64_t)st.st_mtim.tv_sec;
+    meta[3] = (uint64_t)st.st_mtim.tv_nsec;
+    meta[4] = (uint64_t)st.st_size;
+    return 0;
+}
+int webapp_heal_projection_mode(int parent, const char *leaf, uint32_t uid) {
+    /* Strictly-scoped 0600 -> 0644 self-healing ONLY for owned, single-link,
+     * non-symlink local.webapp.* desktop/icon projection files. Never weakens
+     * checks on foreign UIDs, symlinks, hardlinks, or group/world-writable modes. */
+    if (!user_ok(uid) || !directory_ok(parent, uid, 0) || !leaf_ok(leaf)) return -1;
+    if (strncmp(leaf, "local.webapp.", 13) != 0) return -1;
+    size_t n = strlen(leaf);
+    int valid_ext = (n > 21 && strcmp(leaf + n - 8, ".desktop") == 0) ||
+                    (n > 17 && strcmp(leaf + n - 4, ".png") == 0);
+    if (!valid_ext) return -1;
+    int fd = open_below(parent, leaf, O_RDONLY | O_NONBLOCK | O_CLOEXEC, 0, 1);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    struct stat st, named;
+    int rc = -1;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != uid ||
+        st.st_nlink != 1 || fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) ||
+        !same_inode(&st, &named)) {
+        goto done;
+    }
+    mode_t mode = st.st_mode & 07777;
+    if (mode == 0644) {
+        rc = 0;
+        goto done;
+    }
+    if (mode == 0600) {
+        if (fchmod(fd, 0644) == 0 && fsync(fd) == 0 && fsync(parent) == 0) rc = 0;
+        goto done;
+    }
+done:
+    close(fd);
+    return rc;
+}
 static int leaf_state_current(int parent, const char *leaf, const struct stat *observed,
                               int absent) {
     struct stat current;
@@ -484,9 +533,11 @@ done:
 
 static int matches_blob(int parent, const char *leaf, uint32_t uid, int mode,
                         const char *expected, size_t len, struct stat *identity) {
-    char *verify = (char *)malloc(WA_BLOB_LIMIT + 1U);
+    if (len > WA_BLOB_LIMIT) return 0;
+    size_t cap = len < WA_BLOB_LIMIT ? len + 2U : WA_BLOB_LIMIT + 1U;
+    char *verify = (char *)malloc(cap);
     if (!verify) return 0;
-    int n = read_owned_bounded(parent, leaf, uid, mode, verify, WA_BLOB_LIMIT + 1U, WA_BLOB_LIMIT, identity);
+    int n = read_owned_bounded(parent, leaf, uid, mode, verify, cap, WA_BLOB_LIMIT, identity);
     int ok = (!len) ? (n == WA_MISSING) : (n >= 0 && (size_t)n == len && !memcmp(verify, expected, len));
     free(verify);
     return ok;

@@ -8229,6 +8229,7 @@ static int mb_ct_retire_capture(struct mb_ct_retire_inventory *inventory,
     if(inventory->count==inventory->capacity) {
         uint32_t capacity=inventory->capacity?inventory->capacity*2U:64U;
         if(capacity>MB_CT_RETIRE_MAX)capacity=MB_CT_RETIRE_MAX;
+        if((size_t)capacity>SIZE_MAX/sizeof *inventory->rows)return -1;
         struct mb_ct_retire_receipt *rows=realloc(inventory->rows,(size_t)capacity*sizeof *rows);
         if(!rows)return -1;
         inventory->rows=rows;inventory->capacity=capacity;
@@ -8296,6 +8297,7 @@ static int mb_ct_expect_retire_capture(void *context,int family,const struct nlm
     if(inventory->count==inventory->capacity) {
         uint32_t cap=inventory->capacity?inventory->capacity*2U:16U;
         if(cap>MB_CT_EXPECT_RETIRE_MAX)cap=MB_CT_EXPECT_RETIRE_MAX;
+        if((size_t)cap>SIZE_MAX/sizeof *inventory->rows)return -1;
         struct mb_ct_expect_retire_row *rows=realloc(inventory->rows,(size_t)cap*sizeof *rows);
         if(!rows)return -1;
         inventory->rows=rows;inventory->capacity=cap;
@@ -11231,7 +11233,7 @@ proc routedFingerprint(raw:string; omitCache:bool):array[64,char] =
   require(digest.len==result.len,"invalid routed fingerprint digest")
   for i,c in digest:result[i]=c
 
-proc canReconcileRoutedStage(r:RoutedNftReceipt; operation:RoutedNftOperation;
+proc canReconcileRoutedStage(r:var RoutedNftReceipt; operation:RoutedNftOperation;
                              observed:uint64):bool =
   ## A late observation is retirement-only and cannot replace a
   ## previously pinned handle or an authorized traffic state.
@@ -12661,10 +12663,23 @@ proc reacquireReplacementInputs(store:ActivationStore; candidate:CandidateGenera
   inputs.ulaPrefix=default(UlaPrefix)
   qualifyBootstrapInputs(store,candidate,inputs,routeWatch,deadline,replacePool)
 
-proc servicePolls(children:openArray[ServiceProcess]):seq[TPollfd] =
+proc appendServicePolls(polls:var seq[TPollfd]; children:openArray[ServiceProcess]) =
   for child in children:
-    for watched in supervisionWatches(child):
-      result.add(TPollfd(fd:watched.fd,events:watched.events))
+    for watched in supervisionWatchItems(child):
+      polls.add(TPollfd(fd:watched.fd,events:watched.events))
+
+proc appendDnsGraphPolls(polls:var seq[TPollfd]; graph:DnsGraphOwner) =
+  for child in dnsGraphProcessItems(graph):
+    for watched in supervisionWatchItems(child):
+      polls.add(TPollfd(fd:watched.fd,events:watched.events))
+
+proc appendPrivateProxyPolls(polls:var seq[TPollfd]; instance:PrivateProxyOwner) =
+  for child in serviceChildItems(instance):
+    for watched in supervisionWatchItems(child):
+      polls.add(TPollfd(fd:watched.fd,events:watched.events))
+
+proc servicePolls(children:openArray[ServiceProcess]):seq[TPollfd] =
+  appendServicePolls(result, children)
 
 proc bootstrapWait(children:openArray[ServiceProcess]; routeWatch:cint;
                    deadline:int64; retiring:bool):bool =
@@ -13432,40 +13447,49 @@ proc signaledWorkloadsSelfTest():bool =
   if signaledWorkloads(polls,ranges,1) != @[3,2,1]:return false
   signaledWorkloads(polls,ranges,3) == @[3,2]
 
-proc workloadPolls(w:NativeWorkload):seq[TPollfd] =
+proc appendWorkloadPolls(polls:var seq[TPollfd]; w:NativeWorkload) =
   if w==nil or w.retired:return
   # Short-lived service acquirers (Codex/Podman) legitimately hand the connected
   # lease socket FD to their parent runtime and exit once woReady is acknowledged.
   let watchPeerPidfd = not (w.ready and registeredServiceLease(w.owner.identity))
-  if w.peer.fd>=3:result.add(TPollfd(fd:w.peer.fd,events:cshort(POLLIN)))
-  if watchPeerPidfd and w.peer.pidfd>=3:result.add(TPollfd(fd:w.peer.pidfd,events:cshort(POLLIN)))
-  if w.child==nil and w.initFd>=3:result.add(TPollfd(fd:w.initFd,events:cshort(POLLIN)))
-  for fd in [w.routerWatch,w.applicationWatch]:
-    if fd>=3:result.add(TPollfd(fd:fd,events:cshort(POLLIN)))
-  if w.privateProxy!=nil:result.add(servicePolls(serviceChildren(w.privateProxy)))
+  if w.peer.fd>=3:polls.add(TPollfd(fd:w.peer.fd,events:cshort(POLLIN)))
+  if watchPeerPidfd and w.peer.pidfd>=3:polls.add(TPollfd(fd:w.peer.pidfd,events:cshort(POLLIN)))
+  if w.child==nil and w.initFd>=3:polls.add(TPollfd(fd:w.initFd,events:cshort(POLLIN)))
+  if w.routerWatch>=3:polls.add(TPollfd(fd:w.routerWatch,events:cshort(POLLIN)))
+  if w.applicationWatch>=3:polls.add(TPollfd(fd:w.applicationWatch,events:cshort(POLLIN)))
+  if w.privateProxy!=nil:appendPrivateProxyPolls(polls, w.privateProxy)
   if w.child!=nil:
     # The supervisor closes its private control descriptor during its
     # final cleanup, before the kernel reports the exit status. Once
     # released, watch its exact PIDFD instead of mistaking that normal
     # EOF for a premature exit. The outer lifetime client remains watched.
-    if w.child.pidfd>=3:result.add(TPollfd(fd:w.child.pidfd,events:cshort(POLLIN)))
+    if w.child.pidfd>=3:polls.add(TPollfd(fd:w.child.pidfd,events:cshort(POLLIN)))
     if not w.ready and w.child.channel>=3:
-      result.add(TPollfd(fd:w.child.channel,events:cshort(POLLIN)))
+      polls.add(TPollfd(fd:w.child.channel,events:cshort(POLLIN)))
 
 proc workloadBoundaryPolls(fd:cint; pending:NativeWorkload; live:openArray[NativeWorkload];
                             inputs:BootstrapInputs; state:NativeBootstrap;
                             routeWatch:cint; bus:var ResolvedBusWatch):seq[TPollfd] =
+  result = newSeqOfCap[TPollfd](16 + live.len * 6)
   if fd>=3:result.add(TPollfd(fd:fd,events:cshort(POLLIN)))
-  for f in [routeWatch,resolvedOwnerPidfd(inputs.resolved)]:
-    if f>=3 and f!=fd:result.add(TPollfd(fd:f,events:cshort(POLLIN)))
-  result.add(servicePolls(dnsGraphProcesses(state.graph)))
+  if routeWatch>=3 and routeWatch!=fd:result.add(TPollfd(fd:routeWatch,events:cshort(POLLIN)))
+  let resolvedPidfd=resolvedOwnerPidfd(inputs.resolved)
+  if resolvedPidfd>=3 and resolvedPidfd!=fd:result.add(TPollfd(fd:resolvedPidfd,events:cshort(POLLIN)))
+  appendDnsGraphPolls(result, state.graph)
   bus=resolvedBusWatch(inputs.resolved)
   if bus.fd>=3:result.add(TPollfd(fd:bus.fd,events:bus.events))
   for other in live:
     if other==pending:continue
-    result.add(workloadPolls(other))
-  for watched in workloadPolls(pending):
-    if watched.fd!=fd:result.add(watched)
+    appendWorkloadPolls(result, other)
+  let pendingStart=result.len
+  appendWorkloadPolls(result, pending)
+  if fd>=3:
+    var writeIdx=pendingStart
+    for readIdx in pendingStart..<result.len:
+      if result[readIdx].fd!=fd:
+        if writeIdx!=readIdx: result[writeIdx]=result[readIdx]
+        inc writeIdx
+    result.setLen(writeIdx)
 
 proc resolverBoundaryDeadline(deadline:int64; bus:ResolvedBusWatch):int64 =
   # A callback already dispatched inside a synchronous D-Bus read or
@@ -13518,20 +13542,21 @@ proc refreshWorkerAdmissionBoundary(pending:NativeWorkload; live:openArray[Nativ
   # selected sd-bus wait contract. Never drain any of them here.
   if pending==nil:return false
   discard workerAdmissionBoundaryRaw(nil,0,0)
-  var watches= @[TPollfd(fd: -1),TPollfd(fd: -1)]
+  pending.workerWatches.setLen(0)
+  pending.workerWatches.add(TPollfd(fd: -1))
+  pending.workerWatches.add(TPollfd(fd: -1))
   for f in [pending.peer.fd,pending.peer.pidfd,resolvedOwnerPidfd(inputs.resolved)]:
     if f<3:return false
-    watches.add(TPollfd(fd:f,events:cshort(POLLIN)))
-  watches.add(servicePolls(dnsGraphProcesses(state.graph)))
+    pending.workerWatches.add(TPollfd(fd:f,events:cshort(POLLIN)))
+  appendDnsGraphPolls(pending.workerWatches, state.graph)
   if bus.fd<3:return false
   # sd-bus can legitimately request no POLLIN/POLLOUT; poll with
   # events=0 still detects HUP/ERR and its absolute timeout is retained.
-  watches.add(TPollfd(fd:bus.fd,events:bus.events))
+  pending.workerWatches.add(TPollfd(fd:bus.fd,events:bus.events))
   if pending.child!=nil and pending.child.pidfd>=3:
-    watches.add(TPollfd(fd:pending.child.pidfd,events:cshort(POLLIN)))
+    pending.workerWatches.add(TPollfd(fd:pending.child.pidfd,events:cshort(POLLIN)))
   for other in live:
-    if other!=pending:watches.add(workloadPolls(other))
-  pending.workerWatches=move(watches)
+    if other!=pending:appendWorkloadPolls(pending.workerWatches, other)
   workerAdmissionBoundaryRaw(addr pending.workerWatches[0],csize_t(pending.workerWatches.len),deadline)==0
 
 proc quietActivationBoundary(pending:NativeWorkload; live:openArray[NativeWorkload];
@@ -15561,6 +15586,7 @@ proc retireWorkload(store:ActivationStore; state:NativeBootstrap; w:NativeWorklo
     try:
       # All child stop requests have already been issued. Observe the
       # exact receipts without consuming the kernel retirement budget.
+      var polls = newSeqOfCap[TPollfd](16)
       while remainingMillis(proxyDeadline)>0:
         case retirePrivateProxy(w.privateProxy)
         of stRetired:
@@ -15568,7 +15594,8 @@ proc retireWorkload(store:ActivationStore; state:NativeBootstrap; w:NativeWorklo
           break
         of stUncertain:break
         of stPending:
-          var polls=servicePolls(serviceChildren(w.privateProxy))
+          polls.setLen(0)
+          appendPrivateProxyPolls(polls, w.privateProxy)
           let left=remainingMillis(proxyDeadline)
           if left<=0 or polls.len==0:break
           let observed=posix.poll(addr polls[0],Tnfds(polls.len),cint(min(left,int64(high(cint)))))
@@ -16908,16 +16935,17 @@ proc revokeCancelledAdmission(state:NativeBootstrap; candidate:CandidateGenerati
   try:
     let resolvedPidfd=resolvedOwnerPidfd(inputs.resolved)
     if routeWatch<3 or resolvedPidfd<3 or live.len==0:return false
-    var polls= @[TPollfd(fd:routeWatch,events:cshort(POLLIN)),
-      TPollfd(fd:resolvedPidfd,events:cshort(POLLIN))]
-    polls.add(servicePolls(dnsGraphProcesses(state.graph)))
+    var polls = newSeqOfCap[TPollfd](16 + live.len * 6)
+    polls.add(TPollfd(fd:routeWatch,events:cshort(POLLIN)))
+    polls.add(TPollfd(fd:resolvedPidfd,events:cshort(POLLIN)))
+    appendDnsGraphPolls(polls, state.graph)
     let bus=resolvedBusWatch(inputs.resolved)
     let busIndex=polls.len
     polls.add(TPollfd(fd:bus.fd,events:bus.events))
-    var ranges:seq[WorkloadPollRange]
+    var ranges = newSeqOfCap[WorkloadPollRange](live.len)
     for owner in live:
       let first=polls.len
-      polls.add(workloadPolls(owner))
+      appendWorkloadPolls(polls, owner)
       ranges.add((first:first,last:polls.len))
     if waitBrokerRaw(addr polls[0],csize_t(polls.len),0)<0 or
         stoppingRaw()!=0 or routeInvalidatedRaw()!=0:return false
@@ -17438,7 +17466,7 @@ proc reloadNativeGeneration(store:ActivationStore; state:NativeBootstrap;
         let boundary=polls.len
         polls.add(TPollfd(fd:watch,events:cshort(POLLIN)))
         polls.add(TPollfd(fd:resolverFd,events:cshort(POLLIN)))
-        for w in retainedWorkloads:polls.add(workloadPolls(w))
+        for w in retainedWorkloads:appendWorkloadPolls(polls, w)
         let ready=waitBrokerRaw(addr polls[0],csize_t(polls.len),cint(min(left,int64(high(cint)))))
         if ready<0:return osLastError()==OSErrorCode(EINTR) and stoppingRaw()==0
         for i in boundary..<polls.len:
@@ -18807,6 +18835,8 @@ proc runSchema2Broker():int =
     "native infrastructure or IPC publication changed before admission")
   require(notifyProgressRaw(3)==0,"cannot acknowledge Schema-2 broker readiness")
   var resolverDirty=false
+  var polls = newSeqOfCap[TPollfd](64)
+  var ranges = newSeqOfCap[WorkloadPollRange](16)
   while stoppingRaw()==0 and state!=nil and state.released:
     if not verifyAdminListener(listener) or not verifyWorkloadListener(workListener) or
         routeInvalidatedRaw()!=0:
@@ -18816,19 +18846,21 @@ proc runSchema2Broker():int =
     # resolver verification. Preserve dirty state across interrupted polls.
     resolverDirty=consumeResolvedChanges(inputs.resolved) or resolverDirty
     let bus=resolvedBusWatch(inputs.resolved)
-    var polls= @[TPollfd(fd:listener.fd,events:cshort(POLLIN)),TPollfd(fd:watch,events:cshort(POLLIN)),
-      TPollfd(fd:resolvedOwnerPidfd(inputs.resolved),events:cshort(POLLIN))]
-    polls.add(servicePolls(dnsGraphProcesses(state.graph)))
+    polls.setLen(0)
+    polls.add(TPollfd(fd:listener.fd,events:cshort(POLLIN)))
+    polls.add(TPollfd(fd:watch,events:cshort(POLLIN)))
+    polls.add(TPollfd(fd:resolvedOwnerPidfd(inputs.resolved),events:cshort(POLLIN)))
+    appendDnsGraphPolls(polls, state.graph)
     let busIndex=polls.len
     polls.add(TPollfd(fd:bus.fd,events:bus.events))
     let workloadIndex=polls.len
     let pendingLimit=min(int64(maxPendingQueries),candidate.transport.globalLimits[capPending])
     let listenerEvents=if int64(pending.len)<pendingLimit:cshort(POLLIN) else:0.cshort
     polls.add(TPollfd(fd:workListener.fd,events:listenerEvents))
-    var ranges:seq[WorkloadPollRange]
+    ranges.setLen(0)
     for w in live:
       let first=polls.len
-      polls.add(workloadPolls(w))
+      appendWorkloadPolls(polls, w)
       ranges.add((first:first,last:polls.len))
     let queryStart=polls.len
     var pollDeadline=bus.deadline

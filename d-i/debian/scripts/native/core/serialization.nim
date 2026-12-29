@@ -3,7 +3,7 @@
 import std/[json, unicode]
 
 type Cursor = object
-  text: string
+  text: ptr string
   pos: int
   nodes: int
 
@@ -14,23 +14,23 @@ proc peek(c: Cursor): char {.inline.} =
   # Always initialize the scalar before the checked string access. EOF is
   # distinct from every JSON token; raw NUL is rejected by the parser.
   result = '\0'
-  if c.pos >= 0 and c.pos < c.text.len:
-    result = c.text[c.pos]
+  if c.pos >= 0 and c.pos < c.text[].len:
+    result = c.text[][c.pos]
 
 proc whitespace(c: var Cursor) =
-  while c.pos < c.text.len and c.text[c.pos] in {' ', '\t', '\r', '\n'}:
+  while c.pos < c.text[].len and c.text[][c.pos] in {' ', '\t', '\r', '\n'}:
     inc c.pos
 
 proc require(c: var Cursor; ch: char) =
-  if c.pos < 0 or c.pos >= c.text.len or c.text[c.pos] != ch: invalid()
+  if c.pos < 0 or c.pos >= c.text[].len or c.text[][c.pos] != ch: invalid()
   inc c.pos
 
 proc hex4(c: var Cursor): int =
-  if c.pos < 0 or c.pos > c.text.len or c.text.len - c.pos < 4: invalid()
+  if c.pos < 0 or c.pos > c.text[].len or c.text[].len - c.pos < 4: invalid()
   let endPos = c.pos + 4
   result = 0
   while c.pos < endPos:
-    let ch = c.text[c.pos]
+    let ch = c.text[][c.pos]
     inc c.pos
     let digit = case ch
       of '0'..'9': ord(ch) - ord('0')
@@ -47,13 +47,13 @@ proc appendSpan(c: Cursor; value: var string; first: int) =
   if count == 0: return
   let previous = value.len
   value.setLen(previous + count)
-  copyMem(addr value[previous], unsafeAddr c.text[first], count)
+  copyMem(addr value[previous], unsafeAddr c.text[][first], count)
 
 proc stringValue(c: var Cursor): string =
   c.require('"')
   var first = c.pos
-  while c.pos < c.text.len:
-    let ch = c.text[c.pos]
+  while c.pos < c.text[].len:
+    let ch = c.text[][c.pos]
     if ch == '"':
       c.appendSpan(result, first)
       inc c.pos
@@ -64,8 +64,8 @@ proc stringValue(c: var Cursor): string =
       continue
     c.appendSpan(result, first)
     inc c.pos
-    if c.pos >= c.text.len: invalid()
-    let escape = c.text[c.pos]
+    if c.pos >= c.text[].len: invalid()
+    let escape = c.text[][c.pos]
     inc c.pos
     case escape
     of '"', '\\', '/': result.add(escape)
@@ -97,18 +97,18 @@ proc integral(c: var Cursor): BiggestInt =
   ## Accumulate negatively so low(BiggestInt) remains representable.
   let negative = c.peek == '-'
   if negative: inc c.pos
-  if c.pos >= c.text.len: invalid()
-  if c.text[c.pos] == '0':
+  if c.pos >= c.text[].len: invalid()
+  if c.text[][c.pos] == '0':
     inc c.pos
     if c.peek in {'0'..'9', '.', 'e', 'E'}: invalid()
     return 0
-  if c.text[c.pos] notin {'1'..'9'}: invalid()
+  if c.text[][c.pos] notin {'1'..'9'}: invalid()
   var limit = -high(BiggestInt)
   if negative: limit = low(BiggestInt)
   let cutoff = limit div 10
   var accumulator: BiggestInt = 0
-  while c.pos < c.text.len and c.text[c.pos] in {'0'..'9'}:
-    let digit = BiggestInt(ord(c.text[c.pos]) - ord('0'))
+  while c.pos < c.text[].len and c.text[][c.pos] in {'0'..'9'}:
+    let digit = BiggestInt(ord(c.text[][c.pos]) - ord('0'))
     # Both guards precede the arithmetic, including the minimum signed value.
     if accumulator < cutoff: invalid()
     accumulator *= 10
@@ -175,7 +175,7 @@ proc parseValue(c: var Cursor; depth: int): JsonNode =
 proc parseManagedJson*(text: string; maximum: int): JsonNode =
   if text.len == 0 or text.len > maximum or validateUtf8(text) != -1:
     invalid()
-  var c = Cursor(text: text)
+  var c = Cursor(text: unsafeAddr text)
   result = c.parseValue(0)
   c.whitespace()
   if c.pos != text.len: invalid()

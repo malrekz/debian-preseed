@@ -33,6 +33,7 @@ type
   RegistryRow* = object
     record*: WebRecord
     error*: string
+  LeafStat* = array[5, uint64]
   RootConfiguration* = object
     available*: bool
     revision*: string
@@ -59,6 +60,10 @@ proc dirRaw(parent: cint; name: cstring; uid: uint32; create, privateMode: cint)
 proc sameDirRaw(a,b: cint; uid: uint32): cint {.importc: "webapp_same_directory", cdecl.}
 proc readRaw(parent: cint; name: cstring; uid: uint32; mode: cint; output: pointer;
              cap: csize_t): cint {.importc: "webapp_read", cdecl.}
+proc statLeafRaw(parent: cint; name: cstring; uid: uint32; mode: cint;
+                 meta: ptr uint64): cint {.importc: "webapp_stat_leaf", cdecl.}
+proc healProjectionModeRaw(parent: cint; name: cstring; uid: uint32): cint
+  {.importc: "webapp_heal_projection_mode", cdecl.}
 proc snapshotRaw(records, config: cint; leaf: cstring; uid: uint32;
                  record, defaults: pointer; cap: csize_t; recordLen, defaultsLen: ptr csize_t): cint
   {.importc: "webapp_read_snapshot", cdecl.}
@@ -381,11 +386,20 @@ proc admitLocalRequested*(record: WebRecord; root: RootConfiguration; personal: 
   admitLocalResolved(record, root, personal,
     resolveSettings(root.defaults, personal, record.settings, root.policy))
 
-proc desktopText(text: string): string =
-  # Desktop Entry string escaping, not Exec or shell escaping.
-  for c in text:
-    if c == '\\': result.add("\\\\")
-    elif c == ' ': result.add("\\s")
+proc desktopText*(text: string): string =
+  # XDG Desktop Entry escaping: escape backslashes, control chars, and
+  # leading/trailing spaces only; keep internal spaces literal so Crystal-Dock,
+  # Fuzzel, and custom menu parsers render readable names.
+  result = newStringOfCap(text.len)
+  for i, c in text:
+    case c
+    of '\\': result.add("\\\\")
+    of '\n': result.add("\\n")
+    of '\r': result.add("\\r")
+    of '\t': result.add("\\t")
+    of ' ':
+      if i == 0 or i == text.high: result.add("\\s")
+      else: result.add(' ')
     else: result.add(c)
 
 proc projection*(record: WebRecord; hasIcon = false): string =
@@ -525,9 +539,17 @@ proc requireNoRuntime*(r: Registry; id: string) =
   defer: release(app)
   if app >= 0: invalid("web application may be active; stop it before removal or restore")
 
+proc healProjectionModes(r: Registry; id: string) =
+  ## Self-heal strictly owned, single-link, non-symlink 0600 -> 0644 projection drift.
+  if r.desktops >= 0:
+    discard healProjectionModeRaw(r.desktops, desktopId(id).cstring, r.account.uid)
+  if r.icons >= 0:
+    discard healProjectionModeRaw(r.icons, iconLeaf(id).cstring, r.account.uid)
+
 proc applyIntent(r: Registry; raw: string) =
   r.verifyRoots()
   let intent = decode(raw)
+  r.healProjectionModes(intent.id)
   let leaf = desktopId(intent.id)
   let recordLeaf = intent.id & ".lua"
   let iLeaf = iconLeaf(intent.id)
@@ -621,6 +643,29 @@ proc filenames(r: Registry): seq[string] =
   if result.len > maxRegistrations: invalid("registry contains too many records")
   result.sort()
 
+proc recordFilenames*(r: Registry; recoverIfWritable = false): seq[string] =
+  if recoverIfWritable or r.lock >= 0:
+    r.recover()
+  elif r.readLeaf(r.state, journalLeaf, maxJournal).len > 0:
+    invalid("incomplete registry transaction; run labwc-webapp reconcile")
+  r.filenames()
+
+proc statRecordLeaf*(r: Registry; id: string; meta: var LeafStat): bool =
+  if r.records < 0: return false
+  statLeafRaw(r.records, (id & ".lua").cstring, r.account.uid, 0o600, addr meta[0]) == 0
+
+proc statIconLeaves*(r: Registry; id: string; receiptMeta, iconMeta: var LeafStat): int =
+  ## Returns 1 when owned receipt (0600) and icon PNG (0644) both pass stat checks,
+  ## 0 when either is cleanly absent (ENOENT), or -1 on unsafe/drifted state.
+  if r.receipts < 0 or r.icons < 0: return 0
+  let rrc = statLeafRaw(r.receipts, iconReceiptLeaf(id).cstring, r.account.uid, 0o600, addr receiptMeta[0])
+  if rrc == -2: return 0
+  if rrc != 0: return -1
+  let irc = statLeafRaw(r.icons, iconLeaf(id).cstring, r.account.uid, 0o644, addr iconMeta[0])
+  if irc == -2: return 0
+  if irc != 0: return -1
+  1
+
 proc list*(r: Registry; recoverIfWritable = false): seq[RegistryRow] =
   if recoverIfWritable or r.lock >= 0:
     r.recover()
@@ -641,6 +686,7 @@ proc save*(r: Registry; record: WebRecord; expected = ""; restore = false) =
   r.recover()
   r.verifyRoots()
   let id = record.id
+  r.healProjectionModes(id)
   let desktop = desktopId(id)
   r.collision(id)
   let leaf = id & ".lua"
@@ -687,6 +733,7 @@ proc removeRegistration*(r: Registry; id: string) =
   r.recover()
   r.verifyRoots()
   r.requireNoRuntime(id)
+  r.healProjectionModes(id)
   let source = r.recordSource(id)
   let record = parseRecord(source, id)
   let leaf = desktopId(id)
@@ -710,6 +757,7 @@ proc reconcile*(r: Registry; id: string) =
   # The same lock, journal and policy checks protect derived publication.
   r.recover()
   r.verifyRoots()
+  r.healProjectionModes(id)
   let source = r.recordSource(id)
   let record = parseRecord(source, id)
   if r.readLeaf(r.state, retainedLeaf(id)).len > 0:
@@ -741,6 +789,7 @@ proc installIconBytes*(r: Registry; id: string; pngBytes: string) =
   r.recover()
   r.verifyRoots()
   if r.icons < 0: invalid("icon directory unavailable")
+  r.healProjectionModes(id)
   let source = r.recordSource(id)
   let record = parseRecord(source, id)
   let root = rootConfiguration()
@@ -769,6 +818,7 @@ proc removeIcon*(r: Registry; id: string) =
   ## Remove ONLY an owned hicolor icon and revert the .desktop launcher to Icon=web-browser.
   r.recover()
   r.verifyRoots()
+  r.healProjectionModes(id)
   let source = r.recordSource(id)
   let record = parseRecord(source, id)
   let root = rootConfiguration()

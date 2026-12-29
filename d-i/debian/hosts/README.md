@@ -249,30 +249,51 @@ or `btrfs`** (not FAT32, which caps individual files at 4 GiB).
   normalization. For Btrfs profiles, captures all subvolumes across `ROOT`,
   `HOME`, and `OPT` via temporary read-only snapshots + `btrfs send`, plus
   non-EFI partitions (`/boot` excluding `efi/`, `/data` excluding `run/`,
-  `/pool`, `/var/tmp`, `/var/log/journal`) via `tar`. For F2FS profiles,
-  archives mounted non-EFI partitions (`root`, `home`, `pool`, `boot` excluding
-  `efi/`, `var/log/journal`) via `tar`. Explicitly excludes `/boot/efi`,
-  `/var/lib/shim-signed`, raw swap/zram, and tmpfs mounts. Writes
-  `snapshot.meta` and `snapshot.ready` last. Wrapped strictly non-fatally: any
-  failure logs a warning, cleans up temporary snapshots and mounts, and exits
-  `0` without breaking the installation.
+  `/pool`, `/var/tmp`) via full GNU `tar`. For F2FS profiles, captures extended
+  attributes, POSIX ACLs, file capabilities, and F2FS inode flags into
+  `root.xattrs.json` / `home.xattrs.json`, archives `/` using BusyBox-compatible
+  GNU `tar`, and archives mounted secondary partitions (`home`, `pool`, `boot`
+  excluding `efi/`) via full GNU `tar`. Explicitly excludes `/boot/efi`,
+  `/var/lib/shim-signed`, `/var/log/journal` (recreated empty with mode `2755`
+  on restore), raw swap/zram, and tmpfs mounts. Writes `snapshot.meta`
+  (including `CPU_ISA_FLAGS`, partition flags, and LUKS2 policy metadata) and
+  `snapshot.ready` last. Wrapped strictly non-fatally: any failure logs a
+  warning, cleans up temporary snapshots and mounts, and exits `0` without
+  breaking the installation.
 - **Restore mode (`USB_ARTIFACT_SNAPSHOT_ENABLE='true'`, `USB_ARTIFACT_SNAPSHOT_MODE='restore'`):**
   Runs inside `partman/finish.d/99-storage-layout.sh` immediately after
-  partitioning completes. If the USB artifact partition is unavailable or
-  `snapshot.ready` / matching `FAMILY=` is absent under
-  `${USB_ARTIFACT_SNAPSHOT_PATH}`, logs an info message and proceeds seamlessly
-  with a normal full online installation. On a matching snapshot hit, preserves
-  the freshly generated `/etc/fstab*` (new disk UUIDs), restores all Btrfs
-  subvolumes (`btrfs receive` + writable snapshot) and non-EFI tarballs,
-  re-applies the fresh `/etc/fstab*`, marks `$LC_STATE/usb-snapshot.restored`,
-  and skips `bootstrap-base`, `apt-setup`, `pkgsel`, `late_command`, and APT/GPU
-  cleanup hooks in `guard-hook.sh`. During `grub-installer.postinst`,
-  `installer_usb_snapshot_finalize_restored_target` regenerates fresh
-  `/etc/machine-id` + `/var/lib/dbus/machine-id`, clears old journal
-  machine-id directories, writes the current install's `/etc/hostname` +
-  `/etc/hosts`, removes cloned entropy/NetworkManager/Tailscale/CrowdSec state,
-  regenerates SSH host keys, runs `scripts/late/crypto.sh`, rebuilds initramfs
-  (`update-initramfs -u -k all`), reinstalls GRUB/EFI, and runs `update-grub`.
+  partitioning completes. Before mutating or unmounting `/target`,
+  `usb_snapshot_validate_restorable` verifies `snapshot.ready`, `snapshot.meta`
+  (`FORMAT=2`, `FAMILY`, `SUITE`, `ARCH`, `CPU_ISA_FLAGS`, and `CRYPTO_LUKS2_*`
+  compatibility), d-i decompressor availability for the actual Tier-1 archive
+  compression, and non-empty required archives/streams; if
+  any preflight check fails (or the USB artifact partition is unavailable), it
+  unmounts USB cleanly, logs a warning, and falls back seamlessly to a normal
+  full online installation. On a valid snapshot hit, preserves the freshly
+  generated `/etc/fstab*` (new disk UUIDs), captures live mounted Btrfs devices
+  (including LUKS2 mappers) before unmount, restores all Btrfs subvolumes
+  (`btrfs receive` + writable snapshot) or F2FS archives + xattrs/inode flags
+  and non-EFI tarballs, re-applies the fresh `/etc/fstab*`, verifies restored
+  OS root integrity, marks `$LC_STATE/usb-snapshot.restored`, and skips
+  `bootstrap-base`, `apt-setup`, `pkgsel`, `late_command`, and stock/custom
+  clobbering `finish-install.d` hooks (`05localechooser`, `06user-setup`,
+  `10apt-cdrom-setup`, `55netcfg-copy-config`, `90base-installer`, APT/GPU
+  cleanup, and snapshot capture) in `guard-hook.sh` while keeping
+  `94zz-10-normalize-finish`, `94zz-90-usb-artifacts-cleanup`,
+  `94zz-99-archive-logs`, `95umount`, and `99reboot` active. During
+  `grub-installer.postinst`, `installer_usb_snapshot_finalize_restored_target`
+  regenerates fresh `/etc/machine-id` + `/var/lib/dbus/machine-id`, clears old
+  journal machine-id directories and stale `/var/lib/installer-state` / DHCP /
+  timesync state, sets `/etc/initramfs-tools/conf.d/resume` to `RESUME=none`,
+  writes the current install's `/etc/hostname` + `/etc/hosts`, removes cloned
+  entropy/NetworkManager/Tailscale/CrowdSec state, regenerates SSH host keys,
+  rebinds LUKS2 (`/etc/crypttab`, `/etc/tpm2-cryptroot.conf`,
+  `/var/lib/tpm2-enrollment/config.env`, and temporary TPM2 bootstrap
+  enrollment), rebinds Timeshift `/etc/timeshift/timeshift.json` UUIDs +
+  `grub-btrfs` menu on Btrfs restores, rebinds ZRAM/swap raw PARTUUIDs,
+  prepares Secure Boot signing/MOK state, rebuilds initramfs
+  (`update-initramfs -u -k all`), reinstalls GRUB/EFI, rebinds GRUB profiles,
+  and runs `update-grub`.
 
 ### Installation resource budgets
 

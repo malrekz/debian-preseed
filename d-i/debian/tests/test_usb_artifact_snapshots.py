@@ -137,6 +137,9 @@ class UsbArtifactSecretsAndSnapshotTests(unittest.TestCase):
             'usb_artifact_resolve_partition()',
             'installer_usb_artifact_secrets_prepare()',
             'usb_snapshot_mount_source()',
+            'usb_snapshot_cpu_isa_flags()',
+            'usb_snapshot_cpu_isa_compatible()',
+            'usb_snapshot_validate_restorable()',
             'usb_snapshot_select_di_compressor()',
             'usb_snapshot_select_target_compressor()',
             'usb_snapshot_compress_stream()',
@@ -147,6 +150,10 @@ class UsbArtifactSecretsAndSnapshotTests(unittest.TestCase):
             'usb_snapshot_btrfs_delete_subvol()',
             'usb_snapshot_tar_capture()',
             'usb_snapshot_tar_restore()',
+            'usb_snapshot_rebind_shell_var()',
+            'usb_snapshot_rebind_grub_profiles()',
+            'usb_snapshot_rebind_luks2_target()',
+            'usb_snapshot_rebind_timeshift_target()',
             'installer_usb_snapshot_capture()',
             'installer_usb_snapshot_try_restore()',
             'installer_usb_snapshot_finalize_restored_target()',
@@ -161,6 +168,7 @@ class UsbArtifactSecretsAndSnapshotTests(unittest.TestCase):
         # streaming compression, and distinct Btrfs + F2FS snapshot/restore paths.
         for token in (
             'DEV_INSTALL_DISK',
+            'INSTALLER_HOST_VARIANT',
             'dns_upstream_tls_ca_name_custom',
             'installer_secret_ca_name_valid',
             'dns-upstream-ca.name',
@@ -171,16 +179,26 @@ class UsbArtifactSecretsAndSnapshotTests(unittest.TestCase):
             'PART_COMPRESS=',
             'HAS_HOME_PART=',
             'HAS_POOL_PART=',
+            'HAS_DATA_PART=',
+            'HAS_VAR_TMP_PART=',
+            'CRYPTO_LUKS2_ROOT=',
+            'CRYPTO_LUKS2_HOME=',
+            'CPU_ISA_FLAGS=',
             'SYNCTHING_SUBVOL=',
             '.staging.$$',
             '.prev.$$',
             'df -kP',
             'du -sk',
+            'installer_warn "USB partition only fits one snapshot copy',
+            'if child.is_symlink():',
+            'st = child.stat(follow_symlinks=False)',
+            '--format=gnu --numeric-owner --one-file-system',
             'live_root_dev=$(usb_snapshot_mount_source',
             'btrfs subvolume snapshot -r',
             'btrfs send',
             'btrfs receive',
             'btrfs subvolume list -o',
+            'received_count',
             'root.xattrs.json',
             'home.xattrs.json',
             'FS_IOC_GETFLAGS',
@@ -188,34 +206,89 @@ class UsbArtifactSecretsAndSnapshotTests(unittest.TestCase):
             'SPECIAL_MODE_BITS',
             'umask 000',
             'tar -xpf -',
+            'post-restore OS root integrity check',
             'usb-snapshot.restored',
+            'retaining work directory to prevent data loss',
         ):
             self.assertIn(token, mod, token)
+        # F2FS xattrs capture uses DirEntry fast-path stat instead of os.lstat(cpath).
+        f2fs_cap = mod.split('usb_snapshot_f2fs_xattrs_capture()', 1)[1].split('usb_snapshot_f2fs_xattrs_restore()', 1)[0]
+        self.assertNotIn('os.lstat(cpath)', f2fs_cap)
+        # di-safe tar capture uses BusyBox-native --format=gnu (never --format=pax).
+        tar_cap = mod.split('usb_snapshot_tar_capture()', 1)[1].split('usb_snapshot_tar_restore()', 1)[0]
+        di_safe_branch = tar_cap.split('    else\n', 1)[1].split('    fi\n', 1)[0]
+        self.assertIn('--format=gnu', di_safe_branch)
+        self.assertNotIn('--format=pax', di_safe_branch)
+        # Btrfs restore captures live mounted devices BEFORE unmounting /target.
+        restore_fn = mod.split('installer_usb_snapshot_try_restore()', 1)[1].split('usb_snapshot_rebind_shell_var()', 1)[0]
+        self.assertLess(restore_fn.index('live_root_dev=$(usb_snapshot_mount_source'),
+                        restore_fn.index('usb_snapshot_unmount_tree "$target"'))
+        self.assertLess(restore_fn.index('usb_snapshot_validate_restorable "$snap_dir" "$family"'),
+                        restore_fn.index('usb_snapshot_unmount_tree "$target"'))
         # Restored-target finalization renders late modules cleanly and regenerates
-        # unique host identity, ZRAM/swap bindings, initramfs, and GRUB/EFI boot chain.
+        # unique host identity, LUKS2/TPM2, Timeshift, ZRAM/swap bindings, Secure Boot
+        # MOK/signatures, initramfs, and GRUB/EFI boot chain without BOOTSTRAP_PREPARED_SOURCE_ROOT.
+        finalize_fn = mod.split('installer_usb_snapshot_finalize_restored_target()', 1)[1]
+        self.assertNotIn('scripts/late/crypto.sh', finalize_fn)
         for token in (
             'systemd-machine-id-setup',
             'SYSTEM_HOSTNAME',
             '/etc/hostname',
             '/etc/hosts',
             'random-seed',
+            'RESUME=none',
+            'installer-state/installer.log',
             'ssh-keygen -A',
             'bootstrap_fetch_seed_file',
-            'scripts/late/crypto.sh',
+            'scripts/late/crypto-bootstrap.py.tmpl',
+            'usb_snapshot_rebind_luks2_target',
+            'usb_snapshot_archive_di_ready',
+            'root LUKS2 policy mismatch',
+            'home LUKS2 policy mismatch',
+            'crypttab) chmod 0600',
+            'bootstrap-transaction.json',
+            'install-passphrase.cred',
+            'tpm2-enroll.pending',
+            'ROOT_LUKS_UUID',
+            'HOME_LUKS_UUID',
+            'PRIMARY_USER',
+            'TPM2_CRYPTROOT_NAME',
+            'TPM2_CRYPTROOT_UUID',
+            'usb_snapshot_rebind_timeshift_target',
+            'backup_device_uuid',
+            'parent_device_uuid',
+            'grub-btrfs-refresh',
+            'scripts/runtime/common.sh',
+            'scripts/runtime/account.sh',
             'zram-swap.sh',
+            'if [ -n "$policy_env_path" ] && [ -r "$policy_env_path" ]',
+            'late_command_require_class_policy_env',
             'late_command_set_grub_arch_policy',
             'rebind_target_personal_storage',
+            'ensure_target_secure_boot_state_mount',
+            'SECURE_BOOT_LUKS_DEVICE',
+            'prepare_target_secure_boot_runtime',
+            'repair_target_installed_kernels',
             'update-initramfs -u -k all',
             'refresh_target_grub_efi',
-            'install_target_grub_profiles',
+            'usb_snapshot_rebind_grub_profiles',
             'run_target_grub_config_update',
+            'finalize_target_secure_boot_mok_reset',
+            'module.sig_enforce=1',
+            'close_target_secure_boot_state',
         ):
             self.assertIn(token, mod, token)
 
         snap_hook = (SEED / 'hooks/installer/finish-install.d/94zz-40-usb-snapshot').read_text(encoding='utf-8')
         self.assertIn('installer_usb_snapshot_capture', snap_hook)
+        self.assertIn('USB_ARTIFACT_SNAPSHOT_ENABLE=false', snap_hook)
+        self.assertIn('already_restored', snap_hook)
         self.assertIn('exit 0', snap_hook)
         self.assertNotIn('installer_fatal', snap_hook)
+
+        norm_hook = (SEED / 'hooks/installer/finish-install.d/99-normalize-finish').read_text(encoding='utf-8')
+        self.assertIn('$target_home/.local/share/applications', norm_hook)
+        self.assertIn('$target_home/.local/share/icons/hicolor/128x128/apps', norm_hook)
 
         cleanup_hook = (SEED / 'hooks/installer/finish-install.d/94zz-90-usb-artifacts-cleanup').read_text(encoding='utf-8')
         self.assertIn('usb-secrets', cleanup_hook)
@@ -227,13 +300,27 @@ class UsbArtifactSecretsAndSnapshotTests(unittest.TestCase):
         guard = (SEED / 'scripts/preseed/guard-hook.sh').read_text(encoding='utf-8')
         self.assertIn('usb-snapshot.restored', guard)
         self.assertIn('installer_usb_snapshot_finalize_restored_target', guard)
+        skip_section = guard.split('snapshot_restored=true', 1)[1].split('esac', 1)[0]
         for skipped in (
             'hook-component-bootstrap-base.postinst',
             'hook-component-apt-setup-udeb.postinst',
             'hook-component-pkgsel.postinst',
             'hook-finish-07preseed',
+            'hook-finish-05localechooser',
+            'hook-finish-06user-setup',
+            'hook-finish-10apt-cdrom-setup',
+            'hook-finish-55netcfg-copy-config',
+            'hook-finish-90base-installer',
         ):
-            self.assertIn(skipped, guard, skipped)
+            self.assertIn(skipped, skip_section, skipped)
+        for kept_active in (
+            'hook-finish-94zz-10-normalize-finish',
+            'hook-finish-94zz-90-usb-artifacts-cleanup',
+            'hook-finish-94zz-99-archive-logs',
+            'hook-finish-95umount',
+            'hook-finish-99reboot',
+        ):
+            self.assertNotIn(kept_active, skip_section, kept_active)
 
 
 if __name__ == '__main__':

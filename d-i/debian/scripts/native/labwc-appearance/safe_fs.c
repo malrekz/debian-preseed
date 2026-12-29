@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -224,6 +225,7 @@ static int read_at(int parent, uint32_t uid, const char *leaf, size_t limit,
     if (!safe_file(&before, uid) || before.st_size < 0 ||
         (uintmax_t)before.st_size > limit) { rc = -EPERM; goto done; }
     size_t size = (size_t)before.st_size;
+    if (size >= SIZE_MAX) { rc = -EPERM; goto done; }
     bytes = malloc(size + 1);
     if (!bytes) { rc = -ENOMEM; goto done; }
     size_t offset = 0;

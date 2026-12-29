@@ -3919,6 +3919,8 @@ profile labwc-qbittorrent __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-qbittorrent
   __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-qbittorrent-storage mrix,
   owner @{PROC}/@{pid}/cgroup r,
   owner @{PROC}/@{pid}/attr/apparmor/current r,
+  @{PROC}/[0-9]*/ns/{mnt,user,ipc,uts} r,
+  /{mnt,user,ipc,uts}:\[[0-9]*\] r,
   signal (send, receive) set=(term kill chld) peer=labwc-qbittorrent,
   # Public alias enters the common dispatcher; private reentry independently
   # checks the exact manager-owned cgroup and native Lua policy.

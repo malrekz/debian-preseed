@@ -16,6 +16,7 @@ import std/[monotimes, os, posix, strutils]
 #include <string.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -110,6 +111,36 @@ static int capture_reap(pid_t pid, int *status) {
     }
     return rc==pid?1:rc==0?0:-1;
 }
+static void capture_wait_exit(pid_t pid, int timeout_ms) {
+    if (timeout_ms <= 0) return;
+    if (pid > 0) {
+        int pfd = (int)syscall(SYS_pidfd_open, pid, 0);
+        if (pfd >= 0) {
+            struct pollfd pf = {pfd, POLLIN, 0};
+            int prc = poll(&pf, 1, timeout_ms);
+            close(pfd);
+            if (prc >= 0 || errno == EINTR) return;
+        } else if (errno == ESRCH) {
+            return;
+        }
+    }
+    sigset_t chld;
+    sigemptyset(&chld);
+    sigaddset(&chld, SIGCHLD);
+    int sfd = signalfd(-1, &chld, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (sfd >= 0) {
+        struct pollfd pf = {sfd, POLLIN, 0};
+        int prc = poll(&pf, 1, timeout_ms);
+        if (prc > 0 && (pf.revents & POLLIN)) {
+            struct signalfd_siginfo info;
+            while (read(sfd, &info, sizeof info) == (ssize_t)sizeof info) {}
+        }
+        close(sfd);
+        if (prc >= 0 || errno == EINTR) return;
+    }
+    struct timespec ts = {timeout_ms / 1000, (long)(timeout_ms % 1000) * 1000000L};
+    (void)sigtimedwait(&chld, NULL, &ts);
+}
 static int capture_status(int status) {
     return WIFEXITED(status)?WEXITSTATUS(status):
            WIFSIGNALED(status)?-WTERMSIG(status):255;
@@ -172,6 +203,7 @@ proc signalFd(chat: cint): cint {.importc: "capture_signalfd", nodecl.}
 proc nextSignal(fd: cint): cint {.importc: "capture_next", nodecl.}
 proc spawn(argv: cstringArray, chat: cint, output: ptr cint, pid: ptr Pid): cint {.importc: "capture_spawn", nodecl.}
 proc reap(pid: Pid, status: ptr cint): cint {.importc: "capture_reap", nodecl.}
+proc waitExitFallback(pid: Pid, timeout: cint) {.importc: "capture_wait_exit", nodecl.}
 proc exitStatus(status: cint): cint {.importc: "capture_status", nodecl.}
 proc reraise(number: cint) {.importc: "capture_reraise", nodecl.}
 proc events(sigfd, output, errors, timeout: cint): cint {.importc: "capture_poll", nodecl.}
@@ -306,18 +338,29 @@ proc consume(c: var Capture, stream: int, data: openArray[char]) =
   # order. A continuous unterminated stream never grows with app lifetime.
   # Match the diagnostic reference's read-sized framing: a complete line
   # arriving in this read precedes fragmentation of the unterminated tail.
-  for ch in data: c.frames[stream].add(ch)
+  if data.len > 0:
+    let prevLen = c.frames[stream].len
+    c.frames[stream].setLen(prevLen + data.len)
+    copyMem(addr c.frames[stream][prevLen], unsafeAddr data[0], data.len)
   var start = 0
   while start < c.frames[stream].len:
     let at = c.frames[stream].find('\n', start)
     if at < 0: break
     c.deliver(stream, c.frames[stream][start..<at])
     start = at+1
-  if start > 0: c.frames[stream] = c.frames[stream][start..^1]
+  if start > 0:
+    let rem = c.frames[stream].len - start
+    if rem > 0: moveMem(addr c.frames[stream][0], addr c.frames[stream][start], rem)
+    c.frames[stream].setLen(rem)
   when chat == 1:
-    while c.frames[stream].len > lineLimit:
-      c.deliver(stream,c.frames[stream][0..<lineLimit])
-      c.frames[stream] = c.frames[stream][lineLimit..^1]
+    var cut = 0
+    while c.frames[stream].len - cut > lineLimit:
+      c.deliver(stream, c.frames[stream][cut..<cut+lineLimit])
+      cut += lineLimit
+    if cut > 0:
+      let rem = c.frames[stream].len - cut
+      if rem > 0: moveMem(addr c.frames[stream][0], addr c.frames[stream][cut], rem)
+      c.frames[stream].setLen(rem)
   else:
     if c.frames[stream].len >= lineLimit:
       c.deliver(stream,c.frames[stream])
@@ -393,7 +436,7 @@ proc cleanup(c: var Capture): bool =
     let deadline = if c.killUntil == never: c.stopping else: c.killUntil
     let rc = events(c.sigfd,-1,-1,waitMs(deadline))
     if rc < 0:
-      sleep(20) # Broken event channel only, bounded by the same deadline.
+      waitExitFallback(c.pid, waitMs(deadline))
     elif (rc and 1) != 0:
       # Drain without forwarding again during final cleanup.
       var drainRem = 32

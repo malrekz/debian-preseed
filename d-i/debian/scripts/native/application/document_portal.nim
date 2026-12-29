@@ -11,15 +11,19 @@ proc reject(reason = "document portal admission rejected") {.noreturn.} =
   raise newException(ValueError, reason)
 
 proc portalWatch(cancel, parentFd, fd: cint; deadline: int64): uint64 =
-  var fds = @[cancel]
+  var fds: array[3, cint]
+  fds[0] = cancel
+  var count = 1
   var parentIdx = -1
   if parentFd >= 3:
-    parentIdx = fds.len
-    fds.add(parentFd)
-  let fdIdx = fds.len
+    parentIdx = count
+    fds[count] = parentFd
+    inc count
+  let fdIdx = count
   if fd >= 3:
-    fds.add(fd)
-  let ready = pollUntil(fds, deadline)
+    fds[count] = fd
+    inc count
+  let ready = pollUntil(fds.toOpenArray(0, count - 1), deadline)
   if ready.marked(0) or (parentIdx >= 0 and ready.marked(parentIdx)):
     raise newException(PortalInterrupted, "document portal activation interrupted")
   if fd >= 3 and ready.marked(fdIdx): 1'u64 else: 0'u64

@@ -106,7 +106,7 @@ class LauncherSynchronizationTests(unittest.TestCase):
                 self.assertEqual(parser.has_section('Desktop Action NvidiaAccelerated'), nvidia)
                 self.assertEqual(parser.has_section('Desktop Action IntelAccelerated'), intel)
                 self.assertEqual(parser['Desktop Action Normal']['Exec'],
-                                 '/usr/local/libexec/tor-browser-run %u')
+                                 '/usr/local/libexec/tor-browser-run --normal %u')
                 self.assertEqual(parser['Desktop Action ANOM']['Exec'],
                                  '/usr/local/bin/labwc-app %k --action=ANOM --')
                 action_name = parser['Desktop Action ANOM']['Name']
