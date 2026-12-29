@@ -1807,6 +1807,18 @@ def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     trusted_directory(STATE_DIR)
+    lock_parent = LOCK.parent
+    trusted_directory(lock_parent.parent)
+    try:
+        lock_parent.mkdir(mode=0o755)
+        os.chmod(lock_parent, 0o755)
+    except FileExistsError:
+        pass
+    lock_parent_meta = lock_parent.lstat()
+    if (not stat.S_ISDIR(lock_parent_meta.st_mode) or lock_parent_meta.st_uid != 0
+            or lock_parent_meta.st_gid != 0
+            or (lock_parent_meta.st_mode & 0o022 and not (lock_parent_meta.st_mode & stat.S_ISVTX))):
+        raise ValueError(f'unsafe desktop hook lock directory: {lock_parent}')
     lock = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(lock, 'r+') as handle:
         metadata = os.fstat(handle.fileno())

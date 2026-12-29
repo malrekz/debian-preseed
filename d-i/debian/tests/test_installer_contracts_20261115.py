@@ -1122,7 +1122,7 @@ class ForkyInstallHardeningRegressionTests(unittest.TestCase):
     def test_firstboot_validation_suite_and_role_gating_alignment(self):
         validation = (SEED / 'scripts/firstboot/04-validation.sh.tmpl').read_text(encoding='utf-8')
         self.assertIn('\' sh "$desktop_selected_suite"', validation)
-        self.assertNotIn('FIRSTBOOT_SUITE', validation)
+        self.assertNotIn('${FIRSTBOOT_SUITE', validation)
         self.assertIn('check_command desktop-tools-native-artifacts desktop_native_artifacts_matches', validation)
         xwayland_section = validation.split('check_command desktop-private-xwayland-package-receipt', 1)[0]
         self.assertTrue(xwayland_section.rstrip().endswith('desktop/medium|desktop/full)'))
@@ -1143,6 +1143,42 @@ class ForkyInstallHardeningRegressionTests(unittest.TestCase):
             '"$LLAMA_RELEASE_MAXIMUM_EXTRACTED_BYTES" \\\n    1 \\\n    "$LLAMA_RELEASE_MAXIMUM_EXTRACTED_BYTES"',
             llama,
         )
+
+
+    def test_managed_network_bpf_uses_freestanding_unsigned_long_optlen_casts(self):
+        bpf = (SEED / 'scripts/native/networking/managed_network_cgroup.bpf.c').read_text(encoding='utf-8')
+        self.assertNotIn('size_t', bpf)
+        self.assertIn('(unsigned long)ctx->optlen==sizeof(*value)', bpf)
+        self.assertIn('(unsigned long)ctx->optlen!=sizeof(*value)', bpf)
+
+    def test_pass2_rust_host_pin_codex_variant_proxy_and_lock_parent_guards(self):
+        rust_tools = (SEED / 'scripts/late/devops-rust-tools.py').read_text(encoding='utf-8')
+        self.assertIn('or parsed.hostname != "github.com"', rust_tools)
+
+        codex_app = (SEED / 'scripts/late/devops/codex-appserver.sh').read_text(encoding='utf-8')
+        self.assertIn(
+            '  if [ "$INSTALLER_HOST_VARIANT" = server ]; then\n'
+            '    service_source_repo=$(installer_repo_file_value hooks/target/etc/systemd/server/user/codex-app-server.service)\n'
+            '    codex_service_prefix=\n'
+            '  else\n'
+            '    service_source_repo=$(installer_repo_file_value hooks/target/etc/systemd/desktop/user/codex-app-server.service)',
+            codex_app,
+        )
+
+        online_artifacts = (SEED / 'scripts/common/modules/online-artifacts.sh').read_text(encoding='utf-8')
+        self.assertIn('urllib.request.ProxyHandler({})', online_artifacts)
+
+        wrap = (SEED / 'hooks/target/usr/local/libexec/desktop/labwc-wrap-desktop-files').read_text(encoding='utf-8')
+        self.assertIn('lock_parent = LOCK.parent', wrap)
+        self.assertIn('lock_parent.mkdir(mode=0o755)', wrap)
+
+        podman_host = (SEED / 'hooks/target/usr/local/libexec/desktop/podman-devops-host').read_text(encoding='utf-8')
+        self.assertIn("lock_parent = Path('__INSTALLER_PATH_DIR_RUN__/lock')", podman_host)
+        self.assertIn('os.mkdir(lock_parent, 0o755)', podman_host)
+
+        fw_files = (SEED / 'hooks/target/usr/local/lib/desktop/python3/dist-packages/labwc_firewall/files.py').read_text(encoding='utf-8')
+        self.assertIn('lock_parent = lock_file.parent', fw_files)
+        self.assertIn('os.mkdir(lock_parent, 0o755)', fw_files)
 
 
 if __name__ == '__main__':

@@ -143,7 +143,7 @@ def _checks():
     assert 'value.hostLocal==0 or value.socketLimit>0' in bpf
     options = kernel.split('int mn_sockopt(', 1)[1].split('static __always_inline int packet(', 1)[0]
     assert 'case SO_REUSEADDR:case SO_REUSEPORT:' in options
-    assert 'if(o->host_local)' in options and '(size_t)ctx->optlen!=sizeof(*value)' in options
+    assert 'if(o->host_local)' in options and '(unsigned long)ctx->optlen!=sizeof(*value)' in options
     assert '(void *)(value+1)>ctx->optval_end' in options and 'return *value==0;' in options
     assert 'int64(capacities[4])*(8+32)' in bpf
     assert 'socketScopeStateRaw(pool.handle,owner.pin.id,unsafeAddr owner.policy.scope[0],deadline)' in bpf

@@ -54,6 +54,21 @@ def validate_nft_conf(path: Path) -> None:
 @contextmanager
 def locked(lock_file: Path, *, exclusive: bool) -> None:
     try:
+        lock_parent = lock_file.parent
+        grandparent_meta = lock_parent.parent.lstat()
+        if (not stat.S_ISDIR(grandparent_meta.st_mode) or grandparent_meta.st_uid != 0
+                or (grandparent_meta.st_mode & 0o022 and not (grandparent_meta.st_mode & stat.S_ISVTX))):
+            raise FirewallError(f"unsafe firewall lock ancestry: {lock_parent.parent}")
+        try:
+            os.mkdir(lock_parent, 0o755)
+            os.chmod(lock_parent, 0o755)
+        except FileExistsError:
+            pass
+        parent_meta = lock_parent.lstat()
+        if (not stat.S_ISDIR(parent_meta.st_mode) or parent_meta.st_uid != 0
+                or parent_meta.st_gid != 0
+                or (parent_meta.st_mode & 0o022 and not (parent_meta.st_mode & stat.S_ISVTX))):
+            raise FirewallError(f"unsafe firewall lock directory: {lock_parent}")
         descriptor = os.open(lock_file, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     except OSError as exc:
         raise FirewallError(f"cannot open firewall lock: {lock_file}: {exc}") from exc

@@ -113,6 +113,7 @@ try:
     deadline = time.monotonic() + max(1.0, wall_timeout - 2.0)
     context = ssl.create_default_context(cafile=ca)
     opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
         build_handler(context, deadline, read_timeout), HTTPSRedirect())
     request = urllib.request.Request(verify_url(url),
                                      headers={"User-Agent": "debian-preseed/apt-key"})

@@ -1045,7 +1045,7 @@ int mn_sockopt(struct bpf_sockopt *ctx)
     if(ctx->level==SOL_SOCKET&&ctx->optname==SO_MARK) {
         if((role!=MN_PRIVATE_TPROXY&&role!=MN_PRIVATE_TUNNEL)||!o->nodelay)return 0;
         __u32 *value=ctx->optval;
-        return (size_t)ctx->optlen==sizeof(*value)&&(void *)(value+1)<=ctx->optval_end&&
+        return (unsigned long)ctx->optlen==sizeof(*value)&&(void *)(value+1)<=ctx->optval_end&&
             *value==o->nodelay;
     }
     if((ctx->level==IPPROTO_IP&&(ctx->optname==IP_TRANSPARENT||ctx->optname==IP_RECVORIGDSTADDR))||
@@ -1055,7 +1055,7 @@ int mn_sockopt(struct bpf_sockopt *ctx)
         if((ctx->level==IPPROTO_IP?ctx->optname==IP_RECVORIGDSTADDR:ctx->optname==IPV6_RECVORIGDSTADDR)&&
            !private_channel(o,IPPROTO_UDP))return 0;
         int *value=ctx->optval;
-        return (size_t)ctx->optlen==sizeof(*value)&&(void *)(value+1)<=ctx->optval_end&&
+        return (unsigned long)ctx->optlen==sizeof(*value)&&(void *)(value+1)<=ctx->optval_end&&
             (*value==0||*value==1);
     }
     switch(ctx->level) {
@@ -1068,7 +1068,7 @@ int mn_sockopt(struct bpf_sockopt *ctx)
              * an explicit disable, never enabling or truncated data. */
             if(o->host_local) {
                 int *value=ctx->optval;
-                if((size_t)ctx->optlen!=sizeof(*value)||
+                if((unsigned long)ctx->optlen!=sizeof(*value)||
                    (void *)(value+1)>ctx->optval_end)return 0;
                 return *value==0;
             }

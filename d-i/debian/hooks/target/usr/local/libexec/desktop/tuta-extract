@@ -415,11 +415,11 @@ def main(argv: list[str]) -> int:
     if os.geteuid() != 0:
         raise ValueError("root is required")
     lock_parent = Path('__INSTALLER_PATH_DIR_RUN__/lock')
+    trusted_directory(lock_parent.parent)
     try:
         lock_parent.mkdir(mode=0o755)
     except FileExistsError:
         pass
-    trusted_directory(lock_parent.parent)
     parent_info = lock_parent.lstat()
     if (not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_uid != 0
             or parent_info.st_gid != 0
