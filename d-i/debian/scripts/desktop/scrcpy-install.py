@@ -14,6 +14,7 @@ import runpy
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import urllib.parse
@@ -376,5 +377,5 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except (Error, OSError, EOFError, ValueError, tarfile.TarError, subprocess.SubprocessError) as exc:
-        print(f'scrcpy installer: {exc}', file=os.sys.stderr)
+        print(f'scrcpy installer: {exc}', file=sys.stderr)
         raise SystemExit(1)

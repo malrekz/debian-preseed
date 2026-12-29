@@ -1149,7 +1149,6 @@ validate_desktop_role() {
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-session-dispatch \
     __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-app \
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-qbittorrent-storage \
-    __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-qbittorrent \
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-panel-run \
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-wallpaper-supervisor \
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-main-catalog \
@@ -1160,14 +1159,10 @@ validate_desktop_role() {
     __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-main-menu \
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-debug-session \
     __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-computer-management \
-    __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-digital-assets \
-    __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-ai-copilots \
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-firewall-menu \
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-firewall-action-root \
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-network-scan-menu \
     __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-bluetooth \
-    __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-podman-menu \
-    __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-adb-menu \
     __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-network-control-menu \
     __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-maintenance-menu \
     __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-users-groups-menu \
@@ -1180,9 +1175,15 @@ validate_desktop_role() {
 
   check_command managed-network-policy-and-dns validate_managed_network
 
-  # Match installation-time native AI owner selection.
+  # Match installation-time medium/full specialist & native AI owner selection.
   case "$desktop_selected_role" in
     desktop/medium|desktop/full)
+      check_command desktop-tools-native-artifacts desktop_native_artifacts_matches \
+        __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-qbittorrent \
+        __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-digital-assets \
+        __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-ai-copilots \
+        __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-podman-menu \
+        __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-adb-menu
       check_command desktop-ai-native-artifacts desktop_native_artifacts_matches \
         __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-ai-copilots-action \
         __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-ai-model-install-root \
@@ -1595,7 +1596,7 @@ validate_desktop_role() {
         if [ -n "$mesa_source_version" ] && [ "$version" != "$mesa_source_version" ]; then exit 1; fi
         mesa_source_version=$version
       done
-    ' sh "${FIRSTBOOT_SUITE:-}"
+    ' sh "$desktop_selected_suite"
 
   desktop_nvidia_acceleration_available=$(
     __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
@@ -1756,36 +1757,40 @@ validate_desktop_role() {
       [ "$(stat -c "%u:%g:%a:%h" "$dir/$member")" = 0:0:644:1 ]
     done
   '
-  check_command desktop-private-xwayland-package-receipt \
-    __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
-      receipt=__INSTALLER_PATH_DIR_VAR_LIB_INSTALLER_STATE__/private-xwayland-package-receipt.tsv
-      [ -f "$receipt" ] && [ ! -L "$receipt" ]
-      awk -F "\t" '\''
-        NR == 1 { if ($0 != "FORMAT=1") exit 1; next }
-        NR == 2 { if ($0 != "RUNTIME_ROOT=__INSTALLER_PATH_DIR_OPT__/xwayland") exit 1; next }
-        NR == 3 { if ($0 != "PACKAGE VERSION ARCHITECTURE SHA256 SOURCE") exit 1; next }
-        NF != 5 || $1 !~ /^[a-z0-9][a-z0-9+.-]*$/ || $2 == "" ||
-          $3 !~ /^(amd64|all)$/ || length($4) != 64 || $4 ~ /[^0-9A-Fa-f]/ ||
-          $5 !~ /^(snapshot|apt-metadata)$/ { exit 1 }
-        seen[$1]++ { exit 1 }
-        { count++ }
-        END { if (count != 28) exit 1 }
-      '\'' "$receipt"
-      for package in xwayland xserver-common libxcb-cursor0 x11-xkb-utils \
-        libfontenc1 libxau6 libxcb-image0 libxcb-render-util0 libxcb-render0 \
-        libxcb-shm0 libxcb-util1 libxcb1 libxcvt0 libxdmcp6 libxfont2 libxshmfence1 \
-        libice6 libsm6 libx11-6 libx11-xcb1 libxaw7 libxext6 libxkbfile1 \
-        libxmu6 libxpm4 libxrandr2 libxrender1 libxt6t64; do
-        grep -E -q "^${package}[[:space:]]" "$receipt"
-      done
-      for binary in Xwayland xkbcomp; do
-        report=$(__INSTALLER_PATH_DIR_USR_BIN__/env -i LC_ALL=C \
-          __INSTALLER_PATH_DIR_USR_LIB__/x86_64-linux-gnu/ld-linux-x86-64.so.2 \
-          --library-path "__INSTALLER_PATH_DIR_OPT__/xwayland__INSTALLER_PATH_DIR_USR_LIB__/x86_64-linux-gnu" \
-          --list "__INSTALLER_PATH_DIR_OPT__/xwayland__INSTALLER_PATH_DIR_USR_BIN__/$binary") || exit 1
-        case "$report" in ""|*"not found"*) exit 1 ;; esac
-      done
-    ' sh
+  case "$desktop_selected_role" in
+    desktop/medium|desktop/full)
+      check_command desktop-private-xwayland-package-receipt \
+        __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
+          receipt=__INSTALLER_PATH_DIR_VAR_LIB_INSTALLER_STATE__/private-xwayland-package-receipt.tsv
+          [ -f "$receipt" ] && [ ! -L "$receipt" ]
+          awk -F "\t" '\''
+            NR == 1 { if ($0 != "FORMAT=1") exit 1; next }
+            NR == 2 { if ($0 != "RUNTIME_ROOT=__INSTALLER_PATH_DIR_OPT__/xwayland") exit 1; next }
+            NR == 3 { if ($0 != "PACKAGE VERSION ARCHITECTURE SHA256 SOURCE") exit 1; next }
+            NF != 5 || $1 !~ /^[a-z0-9][a-z0-9+.-]*$/ || $2 == "" ||
+              $3 !~ /^(amd64|all)$/ || length($4) != 64 || $4 ~ /[^0-9A-Fa-f]/ ||
+              $5 !~ /^(snapshot|apt-metadata)$/ { exit 1 }
+            seen[$1]++ { exit 1 }
+            { count++ }
+            END { if (count != 28) exit 1 }
+          '\'' "$receipt"
+          for package in xwayland xserver-common libxcb-cursor0 x11-xkb-utils \
+            libfontenc1 libxau6 libxcb-image0 libxcb-render-util0 libxcb-render0 \
+            libxcb-shm0 libxcb-util1 libxcb1 libxcvt0 libxdmcp6 libxfont2 libxshmfence1 \
+            libice6 libsm6 libx11-6 libx11-xcb1 libxaw7 libxext6 libxkbfile1 \
+            libxmu6 libxpm4 libxrandr2 libxrender1 libxt6t64; do
+            grep -E -q "^${package}[[:space:]]" "$receipt"
+          done
+          for binary in Xwayland xkbcomp; do
+            report=$(__INSTALLER_PATH_DIR_USR_BIN__/env -i LC_ALL=C \
+              __INSTALLER_PATH_DIR_USR_LIB__/x86_64-linux-gnu/ld-linux-x86-64.so.2 \
+              --library-path "__INSTALLER_PATH_DIR_OPT__/xwayland__INSTALLER_PATH_DIR_USR_LIB__/x86_64-linux-gnu" \
+              --list "__INSTALLER_PATH_DIR_OPT__/xwayland__INSTALLER_PATH_DIR_USR_BIN__/$binary") || exit 1
+            case "$report" in ""|*"not found"*) exit 1 ;; esac
+          done
+        ' sh
+      ;;
+  esac
   check_command desktop-pool-root-metadata \
     __INSTALLER_PATH_DIR_BIN__/sh -eu -c '
       [ -d __INSTALLER_PATH_DIR_POOL__ ]

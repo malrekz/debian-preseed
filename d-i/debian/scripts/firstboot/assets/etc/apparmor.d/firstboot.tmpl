@@ -290,6 +290,8 @@ profile secondboot-cleanup __INSTALLER_PATH_FILE_SECONDBOOT_HELPER__ flags=(atta
   __INSTALLER_PATH_DIR_RUN_DBUS__/system_bus_socket rw,
   __INSTALLER_PATH_DIR_RUN__/initramfs-health/ rw,
   __INSTALLER_PATH_DIR_RUN__/initramfs-health/** rwkl,
+  __INSTALLER_PATH_DIR_RUN__/initramfs/initramfs-health/ rw,
+  __INSTALLER_PATH_DIR_RUN__/initramfs/initramfs-health/** rwkl,
   __INSTALLER_PATH_DIR_RUN__/secondboot-initramfs.* rw,
   __INSTALLER_PATH_DIR_RUN__/secondboot-initramfs-status.?????? rw,
   __INSTALLER_PATH_DIR_RUN_LOCK__/tpm2-enroll.lock rw,

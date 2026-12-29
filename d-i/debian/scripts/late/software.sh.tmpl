@@ -934,7 +934,7 @@ software_download() {
         return 1
         ;;
       skip)
-        software_warn "$label download failed after the three-retry budget; skipping this application"
+        software_warn "$label download failed after the three-retry budget; aborting selected application"
         return 75
         ;;
       fatal)
@@ -1912,8 +1912,9 @@ software_finalize_desktop_metadata() (
      [ "$software_sleek_installed" = true ] || [ "$software_tuta_installed" = true ]; then
     set -- "$@" __INSTALLER_PATH_DIR_USR_SHARE_APPLICATIONS__
   fi
-  if [ "$software_postman_installed" = true ] || [ "$software_sleek_installed" = true ] ||
-     [ "$software_ledger_installed" = true ]; then
+  if [ -d "${target_root}__INSTALLER_PATH_DIR_USR_LOCAL_SHARE_APPLICATIONS__" ] &&
+     { [ "$software_postman_installed" = true ] || [ "$software_sleek_installed" = true ] ||
+       [ "$software_ledger_installed" = true ]; }; then
     set -- "$@" __INSTALLER_PATH_DIR_USR_LOCAL_SHARE_APPLICATIONS__
   fi
   if [ "$#" -gt 0 ]; then
@@ -2045,7 +2046,7 @@ software_prepare_bitwarden_app() {
     "$bitwarden_deb" \
     artifact \
     skip \
-    "${SOFTWARE_BITWARDEN_INSTALL_SHA256:-}" true
+    "${SOFTWARE_BITWARDEN_INSTALL_SHA256:-}"
   # Install and retain the exact vendor download; never rewrite app.asar or
   # rebuild Bitwarden's Debian archive.
   software_queue_deb \
@@ -2146,7 +2147,7 @@ software_download \
   "$postman_archive" \
   artifact \
   skip \
-  "${SOFTWARE_POSTMAN_INSTALL_SHA256:-}" true
+  "${SOFTWARE_POSTMAN_INSTALL_SHA256:-}"
 software_install_postman
 software_store_managed_artifact \
   "Postman" \
@@ -2201,7 +2202,7 @@ software_download \
   "$filen_deb" \
   artifact \
   skip \
-  "${SOFTWARE_FILEN_DESKTOP_INSTALL_SHA256:-}" true
+  "${SOFTWARE_FILEN_DESKTOP_INSTALL_SHA256:-}"
 software_queue_deb \
   "Filen Desktop" \
   "$filen_deb" \

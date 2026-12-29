@@ -16,6 +16,9 @@ devops_install_youtube_policy() (
     "hooks/target/usr/local/share/common/devops/config/yt-dlp.conf|${DEVOPS_SKEL_DIR}/.config/yt-dlp/config" \
     "hooks/target/usr/local/share/desktop/doc/yt-dlp/CONFIGURATION.md|${DIR_USR_LOCAL_SHARE}/doc/yt-dlp/CONFIGURATION.md"; do
     selector=${entry%%|*}; path=${entry#*|}
+    if [ "$selector" = hooks/target/usr/local/share/desktop/doc/yt-dlp/CONFIGURATION.md ] && [ "${INSTALLER_HOST_VARIANT:-}" != desktop ]; then
+      continue
+    fi
     [ ! -e "${target_root}$path" ] && [ ! -L "${target_root}$path" ] ||
       devops_fatal "fresh-install downloader policy path already exists: $path"
     set --

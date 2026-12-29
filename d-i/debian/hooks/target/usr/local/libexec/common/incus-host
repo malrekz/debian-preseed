@@ -189,10 +189,21 @@ def validate_static() -> dict[str, str]:
 @contextmanager
 def locked():
     directory = Path('__INSTALLER_PATH_DIR_RUN__/lock/incus-host')
+    parent = directory.parent
+    direct_path(parent)
+    try:
+        parent.mkdir(mode=0o755)
+    except FileExistsError:
+        pass
+    parent_meta = parent.lstat()
+    if (not stat.S_ISDIR(parent_meta.st_mode) or parent_meta.st_uid != 0
+            or parent_meta.st_gid != 0
+            or (parent_meta.st_mode & 0o022 and not (parent_meta.st_mode & stat.S_ISVTX))):
+        raise Failure('unsafe Incus bootstrap lock parent directory')
     direct_path(directory)
     directory.mkdir(mode=0o700, exist_ok=True)
-    meta = directory.stat()
-    if meta.st_uid != 0 or stat.S_IMODE(meta.st_mode) != 0o700:
+    meta = directory.lstat()
+    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or stat.S_IMODE(meta.st_mode) != 0o700:
         raise Failure('unsafe Incus bootstrap lock directory')
     fd = os.open(directory / 'bootstrap.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:

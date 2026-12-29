@@ -4,7 +4,7 @@
 configure_target_network_sharing() (
   set -eu
   require_in_target "configure managed network sharing"
-  if [ ! -x ${TARGET_ROOT}${DIR_USR_BIN}/python3 ]; then
+  if [ ! -x "${TARGET_ROOT}${DIR_USR_BIN}/python3" ]; then
     installer_fatal 'the common APT Python baseline is missing before sharing configuration'
   fi
   installer_compile_native_helper network-sharing-control || exit $?

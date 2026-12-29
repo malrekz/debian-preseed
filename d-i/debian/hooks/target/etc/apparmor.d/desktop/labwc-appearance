@@ -73,7 +73,7 @@ profile labwc-desktop-appearance __INSTALLER_PATH_DIR_USR_LOCAL__/{bin/labwc-des
   owner @{HOME}/.config/waybar/icons/ rw,
   owner @{HOME}/.config/waybar/icons/{apps-symbolic,wayscriber-symbolic}.svg{,.internal,.external} rw,
   owner @{HOME}/.config/waybar/gtk/{audio-menu,bluetooth-menu,brightness-menu,calendar-menu,notifications-menu,power-menu,screenshot-menu,system-menu,tomat-menu,wayscriber-menu}.xml rw,
-  owner @{HOME}/.config/waybar/modules/{app-files,app-notes,app-sleek,app-terminal,app-tuta,apps,backlight,battery,bluetooth,clock,cpu,disk,external-apps-drawer,external-launcher,external-quick-controls,external-taskbar,external-tray,internal-apps-drawer,internal-launcher,internal-quick-controls,internal-taskbar,internal-tray,keyboard,lock,memory,network,notifications,power,pulseaudio,screenshot,system,tomat,wayscriber,window-switcher,workspaces}{,.internal,.external} rw,
+  owner @{HOME}/.config/waybar/modules/{app-files,app-notes,app-sleek,app-terminal,app-tuta,apps,backlight,battery,bluetooth,clock,cpu,disk,external-apps-drawer,external-launcher,external-quick-controls,external-system,external-taskbar,external-tray,internal-apps-drawer,internal-launcher,internal-quick-controls,internal-system,internal-taskbar,internal-tray,keyboard,lock,memory,network,notifications,power,pulseaudio,screenshot,system,tomat,wayscriber,window-switcher,workspaces}{,.internal,.external} rw,
   owner @{HOME}/.config/waybar/style/{menu,gtk,workspaces,tomat,wayscriber,taskview,apps,clock,audio,brightness,battery,storage,cpu,memory,tray,system,notifications,lock,power}.css{,.internal,.external} rw,
   owner @{HOME}/.config/labwc-calendar-popup/style.css{,.internal,.external} rw,
   owner @{HOME}/.config/labwc-webapp-manager/style.css{,.internal,.external} rw,

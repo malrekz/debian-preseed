@@ -231,7 +231,7 @@ desktop_satty_install_private_glibc() {
   [ -n "$satty_glibc_loader" ] ||
     desktop_satty_fail "extracted private GLIBC runtime is missing the amd64 loader"
 
-  install -d -m 0755 ${TARGET_ROOT}${DIR_OPT}/glibc/2.44-1
+  install -d -m 0755 "${TARGET_ROOT}${DIR_OPT}/glibc/${LABWC_SATTY_GLIBC_VERSION}"
   rm -rf -- "$satty_glibc_runtime_host"
   mv "$satty_glibc_extract_host" "$satty_glibc_runtime_host"
   chown -R root:root "$satty_glibc_runtime_host"

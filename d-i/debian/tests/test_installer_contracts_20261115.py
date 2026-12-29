@@ -983,7 +983,7 @@ pin=${pin%% *}
 
 
 class DesktopMetadataConsolidationTests(unittest.TestCase):
-    def invoke(self, enabled, *, icon_tool=True, fail=False):
+    def invoke(self, enabled, *, icon_tool=True, local_apps_dir=True, fail=False):
         source = (SEED / 'scripts/late/software.sh.tmpl').read_text()
         function = source.split('software_finalize_desktop_metadata() (', 1)[1]
         function = function.split('\n)\n', 1)[0]
@@ -997,6 +997,8 @@ class DesktopMetadataConsolidationTests(unittest.TestCase):
             function = function.replace(token, value)
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
+            if local_apps_dir:
+                (root / 'usr/local/share/applications').mkdir(parents=True)
             if icon_tool:
                 tool = root / 'usr/bin/gtk-update-icon-cache'
                 tool.parent.mkdir(parents=True)
@@ -1039,6 +1041,15 @@ class DesktopMetadataConsolidationTests(unittest.TestCase):
                 result = self.invoke(enabled, icon_tool=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), expected)
+        for enabled, expected in [
+            ({'postman'}, []),
+            ({'ledger'}, []),
+            ({'obsidian', 'postman'}, ['/usr/bin/update-desktop-database /usr/share/applications']),
+        ]:
+            with self.subTest(enabled=enabled, local_apps_dir=False):
+                result = self.invoke(enabled, icon_tool=False, local_apps_dir=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), expected)
 
     def test_failure_is_not_swallowed_and_boundary_follows_package_adoption(self):
         result = self.invoke({'ledger'}, fail=True)
@@ -1049,6 +1060,89 @@ class DesktopMetadataConsolidationTests(unittest.TestCase):
         self.assertEqual(source.count('__INSTALLER_PATH_DIR_USR_BIN__/gtk-update-icon-cache -f'), 1)
         self.assertLess(source.index(' install "$@" || software_fatal "adopted binary package installation failed"'),
                         source.index('\nsoftware_finalize_desktop_metadata\n'))
+
+
+class ForkyInstallHardeningRegressionTests(unittest.TestCase):
+    def test_apparmor_dbus_peer_conditions_have_no_unquoted_brace_commas(self):
+        roots = (
+            SEED / 'hooks/target/etc/apparmor.d',
+            SEED / 'scripts/firstboot/assets/etc/apparmor.d',
+        )
+        invalid = []
+        for root in roots:
+            for path in sorted(root.rglob('*')):
+                if not path.is_file():
+                    continue
+                in_dbus = False
+                buf = ''
+                start_line = 0
+                for lineno, raw in enumerate(path.read_text(encoding='utf-8', errors='ignore').splitlines(), 1):
+                    stripped = raw.strip()
+                    if not stripped or stripped.startswith('#'):
+                        continue
+                    if stripped.startswith(('dbus ', 'audit dbus ', 'deny dbus ')):
+                        in_dbus = True
+                        buf = stripped
+                        start_line = lineno
+                    elif in_dbus:
+                        buf += ' ' + stripped
+                    if in_dbus and stripped.endswith(','):
+                        for match in re.finditer(r'peer=\(([^)]*)\)', buf):
+                            inner = match.group(1)
+                            if '{' in inner and ',' in inner:
+                                invalid.append(f'{path.relative_to(ROOT)}:{start_line}: {buf}')
+                        in_dbus = False
+                        buf = ''
+        self.assertEqual(invalid, [])
+
+    def test_desktop_target_assets_batch_flush_p15s_and_audio_menu_capture(self):
+        source = (SEED / 'scripts/desktop/components/target-assets.sh').read_text(encoding='utf-8')
+        self.assertIn(
+            'btop-memory.conf 0644\n  installer_asset_batch_flush || return $?\n  desktop_stage_btop_profiles',
+            source,
+        )
+        self.assertIn('p15s_profile=${p15s_profile#desktop-}', source)
+        self.assertIn('btrfs-de-p15s|btrfs-de-p15s-duo|btrfs-de-p15s-trio)', source)
+        self.assertIn(
+            'installer_capture_primary_default \\\n'
+            '    "${TARGET_ROOT}__INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/waybar/gtk/audio-menu.xml"',
+            source,
+        )
+
+    def test_calendar_receipt_and_devops_url_transport_hardening(self):
+        calendar = (SEED / 'scripts/desktop/calendar-install.py').read_text(encoding='utf-8')
+        self.assertIn(r"(json.dumps(receipt, sort_keys=True) + '\n').encode()", calendar)
+        self.assertNotIn(r"(json.dumps(receipt, sort_keys=True) + '\\n').encode()", calendar)
+
+        devops = (SEED / 'scripts/late/devops-tools.py').read_text(encoding='utf-8')
+        self.assertIn('if parsed.hostname != hostname:', devops)
+        self.assertIn('"--disable",', devops)
+        self.assertIn('urllib.request.ProxyHandler({})', devops)
+
+    def test_firstboot_validation_suite_and_role_gating_alignment(self):
+        validation = (SEED / 'scripts/firstboot/04-validation.sh.tmpl').read_text(encoding='utf-8')
+        self.assertIn('\' sh "$desktop_selected_suite"', validation)
+        self.assertNotIn('FIRSTBOOT_SUITE', validation)
+        self.assertIn('check_command desktop-tools-native-artifacts desktop_native_artifacts_matches', validation)
+        xwayland_section = validation.split('check_command desktop-private-xwayland-package-receipt', 1)[0]
+        self.assertTrue(xwayland_section.rstrip().endswith('desktop/medium|desktop/full)'))
+
+    def test_shared_devops_yt_dlp_desktop_assets_and_late_script_bounds(self):
+        orch = (SEED / 'scripts/late/devops/main-orchestration.sh').read_text(encoding='utf-8')
+        self.assertIn('if [ "$INSTALLER_HOST_VARIANT" = desktop ]; then', orch)
+        cfg = (SEED / 'scripts/late/devops/tool-configs.sh').read_text(encoding='utf-8')
+        self.assertIn('CONFIGURATION.md ] && [ "${INSTALLER_HOST_VARIANT:-}" != desktop ]', cfg)
+        whisper = (SEED / 'scripts/late/whisper.sh').read_text(encoding='utf-8')
+        self.assertIn("grep -Eq '^[a-z_][a-z0-9_-]{0,31}$'", whisper)
+        self.assertNotIn(
+            '"$WHISPER_RELEASE_MAXIMUM_EXTRACTED_BYTES" \\\n    1 \\\n    "$WHISPER_RELEASE_MAXIMUM_EXTRACTED_BYTES"',
+            whisper,
+        )
+        llama = (SEED / 'scripts/late/llama.sh').read_text(encoding='utf-8')
+        self.assertNotIn(
+            '"$LLAMA_RELEASE_MAXIMUM_EXTRACTED_BYTES" \\\n    1 \\\n    "$LLAMA_RELEASE_MAXIMUM_EXTRACTED_BYTES"',
+            llama,
+        )
 
 
 if __name__ == '__main__':

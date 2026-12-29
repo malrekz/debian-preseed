@@ -259,18 +259,20 @@ devops_import_aptly_signing_key
 devops_render_osc_config
 devops_stage_publishing_entrypoints
 devops_stage_gitbuild
-[ -z "${BOOTSTRAP_PREPARED_SOURCE_ROOT:-}" ] || installer_profile_batch_begin youtube-entrypoints || return $?
-devops_queue_root_asset \
-  "$(installer_repo_file_value hooks/target/usr/local/bin/desktop/youtube-dl)" \
-  __INSTALLER_PATH_DIR_USR_LOCAL__/bin/youtube-dl \
-  0755 \
-  youtube-downloader || return $?
-devops_queue_root_asset \
-  "$(installer_repo_file_value hooks/target/usr/local/bin/desktop/yt-dlp)" \
-  __INSTALLER_PATH_DIR_USR_LOCAL__/bin/yt-dlp \
-  0755 \
-  yt-dlp-cli || return $?
-[ -z "${BOOTSTRAP_PREPARED_SOURCE_ROOT:-}" ] || installer_profile_batch_finish || return $?
+if [ "$INSTALLER_HOST_VARIANT" = desktop ]; then
+  [ -z "${BOOTSTRAP_PREPARED_SOURCE_ROOT:-}" ] || installer_profile_batch_begin youtube-entrypoints || return $?
+  devops_queue_root_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/bin/desktop/youtube-dl)" \
+    __INSTALLER_PATH_DIR_USR_LOCAL__/bin/youtube-dl \
+    0755 \
+    youtube-downloader || return $?
+  devops_queue_root_asset \
+    "$(installer_repo_file_value hooks/target/usr/local/bin/desktop/yt-dlp)" \
+    __INSTALLER_PATH_DIR_USR_LOCAL__/bin/yt-dlp \
+    0755 \
+    yt-dlp-cli || return $?
+  [ -z "${BOOTSTRAP_PREPARED_SOURCE_ROOT:-}" ] || installer_profile_batch_finish || return $?
+fi
 devops_install_youtube_policy
 devops_stage_pending_credentials
 unset \

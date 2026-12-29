@@ -268,14 +268,16 @@ __INSTALLER_PATH_DIR_USR__/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 rix,
 __INSTALLER_PATH_DIR_USR_LOCAL_SHARE__/agenda/{,**} r,
 dbus (bind) bus=session name=com.github.dahenson.agenda,
 dbus (send) bus=session peer=(name=com.github.dahenson.agenda),
-dbus (receive) bus=session path=/com/github/dahenson/agenda{,/**}
-  peer=(label={agenda,labwc-app//app-bwrap,labwc-app//temporary-bwrap}),
+dbus (receive) bus=session path=/com/github/dahenson/agenda{,/**} peer=(label=agenda),
+dbus (receive) bus=session path=/com/github/dahenson/agenda{,/**} peer=(label=labwc-app//app-bwrap),
+dbus (receive) bus=session path=/com/github/dahenson/agenda{,/**} peer=(label=labwc-app//temporary-bwrap),
 __INSTALLER_PATH_DIR_OPT__/calix/{,release.json} r,
 __INSTALLER_PATH_DIR_OPT__/calix/calix mrix,
 dbus (bind) bus=session name=com.ianswope.Calix,
 dbus (send) bus=session peer=(name=com.ianswope.Calix),
-dbus (receive) bus=session path=/com/ianswope/Calix{,/**}
-  peer=(label={calix,labwc-app//app-bwrap,labwc-app//temporary-bwrap}),
+dbus (receive) bus=session path=/com/ianswope/Calix{,/**} peer=(label=calix),
+dbus (receive) bus=session path=/com/ianswope/Calix{,/**} peer=(label=labwc-app//app-bwrap),
+dbus (receive) bus=session path=/com/ianswope/Calix{,/**} peer=(label=labwc-app//temporary-bwrap),
 dbus (send, receive) bus=session interface=org.freedesktop.Secret.*,
 
 # Chromium probes accelerometers opportunistically. Managed sandboxes do

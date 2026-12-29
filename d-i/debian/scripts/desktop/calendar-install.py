@@ -327,7 +327,7 @@ def install_agenda_release(pin: dict[str, str], metadata: dict[str, str],
                    schema_sha256=hashlib.sha256(assets[metadata['SCHEMA_MEMBER']]).hexdigest(),
                    build_commit=build_metadata['commit'],
                    working_tree_modified=build_metadata['working_tree_modified'])
-    publish(Path(metadata['RECEIPT_PATH']), (json.dumps(receipt, sort_keys=True) + '\\n').encode())
+    publish(Path(metadata['RECEIPT_PATH']), (json.dumps(receipt, sort_keys=True) + '\n').encode())
 
 
 def elf(data: bytes) -> None:

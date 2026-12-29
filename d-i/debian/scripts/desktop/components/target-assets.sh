@@ -98,6 +98,10 @@ item.find("./child/object[@class=\"GtkBox\"]/child/object[@class=\"GtkLabel\"]/p
 ET.indent(tree, space="  ")
 tree.write(path, encoding="utf-8", xml_declaration=True)
 ' "$native_menu_whisper"
+  installer_capture_primary_default \
+    "${TARGET_ROOT}__INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/waybar/gtk/audio-menu.xml" \
+    "__INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/waybar/gtk/audio-menu.xml" \
+    0644 || return $?
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/tomat/config.toml.tmpl \
     __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/tomat/config.toml 0600
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/tomat/overlay.css.tmpl \
@@ -799,7 +803,9 @@ desktop_stage_target_assets() {
       "__INSTALLER_PATH_DIR_ETC__/labwc/private-display/$private_display_config" 0644 || return $?
   done
   installer_compile_native_helper torrent-storage || return $?
-  installer_compile_native_helper torrent-launcher || return $?
+  if installer_class_selected_any role/desktop/medium role/desktop/full; then
+    installer_compile_native_helper torrent-launcher || return $?
+  fi
   installer_compile_native_helper archive-manager || return $?
   installer_compile_native_helper download-manager || return $?
   installer_compile_native_helper panel-supervisor || return $?
@@ -819,8 +825,10 @@ desktop_stage_target_assets() {
   remove_target_asset "$DIR_USR_LOCAL_LIBEXEC/labwc-firewall-menu-policy" || return $?
   installer_compile_native_helper network-scan-menu || return $?
   installer_compile_native_helper bluetooth-menu || return $?
-  installer_compile_native_helper podman-menu || return $?
-  installer_compile_native_helper adb-menu || return $?
+  if installer_class_selected_any role/desktop/medium role/desktop/full; then
+    installer_compile_native_helper podman-menu || return $?
+    installer_compile_native_helper adb-menu || return $?
+  fi
   installer_compile_native_helper waybar-popup || return $?
   installer_compile_native_helper remote-desktop-menu || return $?
   installer_compile_native_helper microphone-privacy || return $?
@@ -833,8 +841,8 @@ desktop_stage_target_assets() {
     fi
   done
   unset retired_whisper_module retired_whisper_path
-  installer_compile_native_helper ai-menu || return $?
   if installer_class_selected_any role/desktop/medium role/desktop/full; then
+    installer_compile_native_helper ai-menu || return $?
     installer_compile_native_helper ai-action || return $?
     installer_compile_native_helper ai-model-install-root || return $?
     installer_compile_native_helper ai-model-info || return $?
@@ -850,7 +858,9 @@ desktop_stage_target_assets() {
     fi
   done
   unset retired_ai_module retired_ai_path
-  installer_compile_native_helper digital-assets-menu || return $?
+  if installer_class_selected_any role/desktop/medium role/desktop/full; then
+    installer_compile_native_helper digital-assets-menu || return $?
+  fi
   installer_compile_native_helper maintenance-menu || return $?
   installer_compile_native_helper network-control-menu || return $?
   installer_compile_native_helper users-groups-menu || return $?
@@ -967,6 +977,7 @@ __INSTALLER_PATH_DIR_USR_BIN__/update-mime-database __INSTALLER_PATH_DIR_USR_SHA
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/btop/btop.conf.tmpl __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/btop/btop.conf 0644
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/btop/btop-cpu.conf.tmpl __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/btop/btop-cpu.conf 0644
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/btop/btop-memory.conf.tmpl __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/btop/btop-memory.conf 0644
+  installer_asset_batch_flush || return $?
   desktop_stage_btop_profiles
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/fzf/default-opts.tmpl __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/fzf/default-opts 0644
   desktop_render_fuzzel_configs
@@ -995,19 +1006,22 @@ __INSTALLER_PATH_DIR_USR_BIN__/update-mime-database __INSTALLER_PATH_DIR_USR_SHA
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/swaylock/config.tmpl __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/swaylock/config 0644
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/wireplumber/wireplumber.conf.d/10-disable-bluez-midi.conf __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/wireplumber/wireplumber.conf.d/10-disable-bluez-midi.conf 0644
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/wireplumber/wireplumber.conf.d/20-audio-policy.conf __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/wireplumber/wireplumber.conf.d/20-audio-policy.conf 0644
-  case "${requested_host_profile:-${HOST_PROFILE:-}}" in
-    btrfs-de-p15s|btrfs-de-p15s-duo)
+  p15s_profile=${requested_host_profile:-${HOST_PROFILE:-}}
+  p15s_profile=${p15s_profile#desktop-}
+  case "$p15s_profile" in
+    btrfs-de-p15s|btrfs-de-p15s-duo|btrfs-de-p15s-trio)
       desktop_stage_role_asset hooks/target/usr/share/wireplumber/scripts/p15s-speaker-profile.lua __INSTALLER_PATH_DIR_USR_SHARE__/wireplumber/scripts/p15s-speaker-profile.lua 0644
       ;;
   esac
   for audio_dir in __INSTALLER_PATH_DIR_ETC__/wireplumber/wireplumber.conf.d __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/wireplumber/wireplumber.conf.d; do
-    case "${requested_host_profile:-${HOST_PROFILE:-}}" in
-      btrfs-de-p15s|btrfs-de-p15s-duo)
+    case "$p15s_profile" in
+      btrfs-de-p15s|btrfs-de-p15s-duo|btrfs-de-p15s-trio)
         desktop_stage_role_asset hooks/target/etc/wireplumber/wireplumber.conf.d/30-p15s-audio.conf "$audio_dir/30-p15s-audio.conf" 0644
         ;;
       *) rm -f "${TARGET_ROOT}$audio_dir/30-p15s-audio.conf" ;;
     esac
   done
+  unset p15s_profile
   desktop_render_gtk_settings
   desktop_render_qt6ct_config
   desktop_stage_role_asset hooks/target/etc/skel-desktop/.config/kwalletrc __INSTALLER_PATH_DIR_ETC__/skel-desktop/.config/kwalletrc 0644

@@ -168,7 +168,7 @@ whisper_validate_release_policy() {
     WHISPER_RELEASE_MAXIMUM_EXTRACTED_BYTES \
     "$WHISPER_RELEASE_MAXIMUM_EXTRACTED_BYTES" \
     1 \
-    "$WHISPER_RELEASE_MAXIMUM_EXTRACTED_BYTES"
+    268435456
   whisper_validate_integer_range \
     WHISPER_RELEASE_MAXIMUM_MEMBERS \
     "$WHISPER_RELEASE_MAXIMUM_MEMBERS" \
@@ -844,10 +844,8 @@ fi
 
 : "${ACCOUNT_USERNAME:?ACCOUNT_USERNAME must be set before Whisper staging}"
 : "${ACCOUNT_HOME:?ACCOUNT_HOME must be set before Whisper staging}"
-case "$ACCOUNT_USERNAME" in
-  [a-z_][a-z0-9_-]*) ;;
-  *) whisper_fatal "ACCOUNT_USERNAME contains unsupported characters" ;;
-esac
+printf '%s\n' "$ACCOUNT_USERNAME" | LC_ALL=C grep -Eq '^[a-z_][a-z0-9_-]{0,31}$' ||
+  whisper_fatal "ACCOUNT_USERNAME contains unsupported characters"
 whisper_validate_abs_path ACCOUNT_HOME "$ACCOUNT_HOME"
 whisper_validate_policy
 whisper_validate_release_class_selection

@@ -383,6 +383,8 @@ def validate_https_url(
         or "/../" in f"/{parsed.path.strip('/')}/"
     ):
         fail(f"{label} must be a normalized HTTPS URL")
+    if parsed.hostname != hostname:
+        fail(f"{label} host does not match its release policy")
     if expected_path is not None and parsed.path != expected_path:
         fail(f"{label} path does not match its release policy")
     if required_prefix is not None and not parsed.path.startswith(required_prefix):
@@ -1238,6 +1240,7 @@ def download_artifact(
     run_checked(
         [
             str(CURL),
+            "--disable",
             "--fail",
             "--silent",
             "--show-error",
@@ -1290,7 +1293,7 @@ def download_plugin_file(
     destination = download_dir / (
         f"plugin-{index:02d}-{plugin_file.expected_digest[:16]}"
     )
-    opener = urllib.request.build_opener(_NoRedirectHandler())
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
     current_url = plugin_file.url
     deadline = time.monotonic() + policy.download_timeout_seconds
     observed = 0
