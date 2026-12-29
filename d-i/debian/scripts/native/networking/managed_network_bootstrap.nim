@@ -143,7 +143,8 @@ proc dns6SocketClaims(host:ServicePin; role:DnsOwnerRole; port:int;
 
 proc recordedDns6Ports(intents:openArray[ResourceClaim]):array[2,int] =
   for intent in intents:
-    if intent.kind!=ckSocket or not intent.tag.startsWith("tcp6-"):continue
+    if intent.kind!=ckSocket or not intent.tag.startsWith("tcp6-") or
+        (intent.role=="host-resolved" and intent.tag=="tcp6-53"):continue
     let i=if intent.role==ownerName(2*ord(dorFrontendLocal)):0
       elif intent.role==ownerName(2*ord(dorFrontendPrivacy)):1 else: -1
     check(i>=0 and result[i]==0,"dns.address6","duplicate or foreign frontend port intent")
@@ -1580,6 +1581,23 @@ proc nativeBootstrapSelfTest*():bool =
   dualIncomplete.rows[1].intents=dualIntents
   if not preProjectionRecoveryEligible(dualIncomplete,inputs.host,inputs.parent):return false
   discard dualIncomplete.rows[1].intents.pop()
+  if preProjectionRecoveryEligible(dualIncomplete,inputs.host,inputs.parent):return false
+  var dualDns6Inputs=dualInputs
+  dualDns6Inputs.dns6Address=address
+  dualDns6Inputs.dns6Ports=[1053,1054]
+  let dualDns6Intents=dnsIntents(transaction,7,dualDns6Inputs,hooks)
+  if recordedDns6Ports(dualDns6Intents)!=[1053,1054]:return false
+  var dualDns6Incomplete=incomplete
+  dualDns6Incomplete.rows[1].intents=dualDns6Intents
+  if not preProjectionRecoveryEligible(dualDns6Incomplete,inputs.host,inputs.parent):return false
+  var forgedTcp6=dualIntents
+  forgedTcp6.add(ResourceClaim(kind:ckSocket,role:"host-resolved",tag:"tcp6-1053",
+    scope:inputs.host.inode,device:inputs.host.device))
+  var forgedRejected=false
+  try:discard recordedDns6Ports(forgedTcp6)
+  except ValueError:forgedRejected=true
+  if not forgedRejected:return false
+  dualIncomplete.rows[1].intents=forgedTcp6
   if preProjectionRecoveryEligible(dualIncomplete,inputs.host,inputs.parent):return false
   let absent=preProjectionRecoveryCgroups(incomplete,inputs.host,inputs.parent)
   if absent.len!=dnsPrivateOwners:return false

@@ -6672,8 +6672,13 @@ configure_target_rootless_podman
 
     def test_bootstrap_dual_stack_recovery_and_admin_proxy_listener_rc(self):
         bootstrap = (SEED / "scripts/native/networking/managed_network_bootstrap.nim").read_text(encoding="utf-8")
+        ports_fn = bootstrap.split("proc recordedDns6Ports(", 1)[1].split("proc qualifiedDns6Receipt*", 1)[0]
+        self.assertIn('(intent.role=="host-resolved" and intent.tag=="tcp6-53")', ports_fn)
         recovery_fn = bootstrap.split("proc preProjectionRecoveryEligible*", 1)[1].split("proc preProjectionRecoveryCgroups*", 1)[0]
         self.assertIn("inputs.hostDualStack=true", recovery_fn)
+        self_test_fn = bootstrap.split("proc nativeBootstrapSelfTest*()", 1)[1]
+        self.assertIn("recordedDns6Ports(dualDns6Intents)!=[1053,1054]", self_test_fn)
+        self.assertIn('role:"host-resolved",tag:"tcp6-1053"', self_test_fn)
         admin_fn = bootstrap.split("proc stageAdminHttpProxy*", 1)[1].split("proc retireAdminHttpProxy*", 1)[0]
         self.assertIn("if rc==0 and listenerCookie!=0: break", admin_fn)
         self.assertIn("check(rc==1 and remainingMillis(deadline)>0", admin_fn)

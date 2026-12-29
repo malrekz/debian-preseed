@@ -191,8 +191,13 @@ def locked():
     directory = Path('__INSTALLER_PATH_DIR_RUN__/lock/incus-host')
     parent = directory.parent
     direct_path(parent)
+    grandparent_meta = parent.parent.lstat()
+    if (not stat.S_ISDIR(grandparent_meta.st_mode) or grandparent_meta.st_uid != 0
+            or grandparent_meta.st_mode & 0o022):
+        raise Failure('unsafe Incus bootstrap lock ancestry')
     try:
         parent.mkdir(mode=0o755)
+        os.chmod(parent, 0o755)
     except FileExistsError:
         pass
     parent_meta = parent.lstat()

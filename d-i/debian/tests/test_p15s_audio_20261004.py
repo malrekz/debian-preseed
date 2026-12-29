@@ -22,6 +22,8 @@ import subprocess
 import tempfile
 import unittest
 
+from fixture_render import rendered_path_text
+
 
 SEED = Path(__file__).resolve().parents[1]
 TARGET = SEED / 'hooks/target'
@@ -171,15 +173,20 @@ print ("profile policy fixtures passed")
 
 class AudioStagingTests(unittest.TestCase):
     def test_both_p15s_profiles_receive_the_fragment_and_flex_profiles_remove_it(self):
-        source = (SEED / 'scripts/desktop/components/target-assets.sh').read_text()
+        source = rendered_path_text((SEED / 'scripts/desktop/components/target-assets.sh').read_text())
         start = source.index('  for audio_dir in /etc/wireplumber/wireplumber.conf.d ')
         end = source.index('\n  desktop_render_gtk_settings', start)
-        loop = source[start:end].replace('"/target$audio_dir/', '"$TEST_TARGET$audio_dir/')
-        stage_start = source.rfind('  case "${requested_host_profile:', 0, start)
-        loop = source[stage_start:start] + loop
+        stage_start = source.rfind('  p15s_profile=${requested_host_profile:', 0, start)
+        self.assertGreaterEqual(stage_start, 0)
+        loop = source[stage_start:end]
         script = ('set -eu\ndesktop_stage_role_asset() {\n'
-                  '  install -D -m "$3" "$TEST_SOURCE/$1" "$TEST_TARGET/$2"\n}\n' + loop)
-        for profile in ('btrfs-de-p15s', 'btrfs-de-p15s-duo', 'btrfs-de-flex', 'btrfs-de-flex-duo'):
+                  '  install -D -m "$3" "$TEST_SOURCE/$1" "$TARGET_ROOT$2"\n}\n' + loop)
+        profiles = (
+            'btrfs-de-p15s', 'btrfs-de-p15s-duo', 'btrfs-de-p15s-trio',
+            'desktop-btrfs-de-p15s', 'desktop-btrfs-de-p15s-duo', 'desktop-btrfs-de-p15s-trio',
+            'btrfs-de-flex', 'btrfs-de-flex-duo', 'desktop-btrfs-de-flex-duo',
+        )
+        for profile in profiles:
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
                 files = [root / prefix / 'wireplumber.conf.d/30-p15s-audio.conf' for prefix in (
@@ -187,7 +194,7 @@ class AudioStagingTests(unittest.TestCase):
                 for path in files:
                     path.parent.mkdir(parents=True)
                     path.write_text('old managed audio fragment\n')
-                env = dict(os.environ, TEST_TARGET=str(root), TEST_SOURCE=str(TARGET),
+                env = dict(os.environ, TARGET_ROOT=str(root), TEST_SOURCE=str(SEED),
                            requested_host_profile=profile)
                 result = subprocess.run(['/bin/sh', '-c', script], env=env,
                                         capture_output=True, text=True, timeout=5)

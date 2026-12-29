@@ -1180,6 +1180,13 @@ class ForkyInstallHardeningRegressionTests(unittest.TestCase):
         self.assertIn('lock_parent = lock_file.parent', fw_files)
         self.assertIn('os.mkdir(lock_parent, 0o755)', fw_files)
 
+        tuta = (SEED / 'hooks/target/usr/local/libexec/desktop/tuta-extract').read_text(encoding='utf-8')
+        self.assertIn('lock_parent.mkdir(mode=0o755)\n        os.chmod(lock_parent, 0o755)', tuta)
+
+        incus = (SEED / 'hooks/target/usr/local/libexec/common/incus-host').read_text(encoding='utf-8')
+        self.assertIn('parent.mkdir(mode=0o755)\n        os.chmod(parent, 0o755)', incus)
+        self.assertIn("unsafe Incus bootstrap lock ancestry", incus)
+
 
 if __name__ == '__main__':
     unittest.main()

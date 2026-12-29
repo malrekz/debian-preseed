@@ -418,6 +418,7 @@ def main(argv: list[str]) -> int:
     trusted_directory(lock_parent.parent)
     try:
         lock_parent.mkdir(mode=0o755)
+        os.chmod(lock_parent, 0o755)
     except FileExistsError:
         pass
     parent_info = lock_parent.lstat()
