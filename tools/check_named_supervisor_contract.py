@@ -61,7 +61,7 @@ def main():
     network_flag = native.split('proc networkFlag(', 1)[1].split('proc sandboxArguments', 1)[0]
     assert 'if plan.brokerOwned:' in network_flag and 'torrentLauncher' not in network_flag
     command = (SEED / 'scripts/native/application/sandbox_command.nim').read_text()
-    assert 'dedicatedBroker!=(argv[i+5]=="dedicated-torrent")' in command
+    assert 'dedicatedBroker != (argv[i+5] == "dedicated-torrent")' in command
     named_owner = native.split('proc superviseSandbox(',1)[1].split('proc supervisorSelfTest',1)[0]
     assert 'proc resolveNamedNetwork(' not in native
     assert 'proc projectNamedProxy(' not in native
@@ -82,26 +82,28 @@ def main():
     entry = (SEED / 'scripts/native/entrypoints/sandbox_supervisor.nim').read_text()
     gate = (SEED / 'scripts/native/entrypoints/payload_gate.nim').read_text()
     named = (SEED / 'scripts/native/application/named_prepare.nim').read_text()
-    assert 'execExplicit(@[supervisor,"--broker-launch",$fd]' in named
+    assert 'let supervisorMode = if localOffline: "--local-offline" else: "--broker-launch"' in named
+    assert 'execExplicit(@[supervisor, supervisorMode, $fd]' in named
     assert 'execExplicit(@[supervisor,"--session",$fd]' not in named
     assert 'requireNamedDispatchConfinement(plan.app)' in entry and 'requireManagedSession(plan.app)' in entry
-    assert 'if not brokerOwned and not brokerLaunch:quit(1)' in entry
+    assert 'if not brokerOwned and not brokerLaunch and not localOffline:' in entry
     assert 'if brokerLaunch:quit(superviseNativeClient(plan.app,fd))' in entry
     client = native.split('proc superviseNativeClient*(', 1)[1].split('proc superviseBrokerNamed*(', 1)[0]
     assert 'connectWorkload(deadline,@[signalFd])' in client
     assert 'operation:woQuery,identity:identity' in client and 'operation:woLaunch,identity:identity' in client
     assert client.index('sendWorkloadUntil(channel,WorkloadFrame(operation:woLaunch') < client.index('closeOwned(planFd)')
-    assert 'if state== -2:continue' in client
+    assert 'if state == -2:continue' in client
     assert 'rights.count!=0 or reply.operation!=woExit' in client
     assert 'finally:' in client and 'closeOwned(channel)' in client
     assert 'superviseNamed(' not in entry and 'proc superviseNamed*' not in native
-    assert 'verifiedWorkloadChannel(parentFd)' in native and 'not plan.brokerOwned or parentFd<3' in native
+    assert 'if plan.brokerOwned:' in native and 'parentFd<3 or not verifiedWorkloadChannel(parentFd)' in native
+    assert 'elif plan.online or plan.hostNetwork:' in native
     assert 'launcherConfinementLabel()' in entry
-    assert 'activateDocumentPortal' in portal and 'activateDocumentPortal(account,false' in gate
-    assert 'requireManagedSession(packet[1])' in gate and 'torArgumentSelfTest()' in gate
+    assert 'activateDocumentPortal' in portal and 'activateDocumentPortal(account,false' in native
+    assert 'requireBrokerTorrentSession()' in gate and 'torArgumentSelfTest()' in gate
     assert 'for field in fixedPrivateEnvironment()' in named
     assert 'not validTorUri(payload[boundary+1])' in (SEED / 'scripts/native/adapters/family_arguments.nim').read_text()
-    assert 'appendChatgptIpc(result,account)' in resources
+    assert 'appendChatgptIpc(result,account,preferences)' in resources
     assert 'proc supplementalMounts(' not in resources
     assert 'proc prepareBrowserResources*' in resources
     assert 'O_EXCL|O_NOFOLLOW' in resources

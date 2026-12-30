@@ -453,10 +453,10 @@ def _checks():
     assert 'int bound=udp_listener_bound(o,id,cookie,ctx->family);' in kernel
     assert 'return !connecting&&family==ctx->family&&' in kernel
     assert '__sync_val_compare_and_swap(&row->listener_port,0,port)' in kernel
-    assert 'listener_cookie_port(o,id,cookie,family,sk->src_port,' in kernel
+    assert 'listener_cookie_port(o,id,cookie,family,src_port,' in kernel
     assert 'listener_cookie_port(o,id,bpf_get_socket_cookie(skb),family,skb->local_port,ifindex,0)' in kernel
     assert 'listener_ingress_ifindex(o,MN_INET,address,' in kernel and 'listener_ingress_ifindex(o,MN_INET6,(const __u8*)ip,' in kernel
-    assert 'ctx->sk->src_port<=65535&&!ctx->sk->dst_port&&!ctx->sk->dst_ip4' in kernel
+    assert 'sk_src_port<=65535&&!sk_dst_port&&!sk_dst_ip4' in kernel
     relay_packet = kernel.split('if(proto==IPPROTO_UDP&&(role==MN_PRIVATE_PROXY||role==MN_PRIVATE_PROBE||',1)[1].split('if(role==MN_PRIVATE_PROXY)\n                return private_proxy_loopback_packet',1)[0]
     assert 'skb->local_port!=bpf_ntohs(local_port)' in relay_packet
     assert '!skb->remote_port&&!skb->remote_ip4' in relay_packet
@@ -653,7 +653,7 @@ def _checks():
     assert 'beginServiceRetirement(instance.proxy)' in uncertainty
     assert 'observeServiceRetirement(instance.proxy)' in uncertainty
     assert 'retire(instance.pair)' not in uncertainty
-    assert 'supervisionWatches(instance.probe).len>0' in private_proxy
+    assert 'result.add(supervisionWatches(instance.probe))' in private_proxy
     prepare = private_proxy.split('proc preparePrivateProxy*(',1)[1].split('proc ',1)[0]
     assert prepare.index('privatePreparationBudget(') < prepare.index('planPrivateEngineCpus(')
     graph_charge = private_proxy.split('proc privateGraphCharge(',1)[1].split('proc ',1)[0]
@@ -665,7 +665,7 @@ def _checks():
     assert 'privateServiceCurrentRaw(child.cgroup,child.cgroupDevice,' in service_owner
     assert 'owner.charge[capReservedFds]==result[capBpfLinks]+1,' in bpf
     assert 'owner.charge[capUdpAssociations]==0' in bpf
-    assert 'result[capBpfMapEntries]+=int64(index.addresses.len+index.ports.len)+int64(spec.value.socketLimit)' in bpf
+    assert 'result[capBpfMapEntries]+=int64(index.addresses.len+index.ports.len)+int64(ownerSocketMapRows(spec.value))' in bpf
     assert 'claimPrivateEngineCpus(' not in private_proxy
     assert 'compileCandidateProxyAcl(candidate,selected,projection,ingress.ipv4Ready,ingress.ipv6Ready)' in prepare
     schema_firewall = (NET / 'managed_network_firewall.nim').read_text()
@@ -691,7 +691,7 @@ def _checks():
     assert private_launch.index('privateServiceExecutable(role)') < private_launch.index('pinPrivateExecRaw(path.cstring)') < private_launch.index('startServiceInternal(role,')
     assert 'defer:discard posix.close(executable)' in private_launch
     assert 'serviceArguments(role),budget,privateCapsQualified' in private_launch
-    assert 'ms_creds(uid,gid,caps)||ms_install_engine_filter(caps)' in service_owner
+    assert service_owner.index('ms_creds(uid,gid,caps)||prctl(PR_SET_DUMPABLE,0,0,0,0)||') < service_owner.index('ms_install_engine_filter(caps)||')
     assert 'SYS_seccomp,SECCOMP_SET_MODE_FILTER,0,&program' in service_owner
     assert 'NETLINK_NETFILTER)!=MS_FILTER_DENY' in service_owner
     assert 'engineFilterTestRaw()==1' in service_owner
@@ -708,14 +708,14 @@ def _checks():
     assert 'result[capMemory]+=privateCredentialMemory' in graph_charge
     assert 'copyProbeCredentials(instance.pair,instance.generation,instance.transaction,instance.reservation)' in private_proxy
     assert 'defer:retire(probePair)' in private_proxy
-    assert 'not adoptProbeCredentials(context.pair)' in private_proxy
+    assert 'not adoptProbeCredentials(ctx[].pair)' in private_proxy
     assert 'result=preparePrivateCredentials(instance,ledger)' in proxy_start
     assert proxy_start.index('if result!=crReady:return') < proxy_start.index('claimChild(instance,0,pool,store,ledger)')
     assert 'executable,sink:cint' not in proxy_start
     engine_start = private_proxy.split('proc startEngine*(', 1)[1].split('proc ', 1)[0]
     assert 'executable,sink:cint' not in engine_start
     proxy_probe = private_proxy.split('proc proxyProbeOperation(',1)[1].split('proc ',1)[0]
-    assert proxy_probe.index('for target in context.targets:') < proxy_probe.index('probeReceiptPublishRaw(context.receipt,listenerCookie)')
+    assert proxy_probe.index('for ti in 0..<ctx[].targets.len:') < proxy_probe.index('probeReceiptPublishRaw(ctx[].receipt,listenerCookie)')
     observe_probe = private_proxy.split('proc observeProxyQualification*(',1)[1].split('proc ',1)[0]
     assert observe_probe.index('observeProbeWorker(instance.probe)') < observe_probe.index('probeReceiptReadRaw(instance.probeReceipt)') < observe_probe.index('instance.qualifiedProxyCookie=cookie')
     assert 'var proxyCookie=instance.qualifiedProxyCookie' in private_proxy
@@ -1198,7 +1198,7 @@ def _checks():
     assert 'awaitRelayState(context,control,relayIndex,4,relayReceipt)' in flow
     assert flow.count('verifySocksFlowCompletion(flow)') == 3
     assert flow.index('if not verifySocksFlowCompletion(flow):return false') < flow.index('if target.channel==channelTcp:\n')
-    assert flow.index('connectedTargetCurrent() and verifySocksFlowCompletion(flow)') < flow.index('awaitRelayState(context,control,relayIndex,4,relayReceipt)')
+    assert flow.index('connectedTargetCurrent(context,controlReceipt,allowMapped,flow,target,connectCookie) and verifySocksFlowCompletion(flow)') < flow.index('awaitRelayState(context,control,relayIndex,4,relayReceipt)')
     assert flow.index('awaitRelayState(context,control,relayIndex,4,relayReceipt)') < flow.rindex('verifySocksFlowCompletion(flow)')
     await_relay = private_proxy.split('proc awaitRelayState(',1)[1].split('\nproc ',1)[0]
     assert await_relay.index('if row!=expected:return false') < await_relay.index('if state==wanted:return controlIdleRaw(control)==1')
@@ -1341,12 +1341,12 @@ def _checks():
     assert 'peer.identity==identity and peer.label==label' in ipc
     assert 'peer.groups==admittedGroups' in ipc
     payload_gate = (NATIVE / 'entrypoints/payload_gate.nim').read_text()
-    assert 'if args.len<8 or not sealedNamed or args[6] notin ["broker-host","broker-private","broker-isolated"]:quit(1)' in payload_gate
+    assert 'if args.len<8 or not sealedNamed or args[6] notin ["broker-host","broker-private","broker-isolated","local-isolated"]:' in payload_gate
     assert 'not verifiedWorkloadChannel(brokerChannel)' in payload_gate
     assert 'requireBrokerTorrentSession()' in payload_gate
     assert 'if name.startsWith("DBUS_") or inheritedNetworkProxy(name):reject()' in owner
     ordinary = admission.split("proc admitOrdinaryNamed(", 1)[1].split("proc prepareNamedRendererArguments*", 1)[0]
-    assert 'networkFlag notin ["broker-host","broker-private","broker-isolated"]' in ordinary
+    assert 'networkFlag notin ["broker-host","broker-private","broker-isolated","local-isolated"]' in ordinary
     assert "proxySession" not in ordinary and "transparent" not in ordinary
     assert 'openGenerationTunnelSession(' not in torrent
     assert 'tunnelWatchDescriptors(tunnel)' not in torrent
@@ -1356,7 +1356,7 @@ def _checks():
     assert '--tunnel-worker' not in entry and 'runTunnelWorker' not in entry
     assert 'tunnel-worker' not in wrappers and 'labwc-tun2socks' not in wrappers
     assert 'not verifiedWorkloadChannel(4)' in entry
-    assert 'if not brokerOwned and not brokerLaunch:quit(1)' in entry
+    assert 'if not brokerOwned and not brokerLaunch and not localOffline:' in entry
     assert not (NET / 'lease.nim').exists()
     for leaf in ('tunnel_boundary.nim', 'tunnel_engine.nim', 'tunnel_session.nim'):
         assert not (NET / leaf).exists()

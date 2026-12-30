@@ -638,6 +638,8 @@ context.networkPolicyEnabled = false
 require(selectedNetwork(buildLaunchPlan(scopeManaged, "chatgpt", modeLaunch, context)) == networkOffline)
 require(selectedNetwork(buildLaunchPlan(scopeManaged, "chromium", modeLaunch, context)) == networkOffline)
 require(selectedNetwork(buildLaunchPlan(scopeManaged, "chromium", modePurePrivacy, context)) == networkOffline)
+require(selectedNetwork(buildLaunchPlan(scopeManaged, "help", modeLaunch, context)) == networkOffline)
+require(selectedNetwork(buildLaunchPlan(scopeManaged, "qbittorrent", modeLaunch, context)) == networkOffline)
 context.nvidiaAvailable = false
 # Graceful GPU fallback by default (fallbackSoftware = true), strict rejection when fallbackSoftware = false.
 let fallbackNvidia = buildLaunchPlan(scopeManaged, "chromium", modeNvidia, context)

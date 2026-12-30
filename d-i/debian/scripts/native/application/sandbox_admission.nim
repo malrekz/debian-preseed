@@ -25,12 +25,18 @@ proc admitDedicatedTorrent(mode: LaunchMode; app, networkId, networkFlag: string
   # The dedicated owner binds the approved vendor payload; the registry's
   # ordinary executable is its outer wrapper, not the inner torrent binary.
   let profile = profileFor(scopeManaged, app)
+  let online = networkFlag != "broker-isolated"
   let context = RuntimeContext(defaultMode: modeLaunch,
     intelAvailable: mode == modeIntel, nvidiaAvailable: mode == modeNvidia,
+    networkPolicyEnabled: online,
     availableExecutables: @[profile.executable])
   result = buildLaunchPlan(scopeManaged, app, mode, context)
   if selectedBackend(result) != backendDedicatedTorrent or
       selectedLifecycle(result) != lifecycleDedicated: reject()
+  if online:
+    if selectedNetwork(result) != networkLeaseRequired or
+        selectedNetworkId(result) != networkId: reject()
+  elif selectedNetwork(result) != networkOffline: reject()
   if payload[0]!=profile.privacyExecutable:reject()
   const imported="__INSTALLER_PATH_DIR_HOME__/user/imports/"
   var total=0
@@ -165,7 +171,8 @@ proc materializeUnleased*(app, modeName, scopeName: string;
     # qBittorrent's approved outer wrapper remains its dedicated owner;
     # neither its inner executable nor a persistent/RAM backend is admitted.
     if selectedBackend(plan) notin {backendDirect, backendDedicatedTorrent} or
-        selectedNetwork(plan) != networkDelegated or selectedStorage(plan) != storageAccount:
+        selectedNetwork(plan) notin {networkDelegated, networkOffline} or
+        selectedStorage(plan) != storageAccount:
       reject()
   if app == "help":
     # The native reader has no generated family argument template.

@@ -162,6 +162,20 @@ proc selfTest(): int =
     chromiumArguments("chromium", modeLaunch) & @["--", "literal; $HOME", ""]
   if materializeNamedSandbox("chromium", "launch", "persistent", "chromium", "broker-private", payload) != expected:
     return 1
+  if materializeNamedSandbox("chromium", "launch", "persistent", "chromium", "local-isolated", payload) != expected:
+    return 1
+  let torrent = profileFor(scopeManaged, "qbittorrent")
+  for modeFlag in ["broker-isolated", "broker-private", "broker-host"]:
+    if materializeNamedSandbox("qbittorrent", "launch", "dedicated-torrent", "qbittorrent", modeFlag,
+        @[torrent.privacyExecutable]) != @[torrent.privacyExecutable]:
+      return 1
+  for badTorrentFlag in ["local-isolated", "offline", "online"]:
+    var rejected = false
+    try:
+      discard materializeNamedSandbox("qbittorrent", "launch", "dedicated-torrent", "qbittorrent",
+        badTorrentFlag, @[torrent.privacyExecutable])
+    except ValueError: rejected = true
+    if not rejected: return 1
   for bad in ["retired-app-a", "unknown", "tor-browser"]:
     var rejected = false
     try: discard materializeNamedSandbox(bad, "launch", "persistent", bad, "broker-private", payload)
@@ -198,8 +212,15 @@ proc selfTest(): int =
   try: discard materializeUnleased("help", "intel", "temporary", direct)
   except ValueError: temporaryRejected = true
   if not temporaryRejected: return 1
+  if materializeUnleased("qbittorrent", "launch", "direct", @[torrent.executable, "--"]) !=
+      @[torrent.executable]: return 1
   if materializeUnleased("chromium", "nvidia", "temporary", @[profile.executable, "--"]) !=
       @[profile.executable] & chromiumArguments("chromium", modeNvidia): return 1
+  block:
+    var directPersistentRejected = false
+    try: discard materializeUnleased("chromium", "launch", "direct", @[profile.executable, "--"])
+    except ValueError: directPersistentRejected = true
+    if not directPersistentRejected: return 1
   for bad in ["chromium", "retired-app-a", "unknown", "tor-browser"]:
     var rejected = false
     try: discard materializeUnleased(bad, "launch", "direct", direct)

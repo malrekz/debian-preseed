@@ -932,6 +932,26 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('right-clicking the Waybar System or Settings button', help_doc)
         self.assertNotIn('Waybar Web Apps button', help_doc)
 
+    def test_unleased_direct_offline_admission_and_temporary_bus_confinement(self):
+        adm = (NATIVE / 'application/sandbox_admission.nim').read_text(encoding='utf-8')
+        unleased = adm.split('proc materializeUnleased*(', 1)[1].split('proc materializeCompatibility*(', 1)[0]
+        self.assertIn('selectedNetwork(plan) notin {networkDelegated, networkOffline}', unleased)
+        self.assertIn('selectedBackend(plan) notin {backendDirect, backendDedicatedTorrent}', unleased)
+        torrent_adm = adm.split('proc admitDedicatedTorrent(', 1)[1].split('proc admitOrdinaryNamed(', 1)[0]
+        self.assertIn('networkPolicyEnabled: online', torrent_adm)
+        self.assertIn('selectedNetwork(result) != networkOffline', torrent_adm)
+
+        pgate = (NATIVE / 'entrypoints/payload_gate.nim').read_text(encoding='utf-8')
+        self_test = pgate.split('proc selfTest(): int =', 1)[1].split('\ntry:', 1)[0]
+        self.assertIn('materializeNamedSandbox("chromium", "launch", "persistent", "chromium", "local-isolated"', self_test)
+        self.assertIn('materializeUnleased("qbittorrent", "launch", "direct"', self_test)
+        self.assertIn('materializeUnleased("chromium", "launch", "direct"', self_test)
+
+        sup = (NATIVE / 'application/supervisor.nim').read_text(encoding='utf-8')
+        temp_prep = sup.split('proc prepareBrokerTemporary(', 1)[1].split('proc supervisorDiagPolicy(', 1)[0]
+        self.assertIn('matchesConfinementBase(tmpLbl, "labwc-app")', temp_prep)
+        self.assertNotIn('isUnconfinedOrAbsent(tmpLbl)', temp_prep)
+
 
 if __name__ == '__main__':
     unittest.main()

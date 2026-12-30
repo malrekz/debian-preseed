@@ -742,7 +742,7 @@ when not defined(configuredSupervisor):
       $mounts.len,$fields.len] & mounts & owner.plan.environment & owner.plan.payload
     let tmpLbl = launcherConfinementLabel()
     buses=startTemporaryBuses(account.uid,owner.signalFd,preferences,owner.plan.app,
-      matchesConfinementBase(tmpLbl, "labwc-app") or isUnconfinedOrAbsent(tmpLbl))
+      matchesConfinementBase(tmpLbl, "labwc-app"))
     owner.proxies=takeProxies(buses)
     let parts=splitBubblewrapCommand(buildTemporaryCommand(packet,$account.uid,$account.gid,
       buses.sessionEndpoint,buses.systemEndpoint,resources))

@@ -22,7 +22,7 @@ def main():
     assert 'verifyReady(proxy, uid)' in lifecycle
     assert 'DBUS_SESSION_BUS_ADDRESS' not in torrent and 'DBUS_SYSTEM_BUS_ADDRESS' not in torrent
     assert 'torrentRecipeDescriptors(parts.options, payload, account.runtime, account.name)' in gate
-    torrent_gate = gate.split('if args.len > 0 and args[0] == "--prepare-sandbox":', 1)[1]
+    torrent_gate = gate.split('if args.len > 0 and args[0] == "--prepare-torrent-sandbox":', 1)[1]
     assert torrent_gate.index('armOwnerDeath(expectedParent)') < torrent_gate.index('startTemporaryBuses(')
     assert torrent_gate.index('filteredBusBindings(') < torrent_gate.index('spawnOwned(')
     assert torrent_gate.index('superviseTemporaryPayload(') < torrent_gate.index('stopTemporaryBuses(')
@@ -48,13 +48,13 @@ def main():
     assert 'st->header[OFF_DBUS + 1U + i] = parse_gate(s);' in evaluator
     assert 'configuredDbusRules(policy.sessionRules,preferences,profile.id,false,allowed)' in supervisor
     assert 'configuredDbusRules(policy.systemRules,preferences,profile.id,true,allowed)' in supervisor
-    assert 'preferences.restrictedDbus + preferences.enabledDbus' in lifecycle
-    assert 'grantDbusRules(permission, application)' in lifecycle
+    assert 'preferences.restrictedDbus + effectiveEnabled' in lifecycle
+    assert 'grantDbusRules(permission, application, preferences)' in lifecycle
     assert 'dbusPermissionSelfTest()' in gate
     assert 'let allowDocPortal = documentPortalAllowed(preferences)' in supervisor
     assert 'if not documentPortal and mount.path.split' in resources
     assert 'if hasDbusOverrides(preferences): reject()' in generic
-    assert 'if preferences.hasDbusOverrides(): quit(1)' in gate
+    assert 'if preferences.dbusExplicitInOverlay: quit(1)' in gate
     assert "'configured-supervisor': ('glib-2.0', 'luajit')" in builder
     assert "NATIVE_OWNER_INPUTS['payload-gate'] += ('native_app_preferences.nim', 'native_app_preferences_eval.c'" in builder
     assert 'native_configured_scope.nim native_environment.nim native_app_preferences.nim native_app_preferences_eval.c' in publication
