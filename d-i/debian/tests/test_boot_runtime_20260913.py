@@ -1273,6 +1273,39 @@ MANAGED_NETWORK_IPV6_ENABLED=false
                     self.assertIn('address1=' + wifi + '/64\n', native)
                     self.assertIn('route-metric=200\n', native)
 
+    def test_shared_subnet_deduplicates_network_cidrs_in_defaults_and_state_env(self):
+        self.adapter()
+        self.adapter('wlp2s0', mac='02:00:00:00:00:02', wireless=True)
+        for name in ('enp1s0', 'wlp2s0'):
+            (self.sysfs / name / 'device').mkdir()
+        state_env = self.root / 'network-state.env'
+        values = {
+            'MANAGED_NETWORK_TARGET_ROOT': str(self.root),
+            'MANAGED_NETWORK_SYS_CLASS_NET': str(self.sysfs),
+            'MANAGED_NETWORK_STATE_ENV': str(state_env),
+            'MANAGED_NETWORK_LINK_TYPES': 'ethernet wifi',
+            'MANAGED_NETWORK_IPV4_ADDRESS': '192.168.50.88',
+            'MANAGED_NETWORK_IPV4_NETMASK': '255.255.255.0',
+            'MANAGED_NETWORK_IPV4_GATEWAY': '192.168.50.1',
+            'MANAGED_NETWORK_IPV4_DNS': '192.168.50.1',
+            'MANAGED_NETWORK_IPV6_ENABLED': 'true',
+            'MANAGED_NETWORK_IPV6_ADDRESS': '2001:db8::88/64',
+            'MANAGED_NETWORK_IPV6_GATEWAY': '2001:db8::1',
+            'MANAGED_NETWORK_IPV6_DNS': '2001:db8::53',
+        }
+        input_path = self.root / 'network-input.env'
+        input_path.write_text(''.join(key + "='" + value + "'\n" for key, value in values.items()))
+        result = subprocess.run([PERL, str(FORKY / 'scripts/late/network-generate.pl'),
+            '--input', str(input_path), '--target-templates', str(TARGET),
+            '--fragments', str(FORKY / 'scripts/late/templates/network')],
+            env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for text in (self.config.read_text(), state_env.read_text()):
+            self.assertIn("MANAGED_NETWORK_IPV4_HOST_CIDRS='192.168.50.88/32 192.168.50.89/32'\n", text)
+            self.assertIn("MANAGED_NETWORK_IPV4_NETWORK_CIDRS='192.168.50.0/24'\n", text)
+            self.assertIn("MANAGED_NETWORK_IPV6_HOST_CIDRS='2001:db8::88/128 2001:db8::89/128'\n", text)
+            self.assertIn("MANAGED_NETWORK_IPV6_NETWORK_CIDRS='2001:db8::/64'\n", text)
+
 
 class IntegrationTests(unittest.TestCase):
     def test_network_reader_failure_stops_handoff_before_boot_enablement(self):

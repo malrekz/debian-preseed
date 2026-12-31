@@ -1124,9 +1124,9 @@ proc projectGenericGraphics*(kind,mode:string; payload:var seq[string]; index:in
   if index!=0 or payload.len==0:reject()
   var effGfx = gfx
   var vulkanIcd = ""
-  if effGfx.acceleration and selection.available and effGfx.vulkan:
+  if effGfx.acceleration and selection.available:
     vulkanIcd = resolveVulkanIcd(gpuRoots, 0, selection.vendor)
-    if vulkanIcd.len == 0:
+    if effGfx.vulkan and vulkanIcd.len == 0:
       if not effGfx.fallbackSoftware: reject()
       effGfx.acceleration = false
       effGfx.opengl = false

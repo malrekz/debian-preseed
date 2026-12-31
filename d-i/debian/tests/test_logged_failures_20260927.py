@@ -248,6 +248,21 @@ class LanSharingTests(unittest.TestCase):
         self.assertIn('ExecStop=/usr/sbin/nft destroy table inet labwc_filter', text)
         self.assertIn('ExecStop=/usr/sbin/nft destroy table ip labwc_nat', text)
 
+    def test_icmpv6_output_matches_extension_headers_like_mldv2(self):
+        profile = read_text(TARGET / 'etc/nftables/profiles/desktop.yml.tmpl')
+        profile = profile.replace('__INSTALLER_MANAGED_NETWORK_ETHERNET_IFACE__', 'eth0')
+        profile = profile.replace('__INSTALLER_MANAGED_NETWORK_WIFI_IFACE__', 'wifi0')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'profile.yml'
+            path.write_text(profile)
+            ctx = self.nft.RenderContext()
+            policy = self.nft.load_policy(path, [], False, ctx)
+            self.nft.validate_unresolved(policy)
+            maps = self.nft.build_define_maps(policy, ctx)
+            rendered = self.nft.render_filter(policy, maps, ctx, False)
+        self.assertIn('meta l4proto icmpv6 counter accept comment "icmpv6 output"', rendered)
+        self.assertNotIn('ip6 nexthdr icmpv6 counter accept comment "icmpv6 output"', rendered)
+
 
 class MullvadLanTests(unittest.TestCase):
     def invoke(self, fail_until):

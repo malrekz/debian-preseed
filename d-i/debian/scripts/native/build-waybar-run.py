@@ -1428,6 +1428,38 @@ def managed_network_bpf_command(work):
             '-o', str(work / 'managed_network_cgroup.bpf.o')]
 
 
+def validate_managed_network_bpf_elf(data):
+    """Verify the ELF64 BPF object has .maps and zero .rodata/.data/.bss sections."""
+    if (len(data) < 64 or data[:7] != b'\x7fELF\x02\x01\x01'
+            or struct.unpack_from('<HH', data, 16) != (1, 247)):
+        raise ValueError('managed-network BPF artifact is not ELF64 BPF ET_REL')
+    e_shoff = struct.unpack_from('<Q', data, 40)[0]
+    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHH', data, 58)
+    if (e_shentsize < 64 or e_shnum == 0 or e_shstrndx >= e_shnum
+            or e_shoff + e_shentsize * e_shnum > len(data)):
+        raise ValueError('managed-network BPF artifact has invalid ELF section table')
+    str_hdr = e_shoff + e_shstrndx * e_shentsize
+    str_off, str_size = struct.unpack_from('<QQ', data, str_hdr + 24)
+    if str_off + str_size > len(data):
+        raise ValueError('managed-network BPF artifact has invalid section string table')
+    strtab = data[str_off:str_off + str_size]
+    has_maps = False
+    for index in range(e_shnum):
+        sh_name = struct.unpack_from('<I', data, e_shoff + index * e_shentsize)[0]
+        if sh_name >= len(strtab):
+            raise ValueError('managed-network BPF artifact has invalid section name offset')
+        end = strtab.find(b'\x00', sh_name)
+        name = strtab[sh_name:] if end < 0 else strtab[sh_name:end]
+        if name == b'.maps':
+            has_maps = True
+        if (name in (b'.rodata', b'.data', b'.bss')
+                or name.startswith((b'.rodata.', b'.data.', b'.bss.'))):
+            raise ValueError('managed-network BPF artifact contains forbidden data section: '
+                             + name.decode('ascii', 'replace'))
+    if not has_maps:
+        raise ValueError('managed-network BPF artifact is missing .maps section')
+
+
 def build_managed_network_bpf(work):
     output = work / 'managed_network_cgroup.bpf.o'
     # Private build workspace, never install or run the object as a process.
@@ -1442,9 +1474,9 @@ def build_managed_network_bpf(work):
         raise ValueError('invalid managed-network BPF build artifact')
     with output.open('rb') as stream:
         data = stream.read()
-    if (len(data) != info.st_size or data[:7] != b'\x7fELF\x02\x01\x01'
-            or struct.unpack_from('<HH', data, 16) != (1, 247)):
-        raise ValueError('managed-network BPF artifact is not ELF64 BPF ET_REL')
+    if len(data) != info.st_size:
+        raise ValueError('managed-network BPF artifact size changed during read')
+    validate_managed_network_bpf_elf(data)
     output.chmod(0o600)
 
 

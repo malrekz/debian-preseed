@@ -6754,6 +6754,71 @@ configure_target_rootless_podman
         self.assertNotIn("bus=system", wa_proxy)
         self.assertNotIn("org.freedesktop.secrets", wa_proxy)
 
+    def test_bpf_sockopt_bitmasks_readonly_scan_and_elf_validation(self):
+        import importlib.util
+        import struct
+
+        bpf_source = (SEED / "scripts/native/networking/managed_network_cgroup.bpf.c").read_text(encoding="utf-8")
+        self.assertNotIn("switch(", bpf_source)
+        self.assertNotIn("size_t", bpf_source)
+        self.assertNotIn("{.prefix_length=", bpf_source)
+        self.assertNotIn("{.cgroup=", bpf_source)
+        self.assertIn("static __always_inline int opt_in_mask(", bpf_source)
+        self.assertIn("MN_OPT_LO(SO_KEEPALIVE)", bpf_source)
+        self.assertIn("MN_OPT_HI(SO_SNDTIMEO_NEW)", bpf_source)
+        self.assertIn("MN_OPT_HI(IPV6_TCLASS)", bpf_source)
+
+        loader = (SEED / "scripts/native/networking/managed_network_bpf_loader.c").read_text(encoding="utf-8")
+        self.assertIn("int mn_bpf_object_selftest(const void *elf,size_t len)", loader)
+        self.assertIn("static int mn_bpf_map_fd_readonly(uint32_t id)", loader)
+        self.assertIn(".open_flags=BPF_F_RDONLY", loader)
+        self.assertIn("bpf_map_get_fd_by_id_opts(id,&opts)", loader)
+        self.assertIn("if(err==ENOENT&&attempt+1<8)", loader)
+        self.assertIn("mn_bpf_map_fd_readonly(id)", loader)
+        self.assertIn('managed-veth-broker: bpf load failed stage=', loader)
+        self.assertIn('managed-veth-broker: bpf candidate scan failed kind=', loader)
+
+        bpf_nim = (SEED / "scripts/native/networking/managed_network_bpf.nim").read_text(encoding="utf-8")
+        self.assertIn('proc objectSelfTestRaw(data:pointer; size:csize_t):cint {.importc:"mn_bpf_object_selftest".}', bpf_nim)
+        self.assertIn("objectSelfTestRaw(cast[pointer](elf),csize_t(bpfElfLen))!=1", bpf_nim)
+
+        bootstrap = (SEED / "scripts/native/networking/managed_network_bootstrap.nim").read_text(encoding="utf-8")
+        self.assertIn('managed-veth-broker: native infrastructure preparation failed stage=', bootstrap)
+        self.assertIn('managed-veth-broker: native replacement preparation failed stage=', bootstrap)
+
+        spec = importlib.util.spec_from_file_location("build_waybar_run_bpf_elf", SEED / "scripts/native/build-waybar-run.py")
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+
+        def make_bpf_elf(sections):
+            strtab = bytearray()
+            offsets = []
+            for name in sections:
+                offsets.append(len(strtab))
+                strtab.extend(name + b"\x00")
+            shoff = 64 + len(strtab)
+            header = (
+                b"\x7fELF\x02\x01\x01" + b"\x00" * 9
+                + struct.pack("<HHIQQQIHHHHHH", 1, 247, 1, 0, 0, shoff, 0, 64, 0, 0, 64, len(sections), len(sections) - 1)
+            )
+            shdrs = bytearray()
+            for idx, name_off in enumerate(offsets):
+                is_strtab = idx == len(sections) - 1
+                shdrs.extend(struct.pack(
+                    "<IIQQQQIIQQ",
+                    name_off, 3 if is_strtab else 1, 0, 0,
+                    64 if is_strtab else 0, len(strtab) if is_strtab else 0,
+                    0, 0, 0, 0,
+                ))
+            return header + bytes(strtab) + bytes(shdrs)
+
+        builder.validate_managed_network_bpf_elf(make_bpf_elf([b"", b".maps", b"license", b".shstrtab"]))
+        for forbidden in (b".rodata", b".rodata.cst16", b".rodata.str1.1", b".data", b".bss"):
+            with self.subTest(section=forbidden), self.assertRaisesRegex(ValueError, "forbidden data section"):
+                builder.validate_managed_network_bpf_elf(make_bpf_elf([b"", b".maps", forbidden, b".shstrtab"]))
+        with self.assertRaisesRegex(ValueError, "missing .maps"):
+            builder.validate_managed_network_bpf_elf(make_bpf_elf([b"", b"license", b".shstrtab"]))
+
 
 if __name__ == "__main__":
     unittest.main()

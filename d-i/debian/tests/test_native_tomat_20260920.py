@@ -540,6 +540,12 @@ print("GTK3 native menu builders: 5 passed")
         self.assertIn('unix (bind) type=stream addr="@*/bus/systemctl/",', tomat_body)
         self.assertIn('unix (bind) type=stream addr="@*/bus/systemd-run/",', tomat_body)
         self.assertIn('/home/ r,', tomat_body)
+        self.assertIn(
+            'dbus (send) bus=session path=/org/freedesktop/DBus interface=org.freedesktop.DBus.Properties member={Get,GetAll} peer=(name=org.freedesktop.DBus),',
+            tomat_body,
+        )
+        self.assertNotIn('member=AddMatch', tomat_body)
+        self.assertNotIn('member=StartServiceByName', tomat_body)
         overlay_body = policy.split('profile labwc-tomat-overlay ', 1)[1].split('\n}\n', 1)[0]
         self.assertIn('signal (send, receive) peer=labwc-tomat-overlay,', overlay_body)
         dispatch_body = policy.split('profile labwc-tomat-dispatch ', 1)[1].split('\n}\n', 1)[0]
@@ -554,9 +560,17 @@ print("GTK3 native menu builders: 5 passed")
         self.assertIn('readOwned(ctx.config,"config.toml",maxConfig,privateFile=false)', hook_src)
         self.assertIn('readOwned(ctx.state,mediaLeaf,maxOutput,privateFile=true,optional=true)', hook_src)
         self.assertNotIn('SYS_openat2', hook_src)
+        self.assertIn('DBUS_SYSTEM_BUS_ADDRESS=unix:path=" & runtime & "/labwc-tomat/no-system-bus', hook_src)
+        self.assertIn('env=ctx.playerctlEnvironment', hook_src)
         overlay_src = (FORKY / 'scripts/native/labwc-tomat-overlay.nim').read_text(encoding='utf-8')
         self.assertNotIn('--reconfigure', overlay_src)
         self.assertIn('"kill","--kill-whom=main","--signal=SIGHUP",\n    compositorUnit', overlay_src)
+        self.assertIn('result.dispatchEnvironment = @[', overlay_src)
+        dispatch_env_block = overlay_src.split('result.dispatchEnvironment = @[', 1)[1].split(']', 1)[0]
+        for forbidden_env in ('GDK_BACKEND=', 'XDG_CONFIG_HOME=', 'XDG_SESSION_TYPE=', 'INVOCATION_ID='):
+            self.assertNotIn(forbidden_env, dispatch_env_block)
+        self.assertIn('cancel,ctx.dispatchEnvironment)', overlay_src)
+        self.assertIn('stopped,ctx.dispatchEnvironment)', overlay_src)
         wrapper_src = render_theme_defaults(payload_read_text(LIBEXEC / 'labwc-tomat'))
         self.assertIn('daemon_env["WAYLAND_DISPLAY"] = display', wrapper_src)
 

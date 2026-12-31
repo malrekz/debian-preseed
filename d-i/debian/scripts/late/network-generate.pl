@@ -968,6 +968,11 @@ sub render_interfaces_base {
     return render_native($TARGET_TEMPLATES, 'etc/network/interfaces');
 }
 
+sub unique_nonempty {
+    my %seen;
+    return grep { defined($_) && $_ ne '' && !$seen{$_}++ } @_;
+}
+
 sub write_runtime_defaults {
     my ($selected) = @_;
     my %values = map { $_ => $CFG{$_} } keys %CFG;
@@ -985,8 +990,8 @@ sub write_runtime_defaults {
     for my $version (4, 6) {
         for my $kind (qw(host network)) {
             $values{"MANAGED_NETWORK_IPV${version}_" . uc($kind) . '_CIDRS'} = join(' ',
-                grep { $_ ne '' } map { $selected->{$_}->{"ipv${version}_${kind}_cidr"} // '' }
-                grep { exists $selected->{$_} } link_types());
+                unique_nonempty(map { $selected->{$_}->{"ipv${version}_${kind}_cidr"} // '' }
+                grep { exists $selected->{$_} } link_types()));
         }
     }
     # The schema and config body live in the template; only literal values are serialized here.
@@ -1009,13 +1014,13 @@ sub write_state_env {
         shell_assignment('MANAGED_NETWORK_GENERATED', 'true'),
         shell_assignment('MANAGED_NETWORK_IPV4_ENABLED', 'true'),
         shell_assignment('MANAGED_NETWORK_IPV6_ENABLED', $ipv6_enabled),
-        shell_assignment('MANAGED_NETWORK_IPV4_HOST_CIDRS', join(' ', map { $selected->{$_}->{ipv4_host_cidr} } @links)),
-        shell_assignment('MANAGED_NETWORK_IPV4_NETWORK_CIDRS', join(' ', map { $selected->{$_}->{ipv4_network_cidr} } @links)),
+        shell_assignment('MANAGED_NETWORK_IPV4_HOST_CIDRS', join(' ', unique_nonempty(map { $selected->{$_}->{ipv4_host_cidr} } @links))),
+        shell_assignment('MANAGED_NETWORK_IPV4_NETWORK_CIDRS', join(' ', unique_nonempty(map { $selected->{$_}->{ipv4_network_cidr} } @links))),
     );
     if ($ipv6_enabled eq 'true') {
         push @lines,
-            shell_assignment('MANAGED_NETWORK_IPV6_HOST_CIDRS', join(' ', map { $selected->{$_}->{ipv6_host_cidr} } @links)),
-            shell_assignment('MANAGED_NETWORK_IPV6_NETWORK_CIDRS', join(' ', map { $selected->{$_}->{ipv6_network_cidr} } @links)),
+            shell_assignment('MANAGED_NETWORK_IPV6_HOST_CIDRS', join(' ', unique_nonempty(map { $selected->{$_}->{ipv6_host_cidr} } @links))),
+            shell_assignment('MANAGED_NETWORK_IPV6_NETWORK_CIDRS', join(' ', unique_nonempty(map { $selected->{$_}->{ipv6_network_cidr} } @links))),
             shell_assignment('MANAGED_NETWORK_IPV6_HOST_CIDR', $selected->{$links[0]}->{ipv6_host_cidr}),
             shell_assignment('MANAGED_NETWORK_IPV6_NETWORK_CIDR', $selected->{$links[0]}->{ipv6_network_cidr}),
             shell_assignment('MANAGED_NETWORK_IPV6_CIDR', $selected->{$links[0]}->{ipv6_cidr});

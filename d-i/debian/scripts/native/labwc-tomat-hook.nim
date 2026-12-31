@@ -243,7 +243,7 @@ type
   Context = object
     runtime, state, config:cint
     deadline:int64
-    environment:seq[string]
+    environment, playerctlEnvironment:seq[string]
   Policy = object
     enabled,pause,showTitle,showHelp:bool
     title:string
@@ -325,6 +325,11 @@ proc context(requireConfig:bool; started:int64):Context =
       "CLUTTER_BACKEND=wayland","ELECTRON_OZONE_PLATFORM_HINT=wayland",
       "WAYLAND_DISPLAY=" & (if validDisplay(display):display else:""),
       "LABWC_SESSION_OWNER=desktop","LABWC_SESSION_APP=1"]
+    # Desktop MPRIS players live on the user session bus. Keep playerctl off
+    # the system D-Bus broker by pointing it at an absent private runtime path
+    # permitted by the tomat profile so GLib fails fast with ENOENT.
+    result.playerctlEnvironment = result.environment & @[
+      "DBUS_SYSTEM_BUS_ADDRESS=unix:path=" & runtime & "/labwc-tomat/no-system-bus"]
   except CatchableError:
     result.closeContext()
     raise
@@ -336,14 +341,17 @@ proc readOwned(dir:cint; leaf:string; maximum:int; privateFile=true; optional=fa
   require(n>0,"unsafe or unavailable Tomat file: " & leaf)
   result.setLen(int(n))
 
-proc child(ctx:Context; argv:seq[string]; ms:int; maximum=maxOutput; input=""):ChildResult =
+proc child(ctx:Context; argv:seq[string]; ms:int; maximum=maxOutput; input="";
+           env:seq[string] = @[]):ChildResult =
   let remaining=(ctx.deadline-monoUs()) div 1000
   require(remaining>400,"Tomat hook deadline expired")
-  result=runChild(argv,ctx.environment,int(min(int64(ms),remaining-400)),
+  let childEnv = if env.len>0: env else: ctx.environment
+  result=runChild(argv,childEnv,int(min(int64(ms),remaining-400)),
                   maximum=maximum,input=input,cleanupMs=400)
   require(result.outcome==childExited,"managed Tomat command did not complete")
-proc checked(ctx:Context; argv:seq[string]; ms:int; allowed:openArray[int]) =
-  let res=ctx.child(argv,ms)
+proc checked(ctx:Context; argv:seq[string]; ms:int; allowed:openArray[int];
+             env:seq[string] = @[]) =
+  let res=ctx.child(argv,ms,env=env)
   if res.status notin allowed:
     let detail=res.errors.strip()
     invalid(if detail.len>0: "managed Tomat command failed: " & detail[0..<min(detail.len,256)]
@@ -422,26 +430,29 @@ proc decodeSnapshot(data,generation:string):seq[string] =
 
 proc pauseMedia(ctx:Context; generation:string) =
   require(existsAt(ctx.state,mediaLeaf)==0,"unrecovered media snapshot")
-  let status=ctx.child(@[playerctl,"--all-players","--format","{{playerInstance}}\t{{status}}","status"],2500)
+  let status=ctx.child(@[playerctl,"--all-players","--format","{{playerInstance}}\t{{status}}","status"],
+    2500,env=ctx.playerctlEnvironment)
   require(status.status in [0,1],"cannot query players")
   let players=playingPlayers(status.output)
   let data= $(%*{"version":2,"nonce":generation,"players":players}) & "\n"
   let temp=".break-media." & nonce()
   require(publish(ctx.state,temp.cstring,unsafeAddr data[0],csize_t(data.len))==0,"cannot journal media")
-  if players.len>0: ctx.checked(@[playerctl,"--player",players.join(","),"pause"],1500,[0])
+  if players.len>0:
+    ctx.checked(@[playerctl,"--player",players.join(","),"pause"],1500,[0],ctx.playerctlEnvironment)
 
 proc resumeMedia(ctx:Context; generation:string) =
   let data=readOwned(ctx.state,mediaLeaf,maxOutput,privateFile=true,optional=true)
   if data.len==0: return
   let players=decodeSnapshot(data,generation)
   if players.len>0:
-    let listed=ctx.child(@[playerctl,"--list-all"],1500)
+    let listed=ctx.child(@[playerctl,"--list-all"],1500,env=ctx.playerctlEnvironment)
     require(listed.status in [0,1] and validateUtf8(listed.output) == -1,"cannot verify surviving players")
     let available=listed.output.splitLines()
     var surviving:seq[string]
     for player in players:
       if player in available: surviving.add(player)
-    if surviving.len>0: ctx.checked(@[playerctl,"--player",surviving.join(","),"play"],1500,[0])
+    if surviving.len>0:
+      ctx.checked(@[playerctl,"--player",surviving.join(","),"play"],1500,[0],ctx.playerctlEnvironment)
   require(removeState(ctx.state,mediaLeaf,unsafeAddr data[0],csize_t(data.len))==0,"cannot retire media state")
 
 proc decodeOverlayState(output:string; status:int; uid:Uid):string =

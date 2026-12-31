@@ -227,6 +227,19 @@ class DesktopLaunchPolicyTests(unittest.TestCase):
         capabilities = (SEED / 'scripts/native/application/capabilities.nim').read_text()
         self.assertIn('let req = if g.requestedRenderer.len > 0: g.requestedRenderer else: g.renderer', capabilities)
         self.assertIn('let req = if parts.len == 10: parts[9] else: parts[1]', capabilities)
+        gpu_sel = (SEED / 'scripts/native/hardware/gpu_selection.nim').read_text()
+        self.assertIn('if vulkan and vulkanIcd.len == 0:', gpu_sel)
+        self.assertIn('if vulkanIcd.len > 0:\n    result["VK_DRIVER_FILES"] = %vulkanIcd', gpu_sel)
+        for rel in (
+            'scripts/native/application/supervisor.nim',
+            'scripts/native/application/named_prepare.nim',
+            'scripts/native/application/torrent_session.nim',
+            'scripts/native/session/dispatch.nim',
+        ):
+            src = (SEED / rel).read_text()
+            self.assertNotIn('gfx.acceleration and gfx.vulkan:\n', src, rel)
+            self.assertNotIn('effGfx.acceleration and selection.available and effGfx.vulkan:', src, rel)
+            self.assertIn('resolveVulkanIcd(', src, rel)
 
     def test_timeshift_gtk_uses_bounded_wayland_pkexec_helper_without_xwayland(self):
         launcher = (SEED / 'hooks/target/usr/local/libexec/desktop/labwc-timeshift-gtk').read_text()

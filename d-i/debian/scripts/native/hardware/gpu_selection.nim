@@ -376,9 +376,9 @@ proc gpuEnvironment*(selection: GpuSelection; devRoot, eglRoot: string;
     result["__EGL_VENDOR_LIBRARY_FILENAMES"] = %(eglRoot / "50_mesa.json")
     if selection.vendor == "intel": result["LIBVA_DRIVER_NAME"] = %"iHD"
   else: invalid("unsupported GPU environment vendor")
-  if vulkan:
-    if vulkanIcd.len == 0:
-      invalid("Vulkan rendering requires a validated vendor ICD manifest")
+  if vulkan and vulkanIcd.len == 0:
+    invalid("Vulkan rendering requires a validated vendor ICD manifest")
+  if vulkanIcd.len > 0:
     result["VK_DRIVER_FILES"] = %vulkanIcd
     result["VK_ICD_FILENAMES"] = %vulkanIcd
     if selection.vendor == "nvidia":
@@ -430,12 +430,16 @@ proc gpuSelfTest*(): bool =
     pci: "0000:00:02.0", node: "dri/renderD131")
   let ivk = gpuEnvironment(intelVk, "/fixture/dev", "/fixture/egl",
     vulkan = true, vulkanIcd = "/fixture/vk/intel_icd.x86_64.json")
+  let ipinned = gpuEnvironment(intelVk, "/fixture/dev", "/fixture/egl",
+    vulkan = false, vulkanIcd = "/fixture/vk/intel_icd.x86_64.json")
   let nvk = gpuEnvironment(nvidia, "/fixture/dev", "/fixture/egl",
     vulkan = true, vulkanIcd = "/fixture/vk/nvidia_icd.json")
   if ivk["VK_DRIVER_FILES"].getStr() != "/fixture/vk/intel_icd.x86_64.json" or
       ivk["VK_ICD_FILENAMES"].getStr() != "/fixture/vk/intel_icd.x86_64.json" or
       ivk["MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"].getStr() != "1" or
       ivk["MESA_VK_DEVICE_SELECT"].getStr() != "8086:46a6" or
+      ipinned["VK_DRIVER_FILES"].getStr() != "/fixture/vk/intel_icd.x86_64.json" or
+      ipinned["MESA_VK_DEVICE_SELECT"].getStr() != "8086:46a6" or
       nvk["VK_DRIVER_FILES"].getStr() != "/fixture/vk/nvidia_icd.json" or
       nvk["__VK_LAYER_NV_optimus"].getStr() != "NVIDIA_only": return false
   block:

@@ -107,6 +107,7 @@ static:
   doAssert sizeof(HostSocketReceipt)==64
 {.push cdecl.}
 proc rateSelfTestRaw():cint {.importc:"mn_bpf_rate_selftest".}
+proc objectSelfTestRaw(data:pointer; size:csize_t):cint {.importc:"mn_bpf_object_selftest".}
 proc loadRaw(data:pointer; size:csize_t; owners,addresses,ports,socketCaps,socketIds,config:uint32):pointer {.importc:"mn_bpf_load".}
 proc closeRaw(pool:pointer) {.importc:"mn_bpf_close".}
 proc cgroupRaw(fd:cint; device,id:uint64; empty:cint):cint {.importc:"mn_bpf_cgroup".}
@@ -228,6 +229,7 @@ proc embeddedBpfSelfTest*():bool =
       ord(elf[4])!=2 or ord(elf[5])!=1 or ord(elf[6])!=1 or
       ord(elf[16])!=1 or ord(elf[17])!=0 or
       ord(elf[18])!=247 or ord(elf[19])!=0 or
+      objectSelfTestRaw(cast[pointer](elf),csize_t(bpfElfLen))!=1 or
       hookCountRaw()!=maxKernelHooks or rateSelfTestRaw()!=1 or socketScopeSelfTestRaw()!=1 or hostSampleSelfTestRaw()!=1 or poolNameSelfTestRaw()!=1:return false
   var counts:array[BpfHook,int]
   var descriptorCount=0

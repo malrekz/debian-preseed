@@ -418,9 +418,9 @@ proc superviseBrokerTorrent*(planDescriptor,channelDescriptor,storageDescriptor:
     if gfx.acceleration and not gpu.available and not gfx.fallbackSoftware and
         (packet.mode in ["intel","nvidia"] or gfx.explicitRenderer): reject()
     var vulkanIcd = ""
-    if gpu.available and gfx.acceleration and gfx.vulkan:
+    if gpu.available and gfx.acceleration:
       vulkanIcd = resolveVulkanIcd(gpuRoots, systemUid, gpu.vendor)
-      if vulkanIcd.len == 0 and not gfx.fallbackSoftware: reject()
+      if gfx.vulkan and vulkanIcd.len == 0 and not gfx.fallbackSoftware: reject()
     var options=torrentRecipe(account,root,path & "/resolv.conf",gpu,packet.environment,
       owner.plan.hostNetwork,preferences,gfx,vulkanIcd)
     info=pipePair();blocked=pipePair();auth=pipePair()

@@ -213,7 +213,7 @@ type
   Context = object
     runtime,state,cancelFd:cint
     home,display,invocation:string
-    environment:seq[string]
+    environment,dispatchEnvironment:seq[string]
   BreakPlan = object
     kind,nonce,title:string
     seconds,flags:int
@@ -309,6 +309,13 @@ proc context(recovery:bool):Context =
       "GDK_BACKEND=wayland","XDG_SESSION_TYPE=wayland","XDG_CURRENT_DESKTOP=labwc:wlroots",
       "XDG_SESSION_DESKTOP=labwc","WAYLAND_DISPLAY=" & result.display,
       "INVOCATION_ID=" & invocation,"LABWC_SESSION_OWNER=desktop","LABWC_SESSION_APP=1"]
+    result.dispatchEnvironment = @[
+      "HOME=" & home,"USER=" & user,"LOGNAME=" & user,
+      "PATH=__INSTALLER_PATH_DIR_USR_LOCAL_BIN__:__INSTALLER_PATH_DIR_USR__/bin:/bin",
+      "LANG=C.UTF-8","LC_ALL=C.UTF-8","TZ=UTC","XDG_RUNTIME_DIR=" & runtime,
+      "DBUS_SESSION_BUS_ADDRESS=unix:path=" & runtime & "/bus",
+      "WAYLAND_DISPLAY=" & result.display,
+      "LABWC_SESSION_OWNER=desktop","LABWC_SESSION_APP=1"]
   except CatchableError:
     result.closeContext()
     raise
@@ -345,16 +352,17 @@ proc present(dir:cint; leaf:string):bool =
   rc==1
 
 proc invoke(ctx:Context; argv:seq[string]; milliseconds,maximum:int; deadline:int64;
-            cancel:Cancelled=nil):ChildResult =
+            cancel:Cancelled=nil; env:seq[string] = @[]):ChildResult =
   let remaining=deadline-nowMs()-400
   require(remaining>0,"overlay command deadline expired")
-  result=runChild(argv,ctx.environment,int(min(int64(milliseconds),remaining)),
+  let childEnv = if env.len>0: env else: ctx.environment
+  result=runChild(argv,childEnv,int(min(int64(milliseconds),remaining)),
                   maximum=maximum,cancelled=cancel,cleanupMs=400)
   require(result.outcome==childExited,"overlay command outcome is unknown")
 
 proc checked(ctx:Context; argv:seq[string]; milliseconds:int; deadline:int64;
-             allowed:openArray[int]; cancel:Cancelled=nil) =
-  let res=ctx.invoke(argv,milliseconds,4096,deadline,cancel)
+             allowed:openArray[int]; cancel:Cancelled=nil; env:seq[string] = @[]) =
+  let res=ctx.invoke(argv,milliseconds,4096,deadline,cancel,env)
   if res.status notin allowed:
     let detail=res.errors.strip()
     invalid(if detail.len>0: "managed overlay command failed: " & detail[0..<min(detail.len,256)]
@@ -451,7 +459,8 @@ proc replaceLayout(ctx:Context; before,after:string; deadline:int64; cancel:Canc
 
 proc appPlan(ctx:Context; plan:BreakPlan; cancel:Cancelled):seq[AppEntry] =
   for app in plan.apps:
-    let response=ctx.invoke(@[dispatch,"--tomat-plan",app],6000,129,plan.deadline div 1000,cancel)
+    let response=ctx.invoke(@[dispatch,"--tomat-plan",app],6000,129,plan.deadline div 1000,
+      cancel,ctx.dispatchEnvironment)
     require(response.status==0 and response.output.endsWith("\n"),"break app admission failed: " & app)
     let window=response.output[0..<response.output.len-1]
     require(windowId(window),"invalid managed break window identity")
@@ -583,7 +592,7 @@ proc runOverlay(ctx:Context; plan:BreakPlan):int =
     for entry in entries:
       if not alive(): return
       ctx.checked(@[dispatch,"--tomat-dispatch",entry.id,"auto",entry.unitName,
-        "--detach","--",entry.window],7000,deadline,[0],stopped)
+        "--detach","--",entry.window],7000,deadline,[0],stopped,ctx.dispatchEnvironment)
   let outcome=runReadyChild(@[surface,plan.kind,$plan.seconds,$plan.deadline,title,help],
     ctx.environment,css,deadline,ctx.cancelFd,onReady)
   require(outcome.cleanupProven,"renderer cleanup is uncertain")

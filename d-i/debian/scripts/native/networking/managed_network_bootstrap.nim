@@ -506,24 +506,30 @@ proc markRecovery(state:NativeBootstrap; deadline:int64) =
   stopUncertainBootstrapChildren(state)
 
 proc stageNativePool(state:NativeBootstrap; candidate:CandidateGeneration; inputs:BootstrapInputs;
-                     deadline:int64) =
+                     deadline:int64; stage:var string) =
+  stage="pool-precheck"
   check(state.pool==nil and state.poolClaims.len==0 and
     remainingMillis(deadline)>0 and poolCandidatesAbsent(deadline),
     "activation.bootstrap","surviving shared BPF candidate")
   # All actual kernel mutations follow durable mutation authorization.
+  stage="pool-create"
   state.pool=createBpfPool(state.ledger,candidate,state.poolId,
     inputs.poolCapacities)
+  stage="pool-ack"
   remember(state,state.poolId,poolReceipts(state.pool))
   acknowledgeReplacement(state.store,state.transaction,state.poolId,state.ledger,state.poolClaims)
 
 proc stageNativeDns(state:NativeBootstrap; candidate:CandidateGeneration; revision:CandidateRevision;
                     inputs:BootstrapInputs; wait:BootstrapWait; deadline:int64;
-                    hooks:array[maxKernelHooks,bool]; budget:ResourceBudget; cancel:cint) =
+                    hooks:array[maxKernelHooks,bool]; budget:ResourceBudget; cancel:cint;
+                    stage:var string) =
+  stage="dns-precheck"
   check(state.graph==nil and state.nft==nil and state.dnsClaims.len==0 and
     remainingMillis(deadline)>0 and candidateCurrent(revision,candidate.digest),
     "activation.bootstrap","DNS staging owner or source changed")
   let dns=withDns6Address(candidate.dns,inputs.dns6Address)
   var nftIdentities:array[dnsOwners,DnsNftIdentity]
+  stage="dns-cgroups"
   for i in 0..<dnsPrivateOwners:
     let tag=dnsTag(state.infrastructureEpoch,state.dnsId,i)
     state.leaves[i]=createServiceCgroup(inputs.parent,tag)
@@ -542,6 +548,7 @@ proc stageNativeDns(state:NativeBootstrap; candidate:CandidateGeneration; revisi
       gid:inputs.accounts[i].gid)
     nftIdentities[i]=DnsNftIdentity(pin:leaf.pin,uid:inputs.accounts[i].uid)
   nftIdentities[dnsPrivateOwners]=DnsNftIdentity(pin:inputs.resolved.pin,uid:inputs.resolved.uid)
+  stage="dns-nft"
   state.nft=prepareDnsNft(candidate,state.infrastructureEpoch,state.dnsId,inputs.host,nftIdentities,
     inputs.inventory,(if inputs.ulaState==upsClear:inputs.ulaPrefix else:default(UlaPrefix)),
     inputs.hostStub==hostStubAddress6 or inputs.hostDualStack,inputs.dns6Address)
@@ -558,6 +565,7 @@ proc stageNativeDns(state:NativeBootstrap; candidate:CandidateGeneration; revisi
       tag:table.table,scope:table.scope,device:table.device,objectId:handle)])
   check(nftPrepared and handle!=0,"activation.bootstrap","closed host DNS table unavailable")
   if inputs.dns6Address.len>0:
+    stage="dns-address6"
     # The exact address and local route intent is durable and H's
     # reserved-pool deny is installed before the first address mutation.
     state.dns6Address=inputs.dns6Address
@@ -568,6 +576,7 @@ proc stageNativeDns(state:NativeBootstrap; candidate:CandidateGeneration; revisi
     if state.dns6Receipt!=0:
       remember(state,state.dnsId,dns6Claims(inputs.host,state.dns6Address,state.dns6Receipt))
     check(staged and state.dns6Receipt!=0,"dns.address6","native service address/route preparation uncertain")
+  stage="dns-bpf"
   for i in 0..<dnsPrivateOwners:
     let pin=state.identities[i].pin
     let role=DnsOwnerRole(i div 2)
@@ -589,9 +598,11 @@ proc stageNativeDns(state:NativeBootstrap; candidate:CandidateGeneration; revisi
       if claims.len>0:remember(state,state.dnsId,claims)
       raise
     remember(state,state.dnsId,linkReceipts(state.pool,state.identities[i].bpf,i,hooks))
+  stage="dns-graph"
   state.graph=prepareDnsGraph(state.ledger,state.dnsId,candidate,inputs.host,
     state.pool,state.nft,inputs.resolved,inputs.allocations,inputs.probes,inputs.inventory,
     inputs.hostStub,inputs.ipv4LoopbackReady,deadline,inputs.dns6Address,inputs.hostDualStack)
+  stage="dns-roles"
   for role in {dorUpstream, dorFrontendLocal, dorFrontendPrivacy}:
     let i=2*ord(role)
     check(candidateCurrent(revision,candidate.digest),"activation.bootstrap","source changed during startup")
@@ -617,12 +628,14 @@ proc stageNativeDns(state:NativeBootstrap; candidate:CandidateGeneration; revisi
       "dns.address6","startup probe flow retirement uncertain")
   # Publication is separated from activation so even a failed reload
   # cannot lose the generated runtime file's ownership identity.
+  stage="dns-projection"
   try:stageDnsHostProjection(state.graph,candidate)
   finally:
     let file=dnsHostProjectionIdentity(state.graph)
     if file.inode!=0:
       remember(state,state.dnsId,[ResourceClaim(kind:ckConfig,role:"host-resolved",tag:runtimeLeaf,
         device:file.device,objectId:file.inode)])
+  stage="dns-activate"
   check(activateDnsHostProjection(state.graph,candidate,cancel),
     "activation.bootstrap","host resolver projection not qualified")
   let hostSockets=dnsHostStubIdentity(state.graph,deadline)
@@ -634,9 +647,11 @@ proc stageNativeDns(state:NativeBootstrap; candidate:CandidateGeneration; revisi
       device:inputs.host.device,objectId:hostSockets.udp)])
   if inputs.hostDualStack:
     remember(state,state.dnsId,hostExtraStubClaims(inputs.host,dnsHostStubExtraIdentity(state.graph,deadline)))
+  stage="dns-verify"
   check(setDnsHostReleaseGate(state.graph,candidate,deadline,false) and
     verifyDnsGraph(state.graph,candidate,deadline,false) and
     candidateCurrent(revision,candidate.digest),"activation.bootstrap","host graph not prepared")
+  stage="dns-ack"
   acknowledgeReplacement(state.store,state.transaction,state.dnsId,state.ledger,state.dnsClaims)
 
   state.prepared=true
@@ -656,9 +671,12 @@ proc prepareNativeBootstrap*(state:var NativeBootstrap; store:ActivationStore;
     infrastructureGeneration:candidate.digest,poolGeneration:candidate.digest,
     host:inputs.host,parent:inputs.parent)
   state.retainedCandidates[candidate.digest]=candidate
+  var stage="candidate-current"
   try:
     check(candidateCurrent(revision,candidate.digest),"activation.bootstrap","source changed")
+    stage="check-inputs"
     checkInputs(candidate,inputs,deadline)
+    stage="reserve-budget"
     let hooks=configuredBpfHooks(candidate.firewall.bpf)
     let budget=dnsBudget(candidate,inputs,hooks)
     state.poolId=reserveInfrastructure(state.ledger,candidate,ikBpfPool,inputs.poolBudget)
@@ -669,19 +687,24 @@ proc prepareNativeBootstrap*(state:var NativeBootstrap; store:ActivationStore;
       BootstrapOwner(reservation:state.poolId,kind:ikBpfPool,intents:poolIntents()),
       BootstrapOwner(reservation:state.dnsId,kind:ikDnsGraph,
         intents:dnsIntents(state.infrastructureEpoch,state.dnsId,inputs,hooks))]
+    stage="begin-bootstrap"
     state.journalAttempted=true
     discard beginBootstrap(store,state.ledger,candidate,revision,state.transaction,owners)
     state.journaled=true
     # Prove absence before authorizing first mutation. The actual
     # pool owner rechecks this before loading its kernel objects.
+    stage="pool-candidates-absent"
     check(poolCandidatesAbsent(deadline),"activation.bootstrap","surviving shared BPF candidate")
+    stage="start-mutation"
     startBootstrapMutation(store,state.transaction,revision)
-    stageNativePool(state,candidate,inputs,deadline)
-    stageNativeDns(state,candidate,revision,inputs,wait,deadline,hooks,budget,cancel)
+    stageNativePool(state,candidate,inputs,deadline,stage)
+    stageNativeDns(state,candidate,revision,inputs,wait,deadline,hooks,budget,cancel,stage)
+    stage="admin-proxy"
     stageAdminHttpProxy(state,candidate,inputs,wait,deadline)
     true
   except CatchableError:
-    # Never expose vendor/configuration strings from a failed launch.
+    # Log only a static stage label; never expose vendor/configuration strings.
+    stderr.writeLine("managed-veth-broker: native infrastructure preparation failed stage=" & stage)
     state.failure="native infrastructure preparation failed"
     markRecovery(state,deadlineAfter(candidate.transport.lifecycle.rollbackMs))
     false
@@ -694,16 +717,19 @@ proc prepareNativeReplacement*(state:NativeBootstrap; candidate:CandidateGenerat
   ## inside this same journal. New kernel mutations use fresh physical
   ## reservation IDs; no fresh-bootstrap marker or second owner.
   if state==nil or state.released or state.prepared or state.quarantined or wait==nil:return false
+  var stage="replace-journal"
   try:
     let journal=readActivationJournal(state.store)
     check(journal.transaction==state.transaction and journal.previous==state.generation and
       journal.target==candidate.digest and journal.phase==apApplying and
       candidateCurrent(revision,candidate.digest),"activation.replace","replacement transaction changed")
+    stage="replace-check-inputs"
     checkInputs(candidate,inputs,deadline)
     let oldDns=state.dnsId
     let oldPool=state.poolId
     check(state.graph==nil and state.nft==nil and reservationAbsent(state.ledger,oldDns),
       "activation.replace","previous DNS owner still present")
+    stage="replace-reserve"
     let hooks=configuredBpfHooks(candidate.firewall.bpf)
     let budget=dnsBudget(candidate,inputs,hooks)
     if replacePool:
@@ -731,11 +757,13 @@ proc prepareNativeReplacement*(state:NativeBootstrap; candidate:CandidateGenerat
       dnsIntents(state.infrastructureEpoch,state.dnsId,inputs,hooks))
     check(candidateCurrent(revision,candidate.digest) and remainingMillis(deadline)>0,
       "activation.replace","replacement source or deadline changed")
-    if replacePool:stageNativePool(state,candidate,inputs,deadline)
-    stageNativeDns(state,candidate,revision,inputs,wait,deadline,hooks,budget,cancel)
+    if replacePool:stageNativePool(state,candidate,inputs,deadline,stage)
+    stageNativeDns(state,candidate,revision,inputs,wait,deadline,hooks,budget,cancel,stage)
+    stage="admin-proxy"
     stageAdminHttpProxy(state,candidate,inputs,wait,deadline)
     true
   except CatchableError:
+    stderr.writeLine("managed-veth-broker: native replacement preparation failed stage=" & stage)
     state.failure="native replacement preparation failed"
     markRecovery(state,deadline)
     false

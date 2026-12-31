@@ -143,6 +143,7 @@ profile tomat /{usr/bin/tomat,usr/local/libexec/labwc-tomat-hook} flags=(attach_
   # playerctl enumerates MPRIS names, reads their properties, and pauses or
   # resumes only the snapshot selected by the break hook.
   dbus (send) bus=session interface=org.freedesktop.DBus member={ListNames,ListActivatableNames} peer=(name=org.freedesktop.DBus),
+  dbus (send) bus=session path=/org/freedesktop/DBus interface=org.freedesktop.DBus.Properties member={Get,GetAll} peer=(name=org.freedesktop.DBus),
   dbus (send) bus=session path=/org/mpris/MediaPlayer2 interface=org.freedesktop.DBus.Properties member={Get,GetAll} peer=(name=org.mpris.MediaPlayer2.*),
   dbus (send) bus=session path=/org/mpris/MediaPlayer2 interface=org.mpris.MediaPlayer2.Player member={Pause,Play} peer=(name=org.mpris.MediaPlayer2.*),
   dbus (send) bus=session path=/org/mpris/MediaPlayer2 interface=org.freedesktop.DBus.Introspectable member=Introspect peer=(name=org.mpris.MediaPlayer2.*),

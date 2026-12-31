@@ -13,7 +13,9 @@
 #include <sys/vfs.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <poll.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -273,50 +275,106 @@ static int mn_lsm_active(void)
     return 0;
 }
 
+static int mn_bpf_validate_object(struct bpf_object *obj,
+                                  const uint32_t counts[MN_MAPS],
+                                  uint32_t config,
+                                  struct bpf_program *progs[MN_HOOKS],
+                                  int apply,
+                                  const char **stage)
+{
+    struct bpf_map *m;
+    unsigned count=0;
+    bpf_object__for_each_map(m,obj)++count;
+    if(count!=MN_MAPS){if(stage)*stage="map-count";return -1;}
+    for(unsigned i=0;i<MN_MAPS;++i) {
+        m=bpf_object__find_map_by_name(obj,maps[i].name);
+        if(!m||bpf_map__type(m)!=maps[i].type||bpf_map__key_size(m)!=maps[i].key||
+           bpf_map__value_size(m)!=maps[i].value||bpf_map__map_flags(m)!=maps[i].flags||
+           (apply&&bpf_map__set_max_entries(m,counts[i]))) {
+            if(stage)*stage="map-contract";
+            return -1;
+        }
+    }
+    struct bpf_program *prog;
+    count=0;
+    bpf_object__for_each_program(prog,obj)++count;
+    if(count!=MN_HOOKS){if(stage)*stage="program-count";return -1;}
+    for(unsigned i=0;i<MN_HOOKS;++i) {
+        prog=bpf_object__find_program_by_name(obj,hooks[i].name);
+        if(!prog||bpf_program__expected_attach_type(prog)!=hooks[i].type||
+           (apply&&bpf_program__set_autoload(prog,!!(config&(1U<<hooks[i].config))))) {
+            if(stage)*stage="program-contract";
+            return -1;
+        }
+        if(progs)progs[i]=prog;
+    }
+    return 0;
+}
+
+/* Pure userspace ELF/libbpf validation for --installer-self-test: opens the
+ * embedded object in memory with zero kernel BPF syscalls and verifies the
+ * exact MN_MAPS/MN_HOOKS contract (catching stray .rodata/.data/.bss maps). */
+int mn_bpf_object_selftest(const void *elf,size_t len)
+{
+    if(!elf||len<64||len>16U*1024U*1024U)return 0;
+    struct bpf_object *obj=bpf_object__open_mem(elf,len,NULL);
+    if(!obj||libbpf_get_error(obj))return 0;
+    int ok=mn_bpf_validate_object(obj,NULL,0,NULL,0,NULL)==0;
+    bpf_object__close(obj);
+    return ok;
+}
+
 struct mn_bpf *mn_bpf_load(const void *elf,size_t len,
                            uint32_t owners,uint32_t addresses,uint32_t ports,
                            uint32_t socket_caps,uint32_t socket_ids,uint32_t config)
 {
+    const char *stage="arguments";
     if(!elf||len<64||len>16U*1024U*1024U||!owners||owners>65536||
        !addresses||addresses>1048576||!ports||ports>1048576||
        !socket_caps||socket_caps>owners||!socket_ids||socket_ids>MN_SOCKET_MAX||
-       !(config&MN_DESCRIPTOR_HOOK)||(config&~MN_ALL_HOOKS)||!mn_lsm_active())return NULL;
+       !(config&MN_DESCRIPTOR_HOOK)||(config&~MN_ALL_HOOKS)) {
+        fprintf(stderr,"managed-veth-broker: bpf load failed stage=%s\n",stage);
+        return NULL;
+    }
+    if(!mn_lsm_active()) {
+        fprintf(stderr,"managed-veth-broker: bpf load failed stage=lsm-inactive\n");
+        return NULL;
+    }
     const uint32_t counts[]={owners,addresses,ports,socket_caps,socket_ids};
     struct mn_bpf *p=calloc(1,sizeof *p);
     if(!p)return NULL;
+    errno=0;
     p->obj=bpf_object__open_mem(elf,len,NULL);
-    if(!p->obj||libbpf_get_error(p->obj)){p->obj=NULL;goto fail;}
-    struct bpf_map *m;
-    unsigned count=0;
-    bpf_object__for_each_map(m,p->obj)++count;
-    if(count!=MN_MAPS)goto fail;
-    for(unsigned i=0;i<MN_MAPS;++i) {
-        m=bpf_object__find_map_by_name(p->obj,maps[i].name);
-        if(!m||bpf_map__type(m)!=maps[i].type||bpf_map__key_size(m)!=maps[i].key||
-           bpf_map__value_size(m)!=maps[i].value||bpf_map__map_flags(m)!=maps[i].flags||
-           bpf_map__set_max_entries(m,counts[i]))goto fail;
+    if(!p->obj||libbpf_get_error(p->obj)) {
+        int err=p->obj?(int)libbpf_get_error(p->obj):errno;
+        p->obj=NULL;
+        fprintf(stderr,"managed-veth-broker: bpf load failed stage=open-mem errno=%d\n",err<0?-err:err);
+        goto fail;
     }
-    struct bpf_program *prog;
-    count=0;
-    bpf_object__for_each_program(prog,p->obj)++count;
-    if(count!=MN_HOOKS)goto fail;
-    for(unsigned i=0;i<MN_HOOKS;++i) {
-        prog=bpf_object__find_program_by_name(p->obj,hooks[i].name);
-        if(!prog||bpf_program__expected_attach_type(prog)!=hooks[i].type||
-           bpf_program__set_autoload(prog,!!(config&(1U<<hooks[i].config))))goto fail;
-        p->progs[i]=prog;
+    if(mn_bpf_validate_object(p->obj,counts,config,p->progs,1,&stage)) {
+        fprintf(stderr,"managed-veth-broker: bpf load failed stage=%s\n",stage);
+        goto fail;
     }
-    if(bpf_object__load(p->obj))goto fail;
+    errno=0;
+    int load_rc=bpf_object__load(p->obj);
+    if(load_rc) {
+        int err=load_rc==-1?errno:(load_rc<0?-load_rc:errno);
+        fprintf(stderr,"managed-veth-broker: bpf load failed stage=object-load errno=%d\n",err);
+        goto fail;
+    }
     p->config=config;
     for(unsigned i=0;i<MN_MAPS;++i) {
         struct bpf_map_info info={0};
         uint32_t size=sizeof info;
-        m=bpf_object__find_map_by_name(p->obj,maps[i].name);
+        struct bpf_map *m=bpf_object__find_map_by_name(p->obj,maps[i].name);
         int fd=bpf_map__fd(m);
         if(fd<0||bpf_obj_get_info_by_fd(fd,&info,&size)||!info.id||
            info.type!=maps[i].type||info.key_size!=maps[i].key||
            info.value_size!=maps[i].value||info.map_flags!=maps[i].flags||
-           info.max_entries!=counts[i])goto fail;
+           info.max_entries!=counts[i]) {
+            fprintf(stderr,"managed-veth-broker: bpf load failed stage=map-info index=%u\n",i);
+            goto fail;
+        }
         p->maps[i]=fd;
         p->capacities[i]=counts[i];
     }
@@ -1021,36 +1079,88 @@ int mn_bpf_program_ids(struct mn_bpf *p,uint32_t ids[MN_HOOKS])
     return 0;
 }
 
+/* Read-only map inspection opens foreign maps (e.g. frozen .rodata or
+ * sched_ext struct_ops maps) with BPF_F_RDONLY instead of O_RDWR. */
+static int mn_bpf_map_fd_readonly(uint32_t id)
+{
+    struct bpf_get_fd_by_id_opts opts={.sz=sizeof opts,.open_flags=BPF_F_RDONLY};
+    errno=0;
+    int fd=bpf_map_get_fd_by_id_opts(id,&opts);
+    if(fd<0) {
+        int err=fd==-1?errno:-fd;
+        if(err==EINVAL) {
+            errno=0;
+            fd=bpf_map_get_fd_by_id(id);
+        }
+    }
+    return fd;
+}
+
 /* A crash between kernel load and durable receipts can leave unknown
  * IDs. Reserved object names are only collision candidates, never
  * ownership or deletion authority. Scan once at an admission/recovery
  * boundary with a strict deadline. Unrelated objects remain untouched;
- * even a foreign candidate sharing a reserved name blocks reuse. */
+ * even a foreign candidate sharing a reserved name blocks reuse.
+ * A transient ENOENT on a disappearing foreign object restarts a full
+ * clean scan from ID 0 within the bounded attempt/deadline budget;
+ * absence is proven only by an uninterrupted complete pass. */
 static int mn_bpf_pool_candidates(unsigned program,int64_t deadline)
 {
-    uint32_t current=0,next=0;
-    for(unsigned count=0;count<MN_SOCKET_MAX;++count) {
-        if(!mn_socket_scan_time(deadline))return -1;
-        errno=0;
-        int rc=program?bpf_prog_get_next_id(current,&next):bpf_map_get_next_id(current,&next);
-        if(rc)return (rc==-ENOENT||(rc==-1&&errno==ENOENT))?0:-1;
-        if(next<=current)return -1;
-        int fd=program?bpf_prog_get_fd_by_id(next):bpf_map_get_fd_by_id(next);
-        if(fd<0)return -1; /* unstable inventory, not evidence of absence */
-        int found=0;
-        if(program) {
-            struct bpf_prog_info info={0};uint32_t size=sizeof info;
-            if(bpf_obj_get_info_by_fd(fd,&info,&size)||info.id!=next)found=-1;
-            else for(unsigned i=0;i<MN_HOOKS;++i)
-                if(mn_pool_name_equal(info.name,hooks[i].name))found=1;
-        } else {
-            struct bpf_map_info info={0};uint32_t size=sizeof info;
-            if(bpf_obj_get_info_by_fd(fd,&info,&size)||info.id!=next)found=-1;
-            else for(unsigned i=0;i<MN_MAPS;++i)
-                if(mn_pool_name_equal(info.name,maps[i].name))found=1;
+    for(unsigned attempt=0;attempt<8;++attempt) {
+        uint32_t current=0,next=0;
+        int retry=0;
+        for(unsigned count=0;count<MN_SOCKET_MAX;++count) {
+            if(!mn_socket_scan_time(deadline)) {
+                fprintf(stderr,"managed-veth-broker: bpf candidate scan failed kind=%s stage=deadline\n",
+                        program?"prog":"map");
+                return -1;
+            }
+            errno=0;
+            int rc=program?bpf_prog_get_next_id(current,&next):bpf_map_get_next_id(current,&next);
+            if(rc) {
+                int err=rc==-1?errno:-rc;
+                if(err==ENOENT)return 0;
+                fprintf(stderr,"managed-veth-broker: bpf candidate scan failed kind=%s stage=next-id errno=%d\n",
+                        program?"prog":"map",err);
+                return -1;
+            }
+            if(next<=current)return -1;
+            errno=0;
+            int fd=program?bpf_prog_get_fd_by_id(next):mn_bpf_map_fd_readonly(next);
+            if(fd<0) {
+                int err=fd==-1?errno:-fd;
+                if(err==ENOENT&&attempt+1<8) {
+                    retry=1;
+                    break;
+                }
+                fprintf(stderr,"managed-veth-broker: bpf candidate scan failed kind=%s stage=get-fd id=%u errno=%d\n",
+                        program?"prog":"map",next,err);
+                return -1; /* unstable inventory, not evidence of absence */
+            }
+            int found=0;
+            if(program) {
+                struct bpf_prog_info info={0};uint32_t size=sizeof info;
+                if(bpf_obj_get_info_by_fd(fd,&info,&size)||info.id!=next)found=-1;
+                else for(unsigned i=0;i<MN_HOOKS;++i)
+                    if(mn_pool_name_equal(info.name,hooks[i].name))found=1;
+            } else {
+                struct bpf_map_info info={0};uint32_t size=sizeof info;
+                if(bpf_obj_get_info_by_fd(fd,&info,&size)||info.id!=next)found=-1;
+                else for(unsigned i=0;i<MN_MAPS;++i)
+                    if(mn_pool_name_equal(info.name,maps[i].name))found=1;
+            }
+            if(close(fd)||found) {
+                fprintf(stderr,"managed-veth-broker: bpf candidate scan failed kind=%s stage=%s id=%u\n",
+                        program?"prog":"map",found>0?"collision":"info",next);
+                return -1;
+            }
+            current=next;
         }
-        if(close(fd)||found)return -1;
-        current=next;
+        if(!retry)return -1;
+        if(!mn_socket_scan_time(deadline))return -1;
+        int wait_rc;
+        do {wait_rc=poll(NULL,0,10);} while(wait_rc<0&&errno==EINTR);
+        if(wait_rc<0)return -1;
     }
     return -1;
 }
@@ -1128,7 +1238,7 @@ int mn_bpf_object_presence(unsigned kind,uint32_t id)
     if(kind>2||!id)return -1;
     errno=0;
     int fd=kind==2?bpf_prog_get_fd_by_id(id):
-           kind==1?bpf_link_get_fd_by_id(id):bpf_map_get_fd_by_id(id);
+           kind==1?bpf_link_get_fd_by_id(id):mn_bpf_map_fd_readonly(id);
     int err=errno;
     if(fd>=0)return close(fd)==0?1:-1;
     return fd==-ENOENT||(fd==-1&&err==ENOENT)?0:-1;

@@ -469,14 +469,19 @@ static __always_inline int tuple_lane_keyed(const struct mn_owner *o,__u8 family
     /* A port prefix can include zero to encode the valid port range compactly. */
     if(!port||!selected(o,family,proto)||
        ((lane==MN_INBOUND_PEER_LANE)!=(local_port!=0)))return 0;
-    struct mn_address_key a={.prefix_length=family==MN_INET?128:224,
-                              .family=family,.protocol=proto|lane};
+    struct mn_address_key a;
+    __builtin_memset(&a,0,sizeof(a));
+    a.prefix_length=family==MN_INET?128:224;
+    a.family=family;
+    a.protocol=proto|lane;
     __builtin_memcpy(a.scope,o->scope,sizeof(a.scope));
     __builtin_memcpy(a.reserved,&local_port,sizeof(a.reserved));
     __builtin_memcpy(a.address,address,sizeof(a.address));
     __u32 *id=bpf_map_lookup_elem(&mn_addresses,&a);
     if(!id||!*id)return 0;
-    struct mn_port_key p={.prefix_length=112};
+    struct mn_port_key p;
+    __builtin_memset(&p,0,sizeof(p));
+    p.prefix_length=112;
     __builtin_memcpy(p.scope,o->scope,sizeof(p.scope));
     __be32 policy=bpf_htonl(*id);
     __builtin_memcpy(p.policy,&policy,sizeof(policy));
@@ -522,8 +527,11 @@ static __always_inline __u32 listener_ingress_ifindex(const struct mn_owner *o,_
                                                        const __u8 local[16],__be16 port)
 {
     if(!listener_bind(o,family,IPPROTO_UDP,local,port))return 0;
-    struct mn_address_key key={.prefix_length=family==MN_INET?128:224,
-        .family=family,.protocol=IPPROTO_UDP|MN_LISTENER_IFINDEX_LANE};
+    struct mn_address_key key;
+    __builtin_memset(&key,0,sizeof(key));
+    key.prefix_length=family==MN_INET?128:224;
+    key.family=family;
+    key.protocol=IPPROTO_UDP|MN_LISTENER_IFINDEX_LANE;
     __builtin_memcpy(key.scope,o->scope,sizeof key.scope);
     __builtin_memcpy(key.address,local,sizeof key.address);
     const __u32 *ifindex=bpf_map_lookup_elem(&mn_addresses,&key);
@@ -791,7 +799,9 @@ int mn_create(struct bpf_sock *sk)
     struct mn_socket_cap *q=socket_cap(id,o);
     __u64 cookie=bpf_get_socket_cookie(sk);
     if(!q||mn_socket_fault(q->fault,o)||!cookie)return 0;
-    struct mn_socket_id row={.cgroup=id,.family=sk->family,.protocol=sk->protocol};
+    struct mn_socket_id row;
+    __builtin_memset(&row,0,sizeof(row));
+    row.cgroup=id;row.family=sk->family;row.protocol=sk->protocol;
     __builtin_memcpy(row.scope,o->scope,8);
     /* A bounded CAS loop reserves before publication. Contention may
      * deny an attempt, but cannot create a socket beyond the ceiling. */
@@ -953,8 +963,10 @@ int mn_post4(struct bpf_sock *sk)
         __u64 pending=mn_live_relay_pending((__u16)src_port);
         if(!pending||__sync_val_compare_and_swap(&row->listener_receipt,0,pending)!=0)return 0;
         __u64 port_key=mn_relay_port_key(id,(__u16)src_port);
-        struct mn_socket_id reg={.cgroup=id,.family=MN_INET,.protocol=MN_RELAY_PORT_PROTO,
-                                 .listener_receipt=cookie};
+        struct mn_socket_id reg;
+        __builtin_memset(&reg,0,sizeof(reg));
+        reg.cgroup=id;reg.family=MN_INET;reg.protocol=MN_RELAY_PORT_PROTO;
+        reg.listener_receipt=cookie;
         __builtin_memcpy(reg.scope,o->scope,8);
         if(bpf_map_update_elem(&mn_socket_ids,&port_key,&reg,BPF_NOEXIST)!=0) {
             __sync_val_compare_and_swap(&row->listener_receipt,pending,0);
@@ -996,8 +1008,10 @@ int mn_post6(struct bpf_sock *sk)
         __u64 pending=mn_live_relay_pending((__u16)src_port);
         if(!pending||__sync_val_compare_and_swap(&row->listener_receipt,0,pending)!=0)return 0;
         __u64 port_key=mn_relay_port_key(id,(__u16)src_port);
-        struct mn_socket_id reg={.cgroup=id,.family=MN_INET6,.protocol=MN_RELAY_PORT_PROTO,
-                                 .listener_receipt=cookie};
+        struct mn_socket_id reg;
+        __builtin_memset(&reg,0,sizeof(reg));
+        reg.cgroup=id;reg.family=MN_INET6;reg.protocol=MN_RELAY_PORT_PROTO;
+        reg.listener_receipt=cookie;
         __builtin_memcpy(reg.scope,o->scope,8);
         if(bpf_map_update_elem(&mn_socket_ids,&port_key,&reg,BPF_NOEXIST)!=0) {
             __sync_val_compare_and_swap(&row->listener_receipt,pending,0);
@@ -1025,6 +1039,42 @@ SEC("cgroup/recvmsg4")
 int mn_recv4(struct bpf_sock_addr *ctx){return address_check(ctx,0,0,1);}
 SEC("cgroup/recvmsg6")
 int mn_recv6(struct bpf_sock_addr *ctx){return address_check(ctx,1,0,1);}
+
+/* Compile-time 128-bit socket-option bitmasks keep mn_sockopt O(1) without
+ * switch-to-lookup-table lowering that would emit an internal .rodata map. */
+#define MN_OPT_LO(o) ((unsigned)(o)<64U?(1ULL<<((unsigned)(o)&63U)):0ULL)
+#define MN_OPT_HI(o) ((unsigned)(o)>=64U&&(unsigned)(o)<128U?(1ULL<<(((unsigned)(o)-64U)&63U)):0ULL)
+_Static_assert(
+    (unsigned)SO_KEEPALIVE<128U&&(unsigned)SO_SNDBUF<128U&&
+    (unsigned)SO_RCVBUF<128U&&(unsigned)SO_RCVLOWAT<128U&&
+    (unsigned)SO_RCVTIMEO_OLD<128U&&(unsigned)SO_SNDTIMEO_OLD<128U&&
+    (unsigned)SO_RCVTIMEO_NEW<128U&&(unsigned)SO_SNDTIMEO_NEW<128U&&
+    (unsigned)SO_LINGER<128U&&(unsigned)SO_PRIORITY<128U&&
+    (unsigned)SO_TIMESTAMP_OLD<128U&&(unsigned)SO_TIMESTAMP_NEW<128U&&
+    (unsigned)SO_TIMESTAMPNS_OLD<128U&&(unsigned)SO_TIMESTAMPNS_NEW<128U&&
+    (unsigned)SO_BROADCAST<128U&&(unsigned)SO_OOBINLINE<128U&&
+    (unsigned)SO_RXQ_OVFL<128U&&
+    (unsigned)TCP_NODELAY<128U&&(unsigned)TCP_CORK<128U&&
+    (unsigned)TCP_KEEPIDLE<128U&&(unsigned)TCP_KEEPINTVL<128U&&
+    (unsigned)TCP_KEEPCNT<128U&&(unsigned)TCP_USER_TIMEOUT<128U&&
+    (unsigned)TCP_CONGESTION<128U&&(unsigned)TCP_NOTSENT_LOWAT<128U&&
+    (unsigned)TCP_MAXSEG<128U&&(unsigned)TCP_SYNCNT<128U&&
+    (unsigned)TCP_QUICKACK<128U&&(unsigned)TCP_FASTOPEN_CONNECT<128U&&
+    (unsigned)IP_TTL<128U&&(unsigned)IP_TOS<128U&&(unsigned)IP_RECVERR<128U&&
+    (unsigned)IP_RECVTTL<128U&&(unsigned)IP_RECVTOS<128U&&
+    (unsigned)IP_PKTINFO<128U&&(unsigned)IP_MTU_DISCOVER<128U&&
+    (unsigned)IPV6_V6ONLY<128U&&(unsigned)IPV6_RECVERR<128U&&
+    (unsigned)IPV6_RECVPKTINFO<128U&&(unsigned)IPV6_RECVHOPLIMIT<128U&&
+    (unsigned)IPV6_RECVTCLASS<128U&&(unsigned)IPV6_TCLASS<128U&&
+    (unsigned)IPV6_UNICAST_HOPS<128U&&(unsigned)IPV6_MTU_DISCOVER<128U,
+    "socket option bitmask bounds");
+static __always_inline int opt_in_mask(int optname,__u64 lo,__u64 hi)
+{
+    __u32 opt=(__u32)optname;
+    if(opt<64U)return (lo&(1ULL<<(opt&63U)))!=0;
+    if(opt<128U)return (hi&(1ULL<<((opt-64U)&63U)))!=0;
+    return 0;
+}
 
 /* Ordinary socket options only. Applications retain the ability to tune
  * TCP performance after connect. Do not grant marking, device binding,
@@ -1058,10 +1108,8 @@ int mn_sockopt(struct bpf_sockopt *ctx)
         return (unsigned long)ctx->optlen==sizeof(*value)&&(void *)(value+1)<=ctx->optval_end&&
             (*value==0||*value==1);
     }
-    switch(ctx->level) {
-    case SOL_SOCKET:
-        switch(ctx->optname) {
-        case SO_REUSEADDR:case SO_REUSEPORT:
+    if(ctx->level==SOL_SOCKET) {
+        if(ctx->optname==SO_REUSEADDR||ctx->optname==SO_REUSEPORT) {
             /* A shared-H client must not opt into an endpoint shared
              * with another socket/owner. Private namespace and exact
              * service roles keep their existing option contracts. Allow
@@ -1073,42 +1121,51 @@ int mn_sockopt(struct bpf_sockopt *ctx)
                 return *value==0;
             }
             return 1;
-        case SO_KEEPALIVE:
-        case SO_SNDBUF:case SO_RCVBUF:case SO_RCVLOWAT:
-        case SO_RCVTIMEO_OLD:case SO_SNDTIMEO_OLD:
-        case SO_RCVTIMEO_NEW:case SO_SNDTIMEO_NEW:
-        case SO_LINGER:case SO_PRIORITY:case SO_TIMESTAMP_OLD:
-        case SO_TIMESTAMP_NEW:case SO_TIMESTAMPNS_OLD:case SO_TIMESTAMPNS_NEW:
-        case SO_BROADCAST:case SO_OOBINLINE:case SO_RXQ_OVFL:
-            return 1;
-        default:return 0;
         }
-    case IPPROTO_TCP:
-        switch(ctx->optname) {
-        case TCP_NODELAY:case TCP_CORK:case TCP_KEEPIDLE:
-        case TCP_KEEPINTVL:case TCP_KEEPCNT:case TCP_USER_TIMEOUT:
-        case TCP_CONGESTION:case TCP_NOTSENT_LOWAT:case TCP_MAXSEG:
-        case TCP_SYNCNT:case TCP_QUICKACK:case TCP_FASTOPEN_CONNECT:
-            return 1;
-        default:return 0;
-        }
-    case IPPROTO_IP:
-        switch(ctx->optname) {
-        case IP_TTL:case IP_TOS:case IP_RECVERR:case IP_RECVTTL:
-        case IP_RECVTOS:case IP_PKTINFO:case IP_MTU_DISCOVER:
-            return 1;
-        default:return 0;
-        }
-    case IPPROTO_IPV6:
-        switch(ctx->optname) {
-        case IPV6_V6ONLY:case IPV6_RECVERR:case IPV6_RECVPKTINFO:
-        case IPV6_RECVHOPLIMIT:case IPV6_RECVTCLASS:case IPV6_TCLASS:
-        case IPV6_UNICAST_HOPS:case IPV6_MTU_DISCOVER:
-            return 1;
-        default:return 0;
-        }
-    default:return 0;
+        return opt_in_mask(ctx->optname,
+            MN_OPT_LO(SO_KEEPALIVE)|MN_OPT_LO(SO_SNDBUF)|MN_OPT_LO(SO_RCVBUF)|
+            MN_OPT_LO(SO_RCVLOWAT)|MN_OPT_LO(SO_RCVTIMEO_OLD)|MN_OPT_LO(SO_SNDTIMEO_OLD)|
+            MN_OPT_LO(SO_RCVTIMEO_NEW)|MN_OPT_LO(SO_SNDTIMEO_NEW)|MN_OPT_LO(SO_LINGER)|
+            MN_OPT_LO(SO_PRIORITY)|MN_OPT_LO(SO_TIMESTAMP_OLD)|MN_OPT_LO(SO_TIMESTAMP_NEW)|
+            MN_OPT_LO(SO_TIMESTAMPNS_OLD)|MN_OPT_LO(SO_TIMESTAMPNS_NEW)|
+            MN_OPT_LO(SO_BROADCAST)|MN_OPT_LO(SO_OOBINLINE)|MN_OPT_LO(SO_RXQ_OVFL),
+            MN_OPT_HI(SO_KEEPALIVE)|MN_OPT_HI(SO_SNDBUF)|MN_OPT_HI(SO_RCVBUF)|
+            MN_OPT_HI(SO_RCVLOWAT)|MN_OPT_HI(SO_RCVTIMEO_OLD)|MN_OPT_HI(SO_SNDTIMEO_OLD)|
+            MN_OPT_HI(SO_RCVTIMEO_NEW)|MN_OPT_HI(SO_SNDTIMEO_NEW)|MN_OPT_HI(SO_LINGER)|
+            MN_OPT_HI(SO_PRIORITY)|MN_OPT_HI(SO_TIMESTAMP_OLD)|MN_OPT_HI(SO_TIMESTAMP_NEW)|
+            MN_OPT_HI(SO_TIMESTAMPNS_OLD)|MN_OPT_HI(SO_TIMESTAMPNS_NEW)|
+            MN_OPT_HI(SO_BROADCAST)|MN_OPT_HI(SO_OOBINLINE)|MN_OPT_HI(SO_RXQ_OVFL));
     }
+    if(ctx->level==IPPROTO_TCP) {
+        return opt_in_mask(ctx->optname,
+            MN_OPT_LO(TCP_NODELAY)|MN_OPT_LO(TCP_CORK)|MN_OPT_LO(TCP_KEEPIDLE)|
+            MN_OPT_LO(TCP_KEEPINTVL)|MN_OPT_LO(TCP_KEEPCNT)|MN_OPT_LO(TCP_USER_TIMEOUT)|
+            MN_OPT_LO(TCP_CONGESTION)|MN_OPT_LO(TCP_NOTSENT_LOWAT)|MN_OPT_LO(TCP_MAXSEG)|
+            MN_OPT_LO(TCP_SYNCNT)|MN_OPT_LO(TCP_QUICKACK)|MN_OPT_LO(TCP_FASTOPEN_CONNECT),
+            MN_OPT_HI(TCP_NODELAY)|MN_OPT_HI(TCP_CORK)|MN_OPT_HI(TCP_KEEPIDLE)|
+            MN_OPT_HI(TCP_KEEPINTVL)|MN_OPT_HI(TCP_KEEPCNT)|MN_OPT_HI(TCP_USER_TIMEOUT)|
+            MN_OPT_HI(TCP_CONGESTION)|MN_OPT_HI(TCP_NOTSENT_LOWAT)|MN_OPT_HI(TCP_MAXSEG)|
+            MN_OPT_HI(TCP_SYNCNT)|MN_OPT_HI(TCP_QUICKACK)|MN_OPT_HI(TCP_FASTOPEN_CONNECT));
+    }
+    if(ctx->level==IPPROTO_IP) {
+        return opt_in_mask(ctx->optname,
+            MN_OPT_LO(IP_TTL)|MN_OPT_LO(IP_TOS)|MN_OPT_LO(IP_RECVERR)|
+            MN_OPT_LO(IP_RECVTTL)|MN_OPT_LO(IP_RECVTOS)|MN_OPT_LO(IP_PKTINFO)|
+            MN_OPT_LO(IP_MTU_DISCOVER),
+            MN_OPT_HI(IP_TTL)|MN_OPT_HI(IP_TOS)|MN_OPT_HI(IP_RECVERR)|
+            MN_OPT_HI(IP_RECVTTL)|MN_OPT_HI(IP_RECVTOS)|MN_OPT_HI(IP_PKTINFO)|
+            MN_OPT_HI(IP_MTU_DISCOVER));
+    }
+    if(ctx->level==IPPROTO_IPV6) {
+        return opt_in_mask(ctx->optname,
+            MN_OPT_LO(IPV6_V6ONLY)|MN_OPT_LO(IPV6_RECVERR)|MN_OPT_LO(IPV6_RECVPKTINFO)|
+            MN_OPT_LO(IPV6_RECVHOPLIMIT)|MN_OPT_LO(IPV6_RECVTCLASS)|MN_OPT_LO(IPV6_TCLASS)|
+            MN_OPT_LO(IPV6_UNICAST_HOPS)|MN_OPT_LO(IPV6_MTU_DISCOVER),
+            MN_OPT_HI(IPV6_V6ONLY)|MN_OPT_HI(IPV6_RECVERR)|MN_OPT_HI(IPV6_RECVPKTINFO)|
+            MN_OPT_HI(IPV6_RECVHOPLIMIT)|MN_OPT_HI(IPV6_RECVTCLASS)|MN_OPT_HI(IPV6_TCLASS)|
+            MN_OPT_HI(IPV6_UNICAST_HOPS)|MN_OPT_HI(IPV6_MTU_DISCOVER));
+    }
+    return 0;
 }
 
 /* A related ICMP error can be sent by an intermediate router, not

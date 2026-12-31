@@ -612,9 +612,9 @@ when not defined(configuredSupervisor):
       gfx.videoEncode = false
       gfx.webgpu = false
     var vulkanIcd = ""
-    if selection.available and gfx.acceleration and gfx.vulkan:
+    if selection.available and gfx.acceleration:
       vulkanIcd = resolveVulkanIcd(gpuRoots, 0, selection.vendor)
-      if vulkanIcd.len == 0:
+      if gfx.vulkan and vulkanIcd.len == 0:
         if not gfx.fallbackSoftware:
           reject()
         gfx.acceleration = false

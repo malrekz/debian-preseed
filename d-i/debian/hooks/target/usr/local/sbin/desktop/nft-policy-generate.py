@@ -1419,7 +1419,7 @@ def render_filter(policy: Mapping[str, Any], maps: Mapping[str, Dict[str, Any]],
     if as_bool(features.get("allow_icmpv6"), True):
         lim = rate_expr(str(rate_limits.get("icmpv6", "20/second burst 50 packets")), "rate_limits.icmpv6")
         lines.append(add_rule(policy, input_chain, f"ip6 nexthdr icmpv6 icmpv6 type {{ echo-request, echo-reply, destination-unreachable, packet-too-big, time-exceeded, parameter-problem }}{lim} counter accept" + comment_expr("icmpv6")))
-        lines.append(add_rule(policy, output_chain, "ip6 nexthdr icmpv6 counter accept" + comment_expr("icmpv6 output")))
+        lines.append(add_rule(policy, output_chain, "meta l4proto icmpv6 counter accept" + comment_expr("icmpv6 output")))
 
     lines.extend(build_desktop_ipv6_accounting_rules(policy, maps, ctx))
 
