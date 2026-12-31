@@ -1470,11 +1470,12 @@ class IntegrationContractTests(unittest.TestCase):
         text = payload_read_text(TARGET / 'etc/systemd/system/podman-devops-bootstrap.service')
         active = {line.split('=', 1)[0]: line.split('=', 1)[1]
                   for line in text.splitlines() if '=' in line and not line.lstrip().startswith('#')}
-        # Requires + After prevents ExecStart's remote readiness query when the
-        # engine's own policy/DNS/network prerequisite failed to activate.
-        self.assertIn('app-veth.service', active['Requires'].split())
+        # Soft Wants + After preserves boot ordering with app-veth.service without
+        # blocking the rootless Podman API daemon or offline containers if app-veth is down.
+        self.assertNotIn('app-veth.service', active.get('Requires', '').split())
+        self.assertIn('app-veth.service', active['Wants'].split())
+        self.assertIn('podman-devops.socket', active['Wants'].split())
         self.assertIn('app-veth.service', active['After'].split())
-        self.assertEqual(active['Wants'], 'podman-devops.socket')
         self.assertEqual(active['ProtectHome'], 'yes')
         self.assertEqual(active['ProtectSystem'], 'strict')
         self.assertEqual(active['ReadWritePaths'], '/run/lock /run/podman-devops')
@@ -1482,6 +1483,12 @@ class IntegrationContractTests(unittest.TestCase):
         self.assertNotIn('systemd-logind.service', text)
         self.assertNotIn('systemd-user-sessions.service', text)
         self.assertNotIn('DBUS_SESSION_BUS_ADDRESS', text)
+        api_unit = payload_read_text(TEMPLATES / 'podman-devops.service.tmpl')
+        api_active = {line.split('=', 1)[0]: line.split('=', 1)[1]
+                      for line in api_unit.splitlines() if '=' in line and not line.lstrip().startswith('#')}
+        self.assertEqual(api_active['Requires'].split(), ['podman-devops.socket'])
+        self.assertIn('app-veth.service', api_active['Wants'].split())
+        self.assertIn('app-veth.service', api_active['After'].split())
 
     def test_incus_confined_group_is_not_elevated(self):
         qemu = payload_read_text(FORKY / 'scripts/common/virtualization.sh')

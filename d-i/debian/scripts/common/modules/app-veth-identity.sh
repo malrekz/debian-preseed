@@ -156,3 +156,20 @@ app_veth_identity_placeholder_map() (
     }
   '
 )
+
+# Deterministic non-colliding loopback port for desktop standalone stubby.service.
+# Avoids the broker's internal Stubby (APP_VETH_TLS_HOST_PORT), local dnsmasq
+# cache (APP_VETH_DNS_HOST_PORT), and privacy dnsmasq (1054).
+app_veth_host_stubby_port() (
+  tls_port=${APP_VETH_TLS_HOST_PORT:-53054}
+  dns_port=${APP_VETH_DNS_HOST_PORT:-53053}
+  case "$tls_port" in ''|*[!0-9]*) exit 1 ;; esac
+  case "$dns_port" in ''|*[!0-9]*) exit 1 ;; esac
+  for candidate in 53055 53056 53057 53058; do
+    if [ "$candidate" -ne "$tls_port" ] && [ "$candidate" -ne "$dns_port" ] && [ "$candidate" -ne 1054 ]; then
+      printf '%s\n' "$candidate"
+      exit 0
+    fi
+  done
+  exit 1
+)

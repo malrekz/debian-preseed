@@ -735,10 +735,13 @@ nftables_tailscale_service_placeholder_map() {
     true|false) ;;
     *) installer_fatal "TAILSCALE_RUN_SSH_SERVER must be true or false for nftables rendering" ;;
   esac
+  tailscale_dns_address=${APP_VETH_TLS_HOST_ADDRESS:?APP_VETH_TLS_HOST_ADDRESS must be set}
+  tailscale_dns_port=$(app_veth_host_stubby_port) ||
+    installer_fatal "unable to select standalone host Stubby port for Tailscale netkit"
   nftables_interface_placeholder_map
   printf 'TAILSCALE_INTERFACE=%s\n' "$tailscale_iface"
-  printf 'APP_VETH_DNS_HOST_ADDRESS=%s\n' "${APP_VETH_DNS_HOST_ADDRESS:?APP_VETH_DNS_HOST_ADDRESS must be set}"
-  printf 'APP_VETH_DNS_HOST_PORT=%s\n' "${APP_VETH_DNS_HOST_PORT:?APP_VETH_DNS_HOST_PORT must be set}"
+  printf 'APP_VETH_DNS_HOST_ADDRESS=%s\n' "$tailscale_dns_address"
+  printf 'APP_VETH_DNS_HOST_PORT=%s\n' "$tailscale_dns_port"
   printf 'TAILSCALE_UDP_PORT=%s\n' "$tailscale_udp_port"
   printf 'TAILSCALE_RUN_SSH_SERVER=%s\n' "$tailscale_ssh_enabled"
   printf 'NFTABLES_TAILSCALE_ALLOW_IPV4=%s\n' "$(nftables_yaml_inline_list $(nftables_tailscale_allow_ipv4_cidrs))"
@@ -1865,11 +1868,20 @@ stage_managed_dns_ca_input() {
   fi
 }
 
+desktop_host_stubby_dns_placeholder_map() (
+  host_stubby_port=$(app_veth_host_stubby_port) || return "$?"
+  app_veth_dns_placeholder_map | LC_ALL=C awk -v port="$host_stubby_port" '
+    /^APP_VETH_TLS_HOST_PORT=/ { print "APP_VETH_TLS_HOST_PORT=" port; next }
+    { print }
+  '
+)
+
 configure_target_stubby() (
   set -eu
   set +x
   set +v
   umask 077
+  stubby_map_fn=${1:-app_veth_dns_placeholder_map}
   require_in_target "configure authenticated DNS upstreams"
   stubby_stage=$(target_private_stage_dir stubby)
   stubby_stage_host=$(target_asset_host_path "$stubby_stage")
@@ -1881,7 +1893,7 @@ configure_target_stubby() (
     "$stubby_stage" configure.py
   stage_target_template_input "$(installer_repo_file_value hooks/target/etc/stubby/stubby.yml.tmpl)" \
     "$stubby_stage" stubby.yml.tmpl
-  app_veth_dns_placeholder_map >"$stubby_stage_host/policy.map"
+  "$stubby_map_fn" >"$stubby_stage_host/policy.map"
   dns_stage="$stubby_stage"
   dns_stage_host="$stubby_stage_host"
   stage_managed_dns_ca_input
@@ -2117,11 +2129,17 @@ configure_target_app_veth() {
   [ "$(late_command_nftables_profile)" != none ] ||
     installer_fatal "managed kernel namespaces require the nftables policy"
   configure_target_fresh_managed_network || return $?
-  # The packages provide the executables. The broker owns their processes,
-  # private configuration descriptors and listener lifetimes on desktop.
-  security_mask_target_systemd_unit_if_available stubby.service system || return $?
-  security_mask_target_systemd_unit_if_available dnsmasq.service system true || return $?
+  # Standalone host Stubby runs on a dedicated non-colliding loopback port with
+  # the exact same authenticated DoT upstreams so host services outside managed
+  # apps always resolve public names even before or without app-veth.service.
+  configure_target_stubby desktop_host_stubby_dns_placeholder_map || return $?
   [ -z "${BOOTSTRAP_PREPARED_SOURCE_ROOT:-}" ] || installer_profile_batch_begin app-veth || return $?
+  stage_target_asset "$(installer_repo_file_value hooks/target/etc/systemd/common/system/stubby.service)" \
+    __INSTALLER_PATH_DIR_ETC__/systemd/system/stubby.service 0644
+  stage_target_asset "$(installer_repo_file_value hooks/target/etc/systemd/desktop/system/stubby.service.d/60-app-veth.conf)" \
+    __INSTALLER_PATH_DIR_SYSTEMD_SYSTEM_STUBBY_DROPIN__/60-app-veth.conf 0644
+  stage_target_asset "$(installer_repo_file_value hooks/target/etc/systemd/desktop/system/systemd-resolved.service.d/60-stubby.conf)" \
+    __INSTALLER_PATH_DIR_SYSTEMD_SYSTEM_SYSTEMD_RESOLVED_DROPIN__/60-stubby.conf 0644
   for veth_asset in \
     etc/systemd/system/app-veth.service \
     etc/udev/rules.d/79-app-veth.rules \
@@ -2133,12 +2151,16 @@ configure_target_app_veth() {
   render_target_asset_with_placeholder_map \
     "$(installer_repo_file_value hooks/target/etc/NetworkManager/conf.d/70-app-veth.conf.tmpl)" \
     __INSTALLER_PATH_DIR_ETC__/NetworkManager/conf.d/70-app-veth.conf 0644 app_veth_identity_placeholder_map
+  render_target_asset_with_placeholder_map \
+    "$(installer_repo_file_value hooks/target/etc/systemd/desktop/resolved.conf.d/60-app-veth.conf.tmpl)" \
+    __INSTALLER_PATH_DIR_ETC__/systemd/resolved.conf.d/55-stubby.conf 0644 desktop_host_stubby_dns_placeholder_map
   stage_target_asset \
     "$(installer_repo_file_value hooks/target/etc/systemd/desktop/resolved.conf.d/60-managed-network.conf)" \
     "${DIR_ETC}/systemd/resolved.conf.d/60-managed-network.conf" 0644
   [ -z "${BOOTSTRAP_PREPARED_SOURCE_ROOT:-}" ] || installer_profile_batch_finish || return $?
-  # Schema 2 always binds its broker to the authenticated resolver,
-  # not just on desktop roles selecting Mullvad.
+  # Enable standalone host Stubby alongside systemd-resolved and app-veth so
+  # host DNS works continuously regardless of broker lifecycle state.
+  stage_target_systemd_unit_enabled stubby.service system || return $?
   stage_target_systemd_unit_enabled systemd-resolved.service system || return $?
   stage_target_systemd_unit_enabled app-veth.service system
   configure_target_home_arpa_proxy

@@ -751,9 +751,10 @@ static int mn_dns_exchange(const char *address,const char *service6,unsigned por
                            unsigned char *query, size_t size,
                            unsigned char *reply, size_t capacity,
                            int cancel, int64_t deadline) {
+    int64_t now=mn_dns_now();
     if(!address || !query || !reply || !port || port>65535 ||
        size<12 || size>1232 || capacity<12 || capacity>16384 ||
-       mn_dns_now()<0 || deadline<=mn_dns_now())return -1;
+       now<0 || deadline<=now)return -1;
     union mn_dns_peer_addr peer={0};
     socklen_t peer_len=0;
     int family=mn_dns_peer(address,port,&peer,&peer_len);
@@ -772,7 +773,11 @@ static int mn_dns_exchange(const char *address,const char *service6,unsigned por
                   tcp?IPPROTO_TCP:IPPROTO_UDP);
     if(fd<0)return -1;
     int result=-1;
-    if(connect(fd,(struct sockaddr *)&peer,peer_len)) {
+    int rc;
+    do {
+        rc=connect(fd,(struct sockaddr *)&peer,peer_len);
+    } while(rc && errno==EINTR);
+    if(rc) {
         if(errno!=EINPROGRESS || mn_dns_wait(fd,POLLOUT,cancel,deadline))goto out;
     }
     int error=0;
@@ -786,9 +791,12 @@ static int mn_dns_exchange(const char *address,const char *service6,unsigned por
            memcmp(&source.sin6_addr,&peer.v6.sin6_addr,16)||!source.sin6_port)goto out;
     }
     if(tcp) {
-        unsigned char frame[2]={(unsigned char)(size>>8),(unsigned char)size};
-        if(mn_dns_stream(fd,frame,2,1,cancel,deadline) ||
-           mn_dns_stream(fd,query,size,1,cancel,deadline) ||
+        unsigned char wire[2 + 1232];
+        wire[0]=(unsigned char)(size>>8);
+        wire[1]=(unsigned char)size;
+        memcpy(wire+2,query,size);
+        unsigned char frame[2];
+        if(mn_dns_stream(fd,wire,size+2,1,cancel,deadline) ||
            mn_dns_stream(fd,frame,2,0,cancel,deadline))goto out;
         size_t length=((size_t)frame[0]<<8)|frame[1];
         if(length<12 || length>capacity ||

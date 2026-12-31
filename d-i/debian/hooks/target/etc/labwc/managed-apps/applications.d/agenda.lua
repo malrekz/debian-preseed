@@ -1,6 +1,6 @@
--- agenda: direct GTK calendar/task client (Cairo renderer, account-owned storage).
+-- agenda: direct GTK local task client (Cairo renderer, account-owned storage).
 -- Preserves com.github.dahenson.agenda compositor ID, GPG credential admission,
--- local runtime schema/state preparation and tcp_only network profile selection.
+-- local runtime schema/state preparation and strictly offline isolated execution.
 return {
   schema = 2,
   mode = "launch", -- auto | launch | intel | nvidia | temporary
@@ -26,9 +26,9 @@ return {
     mode = "account", -- direct account-owned storage (~/.local/share/agenda)
   },
   network = {
-    enabled = true,
-    profile = "tcp_only", -- broker-owned profile for optional online calendar sync
-    proxy = "profile",
+    enabled = false, -- strictly offline local task manager; never depends on app-veth
+    profile = "isolated",
+    proxy = "forbid",
   },
   resources = {
     gpu_devices = true,

@@ -178,6 +178,7 @@ profile tailscale-netkit __INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/tailscale-netk
   __INSTALLER_PATH_DIR_USR__/sbin/{nft,sysctl} rix,
   __INSTALLER_PATH_DIR_USR__/bin/{bwrap,mount,umount,nsenter,resolvectl} rix,
   __INSTALLER_PATH_DIR_ETC__/tailscale/netkit.json r,
+  __INSTALLER_PATH_DIR_ETC__/stubby/stubby.yml r,
   __INSTALLER_PATH_DIR_APPARMOR__/usr.sbin.tailscaled r,
   __INSTALLER_PATH_DIR_ETC__/default/tailscaled r,
   __INSTALLER_PATH_DIR_SYSTEMD_SYSTEM_TAILSCALED_DROPIN__/override.conf r,

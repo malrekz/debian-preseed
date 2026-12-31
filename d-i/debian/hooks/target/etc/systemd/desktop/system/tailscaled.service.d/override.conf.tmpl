@@ -2,15 +2,15 @@
 # DNS and a synchronized clock are prerequisites for a reliable initial
 # control-plane TLS session, not merely a configured link.
 # Load the TUN driver before tailscaled creates or cleans up its managed link.
-Wants=systemd-modules-load.service network-online.target nss-lookup.target time-sync.target
-Requires=nftables.service app-veth.service apparmor.service
-BindsTo=nftables.service app-veth.service apparmor.service
-PartOf=nftables.service app-veth.service apparmor.service
+Wants=systemd-modules-load.service network-online.target nss-lookup.target time-sync.target stubby.service app-veth.service
+Requires=nftables.service stubby.service apparmor.service
+BindsTo=nftables.service apparmor.service
+PartOf=nftables.service apparmor.service
 # Ordering after the network manager and network target does not pull either
 # unit into the transaction. It keeps the physical network stack available
 # until tailscaled has drained its own shutdown work queue.
 After=systemd-modules-load.service NetworkManager.service network.target network-online.target nss-lookup.target time-sync.target
-After=nftables.service app-veth.service apparmor.service systemd-sysctl.service
+After=nftables.service stubby.service app-veth.service apparmor.service systemd-sysctl.service
 StartLimitIntervalSec=5min
 StartLimitBurst=5
 

@@ -1,6 +1,7 @@
 [Unit]
 Description=Private Caddy HTTPS gateway for managed browser namespaces
-Requires=apparmor.service app-veth.service nftables.service
+Requires=apparmor.service nftables.service
+Wants=app-veth.service
 After=network.target apparmor.service app-veth.service nftables.service
 ConditionPathExists=__INSTALLER_PATH_DIR_ETC__/home-arpa-proxy/routes.json
 # Stop persistent configuration or confinement failures from causing a restart storm.

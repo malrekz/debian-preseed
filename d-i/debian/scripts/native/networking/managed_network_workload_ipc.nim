@@ -15,6 +15,7 @@ const
   # The broker's independent short request timers still begin at acceptance.
   workloadClientHandoffTimeoutMs* = 15000
 type
+  BrokerUnavailableError* = object of ValueError
   WorkloadOperation* = enum woQuery,woGeneration,woLaunch,woTorrentLaunch,woPrepare,woAttach,woReady,woExit,woDenied,woServiceQuery,woServiceEnroll,woConfiguredQuery,woConfiguredEnroll,woWebAppQuery,woWebAppLaunch
   WorkloadFrame* = object
     operation*:WorkloadOperation
@@ -1033,7 +1034,8 @@ proc connectWorkload*(deadline:int64; cancel:seq[cint]):cint =
     workloadSocket.cstring,deadline,cancel)
   if result<3 or rootPeerRaw(result)!=1:
     if result>=3:discard posix.close(result)
-    reject("workload.ipc","native enforced broker unavailable")
+    raise newException(BrokerUnavailableError,
+      "managed-network schema 2: workload.ipc: native enforced broker unavailable")
 
 proc verifyWorkloadAttachment*(supervisor,init,netfd,hostfd:cint;
                                hostdev,hostino:uint64; group:string; uid:uint32;

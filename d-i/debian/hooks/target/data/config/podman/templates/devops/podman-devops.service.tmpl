@@ -1,7 +1,8 @@
 [Unit]
 Description=Locked devops rootless Podman API service
 Documentation=man:podman-system-service(1)
-Requires=podman-devops.socket app-veth.service
+Requires=podman-devops.socket
+Wants=app-veth.service
 After=podman-devops.socket app-veth.service
 RequiresMountsFor=__INSTALLER_PATH_DIR_POOL__/podman __INSTALLER_PATH_DIR_RUN__/podman-devops
 StartLimitIntervalSec=60

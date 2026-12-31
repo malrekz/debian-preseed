@@ -116,6 +116,8 @@ def validate_target() -> None:
         '__INSTALLER_PATH_DIR_APPARMOR__/usr.sbin.tailscaled': 0o644,
         '__INSTALLER_PATH_DIR_ETC__/default/tailscaled': 0o644,
         '__INSTALLER_PATH_DIR_SYSTEMD_ETC__/system/app-veth.service': 0o644,
+        '__INSTALLER_PATH_DIR_SYSTEMD_ETC__/system/stubby.service': 0o644,
+        '__INSTALLER_PATH_DIR_ETC__/stubby/stubby.yml': 0o644,
         '__INSTALLER_PATH_DIR_ETC__/labwc/managed-network/dns.lua': 0o644,
     }
     contents = {}
@@ -137,6 +139,9 @@ def validate_target() -> None:
     if sysctl != [f'-net/ipv6/conf/{name}/{setting} = {value}'
                   for name in config['physical_interfaces'] for setting, value in (('forwarding', 1), ('accept_ra', 2))]:
         raise Error('IPv6 transport forwarding differs from the netkit contract')
+    stubby_listener = f"{config['dns_address']}@{config['dns_port']}"
+    if stubby_listener not in contents['__INSTALLER_PATH_DIR_ETC__/stubby/stubby.yml']:
+        raise Error('bootstrap DNS endpoint does not match standalone Stubby listener')
     broker = contents['__INSTALLER_PATH_DIR_SYSTEMD_ETC__/system/app-veth.service']
     if [line for line in broker.splitlines() if line.startswith('ExecStart=')] != [
             'ExecStart=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-veth-broker']:

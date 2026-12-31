@@ -631,7 +631,7 @@ static __always_inline int tune(struct bpf_sock_addr *ctx,const struct mn_owner 
     }
     return __sync_val_compare_and_swap(&row->tune_state,MN_TUNE_BUSY,MN_TUNE_APPLIED)==MN_TUNE_BUSY;
 }
-static __always_inline int address_check(struct bpf_sock_addr *ctx,int v6,int connecting,int receiving)
+static __always_inline int address_check(struct bpf_sock_addr *ctx,int v6,int connecting)
 {
     __u64 id=bpf_get_current_cgroup_id();
     const struct mn_owner *o=owner(id);
@@ -732,14 +732,12 @@ static __always_inline int address_check(struct bpf_sock_addr *ctx,int v6,int co
                     return private_has_pending_relay(o,port);
                 }
                 if(sk_src_port==0) {
-                    return !receiving&&!sk_dst_port&&private_has_pending_relay(o,port);
+                    return !sk_dst_port&&private_has_pending_relay(o,port);
                 }
                 if(sk_src_port>65535)return 0;
                 __be16 lport=bpf_htons((__u16)sk_src_port);
                 if(private_live_relay(o,id,role,cookie,lport,port))return 1;
-                if(!receiving)
-                    return private_claim_live_relay(o,id,cookie,lport,port);
-                return 0;
+                return private_claim_live_relay(o,id,cookie,lport,port);
             }
             if(role==MN_PRIVATE_PROXY)return 0;
             return (ctx->protocol!=IPPROTO_TCP||port==private_control_port(o,role))&&
@@ -772,8 +770,7 @@ static __always_inline int address_check(struct bpf_sock_addr *ctx,int v6,int co
                 listener_udp_socket_peer(o,ctx->sk,family,address,(__be16)ctx->user_port,id,cookie);
         }
     }
-    __u8 lane=receiving&&(o->related_errors&MN_EXPLICIT_SERVICE_REPLIES)?MN_SERVICE_REPLY_LANE:0;
-    if(!tuple_lane(o,family,ctx->protocol,address,(__be16)ctx->user_port,lane))return 0;
+    if(!tuple_lane(o,family,ctx->protocol,address,(__be16)ctx->user_port,0))return 0;
     if(connecting) {
         if(o->socket_limit) {
             struct mn_socket_cap *q=socket_cap(id,o);
@@ -857,13 +854,13 @@ int mn_release(struct bpf_sock *sk)
 }
 
 SEC("cgroup/connect4")
-int mn_connect4(struct bpf_sock_addr *ctx){return address_check(ctx,0,1,0);}
+int mn_connect4(struct bpf_sock_addr *ctx){return address_check(ctx,0,1);}
 SEC("cgroup/connect6")
-int mn_connect6(struct bpf_sock_addr *ctx){return address_check(ctx,1,1,0);}
+int mn_connect6(struct bpf_sock_addr *ctx){return address_check(ctx,1,1);}
 SEC("cgroup/sendmsg4")
-int mn_send4(struct bpf_sock_addr *ctx){return address_check(ctx,0,0,0);}
+int mn_send4(struct bpf_sock_addr *ctx){return address_check(ctx,0,0);}
 SEC("cgroup/sendmsg6")
-int mn_send6(struct bpf_sock_addr *ctx){return address_check(ctx,1,0,0);}
+int mn_send6(struct bpf_sock_addr *ctx){return address_check(ctx,1,0);}
 
 /* Ordinary clients retain ephemeral wildcard bind. Explicit host
  * listener binds require a separately compiled exact local lane and
@@ -1032,13 +1029,15 @@ int mn_post6(struct bpf_sock *sk)
     return 1;
 }
 
-/* recvmsg hooks are not a packet firewall. No address rewriting.
- * For this client-only contract peer must be an authorized remote
- * destination; skb ingress and nftables independently enforce replies. */
+/* Linux cgroup/recvmsg4 and cgroup/recvmsg6 hooks require a strict [1, 1]
+ * verifier return range (udp_recvmsg cannot drop packets here) and perform
+ * no address rewriting. Inbound replies and peer ACLs are strictly enforced
+ * by cgroup_skb/ingress (mn_ingress) and nftables. Keeping both programs
+ * preserves the 16-hook ABI while eliminating per-datagram recvmsg lookups. */
 SEC("cgroup/recvmsg4")
-int mn_recv4(struct bpf_sock_addr *ctx){return address_check(ctx,0,0,1);}
+int mn_recv4(struct bpf_sock_addr *ctx){(void)ctx;return 1;}
 SEC("cgroup/recvmsg6")
-int mn_recv6(struct bpf_sock_addr *ctx){return address_check(ctx,1,0,1);}
+int mn_recv6(struct bpf_sock_addr *ctx){(void)ctx;return 1;}
 
 /* Compile-time 128-bit socket-option bitmasks keep mn_sockopt O(1) without
  * switch-to-lookup-table lowering that would emit an internal .rodata map. */

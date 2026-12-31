@@ -35,7 +35,11 @@ static int mv_connect(uint32_t owner_uid, uint32_t owner_gid, const char *run, c
     size_t path_len = strlen(path);
     if (path_len >= sizeof endpoint.sun_path) goto fail;
     memcpy(endpoint.sun_path, path, path_len + 1);
-    if (connect(fd, (struct sockaddr*)&endpoint, sizeof endpoint)) {
+    int rc;
+    do {
+        rc = connect(fd, (struct sockaddr*)&endpoint, sizeof endpoint);
+    } while (rc && errno == EINTR);
+    if (rc) {
         if (errno != EINPROGRESS || installer_native_wait_fd_cancel(fd,POLLOUT,deadline,cancel,count)) goto fail;
         int error = 0; socklen_t len = sizeof error;
         if (getsockopt(fd,SOL_SOCKET,SO_ERROR,&error,&len) || error) goto fail;

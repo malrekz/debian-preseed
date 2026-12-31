@@ -293,6 +293,14 @@ profile desktop-launcher __INSTALLER_PATH_DIR_USR__/bin/{fuzzel,xdg-terminal-exe
   dbus (receive) bus=system path=/org/freedesktop/DBus
     interface=org.freedesktop.DBus member=NameOwnerChanged
     peer=(name=org.freedesktop.DBus),
+  # Terminal/launcher tools query read-only hostname1 properties; under
+  # dbus-broker unique-name calls match peer label rather than well-known name.
+  dbus (send) bus=system path=/org/freedesktop/hostname1
+    interface=org.freedesktop.DBus.Properties member={Get,GetAll}
+    peer=(name=org.freedesktop.hostname1),
+  dbus (send) bus=system path=/org/freedesktop/hostname1
+    interface=org.freedesktop.DBus.Properties member={Get,GetAll}
+    peer=(label=unconfined),
   #include <abstractions/devops-toolchain-data>
   #include <abstractions/desktop-runtime>
   #include <abstractions/user-documents>

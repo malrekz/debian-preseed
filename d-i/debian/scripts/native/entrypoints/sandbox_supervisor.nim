@@ -37,7 +37,14 @@ try:
         quit(superviseLocalOfflineWebApp(plan.webapp))
       if not brokerOwned:
         requireWebAppSession(plan.webapp.appId, plan.webapp.instance)
-        quit(superviseWebAppClient(plan.webapp, fd))
+        try:
+          quit(superviseWebAppClient(plan.webapp, fd))
+        except BrokerUnavailableError:
+          stderr.writeLine("managed sandbox native supervisor: broker unavailable; launching webapp " &
+            plan.webapp.appId & " in isolated offline sandbox")
+          var offlineWebApp = plan.webapp
+          offlineWebApp.online = false
+          quit(superviseLocalOfflineWebApp(offlineWebApp))
       discard posix.close(fd)
       quit(superviseBrokerWebApp(plan.webapp, 4, args[3]))
   requireNamedDispatchConfinement(plan.app)
@@ -52,7 +59,13 @@ try:
       raise newException(ValueError, "local offline supervision requires network.enabled = false")
     discard posix.close(fd)
     quit(superviseLocalOfflineNamed(plan))
-  if brokerLaunch:quit(superviseNativeClient(plan.app,fd))
+  if brokerLaunch:
+    try:
+      quit(superviseNativeClient(plan.app, fd))
+    except BrokerUnavailableError:
+      stderr.writeLine("managed sandbox native supervisor: broker unavailable; launching " &
+        plan.app & " in isolated offline sandbox")
+      quit(superviseLocalOfflineNamed(plan))
   discard posix.close(fd)
   # Online or host-networked named apps require a verified broker channel.
   quit(superviseBrokerNamed(plan,4,args[3]))

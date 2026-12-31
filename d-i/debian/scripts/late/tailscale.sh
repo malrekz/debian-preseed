@@ -256,9 +256,10 @@ done
   [ "$tailscale_interface" != "$tailscale_wifi_interface" ] &&
   [ "$tailscale_ethernet_interface" != "$tailscale_wifi_interface" ] ||
   tailscale_fatal "Tailscale, Ethernet and Wi-Fi interface identities must differ"
-[ "${APP_VETH_DNS_HOST_ADDRESS:-}" = 127.0.0.1 ] || tailscale_fatal "netkit requires the managed loopback DNS cache"
-tailscale_validate_port APP_VETH_DNS_HOST_PORT "${APP_VETH_DNS_HOST_PORT:-}"
-[ "$APP_VETH_DNS_HOST_PORT" -ge 1024 ] || tailscale_fatal "managed DNS cache port must be unprivileged"
+[ "${APP_VETH_TLS_HOST_ADDRESS:-}" = 127.0.0.1 ] || tailscale_fatal "netkit requires the managed loopback DoT resolver"
+tailscale_dns_port=$(app_veth_host_stubby_port) || tailscale_fatal "unable to select standalone host Stubby port for netkit"
+tailscale_validate_port APP_VETH_HOST_STUBBY_PORT "$tailscale_dns_port"
+[ "$tailscale_dns_port" -ge 1024 ] || tailscale_fatal "managed Stubby DNS port must be unprivileged"
 tailscale_interface_log_regex=$(printf '%s\n' "$tailscale_interface" | sed 's/[.]/[.]/g')
 
 : "${FILE_TAILSCALED_DEFAULT:?FILE_TAILSCALED_DEFAULT must be set}"
@@ -389,7 +390,7 @@ tailscale_render_target_asset \
   TAILSCALE_INTERFACE "$tailscale_interface" \
   ETHERNET_INTERFACE "$tailscale_ethernet_interface" WIFI_INTERFACE "$tailscale_wifi_interface" \
   TAILSCALE_UDP_PORT "${TAILSCALE_UDP_PORT:-41641}" \
-  DNS_HOST_ADDRESS "$APP_VETH_DNS_HOST_ADDRESS" DNS_HOST_PORT "$APP_VETH_DNS_HOST_PORT" \
+  DNS_HOST_ADDRESS "$APP_VETH_TLS_HOST_ADDRESS" DNS_HOST_PORT "$tailscale_dns_port" \
   TAILSCALE_ACCEPT_DNS "${TAILSCALE_ACCEPT_DNS:-false}"
 tailscale_render_target_asset \
   "$(installer_repo_file_value hooks/target/etc/NetworkManager/conf.d/75-tailscale-netkit.conf.tmpl)" \

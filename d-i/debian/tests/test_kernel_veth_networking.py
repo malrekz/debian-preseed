@@ -6819,6 +6819,71 @@ configure_target_rootless_podman
         with self.assertRaisesRegex(ValueError, "missing .maps"):
             builder.validate_managed_network_bpf_elf(make_bpf_elf([b"", b"license", b".shstrtab"]))
 
+    def test_bpf_recvmsg_host_dns_decoupling_offline_fallback_and_apparmor_denials(self):
+        # 1. BPF recvmsg4/recvmsg6 must satisfy kernel verifier [1, 1] range.
+        bpf_source = (SEED / "scripts/native/networking/managed_network_cgroup.bpf.c").read_text(encoding="utf-8")
+        self.assertIn("static __always_inline int address_check(struct bpf_sock_addr *ctx,int v6,int connecting)", bpf_source)
+        self.assertIn('SEC("cgroup/recvmsg4")\nint mn_recv4(struct bpf_sock_addr *ctx){(void)ctx;return 1;}', bpf_source)
+        self.assertIn('SEC("cgroup/recvmsg6")\nint mn_recv6(struct bpf_sock_addr *ctx){(void)ctx;return 1;}', bpf_source)
+
+        # 2. Desktop unmasks stubby/dnsmasq and enables standalone host Stubby on a non-colliding loopback port.
+        identity_sh = (SEED / "scripts/common/modules/app-veth-identity.sh").read_text(encoding="utf-8")
+        self.assertIn("app_veth_host_stubby_port()", identity_sh)
+        security_sh = (SEED / "scripts/late/security.sh").read_text(encoding="utf-8")
+        desktop_veth = security_sh.split("configure_target_app_veth() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertNotIn("security_mask_target_systemd_unit_if_available stubby.service", desktop_veth)
+        self.assertNotIn("security_mask_target_systemd_unit_if_available dnsmasq.service", desktop_veth)
+        self.assertIn("configure_target_stubby desktop_host_stubby_dns_placeholder_map", desktop_veth)
+        self.assertIn("55-stubby.conf 0644 desktop_host_stubby_dns_placeholder_map", desktop_veth)
+        self.assertIn("stage_target_systemd_unit_enabled stubby.service system", desktop_veth)
+        self.assertLess(desktop_veth.index("configure_target_fresh_managed_network"),
+                        desktop_veth.index("configure_target_stubby desktop_host_stubby_dns_placeholder_map"))
+
+        # 3. Host units are decoupled from hard Requires/BindsTo/PartOf on app-veth.service.
+        caddy_unit = (TARGET / "etc/systemd/desktop/system/caddy-home-arpa.service").read_text(encoding="utf-8")
+        self.assertIn("Requires=apparmor.service nftables.service\n", caddy_unit)
+        self.assertIn("Wants=app-veth.service\n", caddy_unit)
+        ts_override = (TARGET / "etc/systemd/desktop/system/tailscaled.service.d/override.conf.tmpl").read_text(encoding="utf-8")
+        self.assertIn("Requires=nftables.service stubby.service apparmor.service\n", ts_override)
+        self.assertNotIn("Requires=nftables.service app-veth.service", ts_override)
+        self.assertNotIn("BindsTo=nftables.service app-veth.service", ts_override)
+        self.assertNotIn("PartOf=nftables.service app-veth.service", ts_override)
+        tailscale_sh = (SEED / "scripts/late/tailscale.sh").read_text(encoding="utf-8")
+        self.assertIn("tailscale_dns_port=$(app_veth_host_stubby_port)", tailscale_sh)
+
+        # 4. Agenda is strictly offline and managed apps fall back to fail-closed isolated offline sandboxes.
+        agenda_lua = (TARGET / "etc/labwc/managed-apps/applications.d/agenda.lua").read_text(encoding="utf-8")
+        self.assertIn("enabled = false,", agenda_lua)
+        self.assertIn('profile = "isolated",', agenda_lua)
+        self.assertIn('proxy = "forbid",', agenda_lua)
+        ipc_nim = (SEED / "scripts/native/networking/managed_network_workload_ipc.nim").read_text(encoding="utf-8")
+        self.assertIn("BrokerUnavailableError* = object of ValueError", ipc_nim)
+        self.assertIn("raise newException(BrokerUnavailableError,", ipc_nim)
+        sup_entry = (SEED / "scripts/native/entrypoints/sandbox_supervisor.nim").read_text(encoding="utf-8")
+        self.assertIn("except BrokerUnavailableError:", sup_entry)
+        self.assertIn("superviseLocalOfflineNamed(plan)", sup_entry)
+        self.assertIn("superviseLocalOfflineWebApp(offlineWebApp)", sup_entry)
+        cfg_scope = (SEED / "scripts/native/application/configured_scope.nim").read_text(encoding="utf-8")
+        self.assertIn("except BrokerUnavailableError:", cfg_scope)
+
+        # 5. AppArmor profiles cover bpffs probe, DynamicUser stubby private dir, hostname1 read-only query, and tailscale-netkit stubby.yml.
+        app_veth_aa = (TARGET / "etc/apparmor.d/desktop/app-veth.tmpl").read_text(encoding="utf-8")
+        self.assertIn("__INSTALLER_PATH_DIR_SYS__/fs/bpf/ r,", app_veth_aa)
+        self.assertIn("owner __INSTALLER_PATH_DIR_RUN__/{,private/}stubby/{,**} rw,", app_veth_aa)
+        desktop_util_aa = (TARGET / "etc/apparmor.d/desktop/desktop-utilities").read_text(encoding="utf-8")
+        launcher_aa = desktop_util_aa.split("profile desktop-launcher ", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("path=/org/freedesktop/hostname1", launcher_aa)
+        self.assertIn("interface=org.freedesktop.DBus.Properties member={Get,GetAll}", launcher_aa)
+        ts_aa = (TARGET / "etc/apparmor.d/common/usr.sbin.tailscaled").read_text(encoding="utf-8")
+        self.assertIn("__INSTALLER_PATH_DIR_ETC__/stubby/stubby.yml r,", ts_aa)
+
+        # 6. Native IPC & DNS probe reliability/latency optimizations.
+        seqpacket_nim = (SEED / "scripts/native/ipc/seqpacket.nim").read_text(encoding="utf-8")
+        self.assertIn("while (rc && errno == EINTR);", seqpacket_nim)
+        dns_nim = (SEED / "scripts/native/networking/managed_network_dns.nim").read_text(encoding="utf-8")
+        self.assertIn("while(rc && errno==EINTR);", dns_nim)
+        self.assertIn("unsigned char wire[2 + 1232];", dns_nim)
+
 
 if __name__ == "__main__":
     unittest.main()

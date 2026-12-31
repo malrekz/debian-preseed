@@ -121,7 +121,13 @@ def check_publication():
     for helper in ("managed-network-validate", "managed-network-ctl", "managed-veth-broker"):
         contains(fresh, "installer_compile_native_helper " + helper)
     desktop = section(security, "configure_target_app_veth() {", "\n}")
-    contains(desktop, "configure_target_fresh_managed_network", "stage_target_systemd_unit_enabled app-veth.service",
+    contains(desktop, "configure_target_fresh_managed_network",
+             "configure_target_stubby desktop_host_stubby_dns_placeholder_map",
+             "55-stubby.conf",
+             "stage_target_systemd_unit_enabled stubby.service",
+             "stage_target_systemd_unit_enabled systemd-resolved.service",
+             "stage_target_systemd_unit_enabled app-veth.service")
+    excludes(desktop,
              "security_mask_target_systemd_unit_if_available stubby.service",
              "security_mask_target_systemd_unit_if_available dnsmasq.service")
     stage = source(SEED / "scripts/desktop/components/target-assets.sh")

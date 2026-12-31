@@ -229,7 +229,25 @@ proc admitConfigured*(plan: var ConfiguredPlan): ConfiguredAdmission =
       profile: "isolated",
     )
   let deadline = deadlineAfter(workloadClientHandoffTimeoutMs)
-  let broker = connectWorkload(deadline, @[])
+  var broker = -1.cint
+  try:
+    broker = connectWorkload(deadline, @[])
+  except BrokerUnavailableError:
+    stderr.writeLine("managed sandbox native supervisor: broker unavailable; launching " &
+      plan.desktopId & " in isolated offline sandbox")
+    plan.online = false
+    plan.hostNetwork = false
+    plan.policyRevision = prefs.policyRevision
+    plan.generationDigest = ""
+    plan.profile = "isolated"
+    plan.brokerFd = -1.cint
+    plan.resolver = "# Networking is disabled.\n"
+    return ConfiguredAdmission(
+      preferences: prefs,
+      generation: "",
+      policyRevision: prefs.policyRevision,
+      profile: "isolated",
+    )
   var transferred = false
   defer:
     if not transferred and broker >= 3: discard posix.close(broker)
