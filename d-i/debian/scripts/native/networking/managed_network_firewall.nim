@@ -749,6 +749,46 @@ type
     associationFamilies: set[IpAddressFamily]
     startupPorts: array[2,uint16]
 
+proc cloneListenerUplink*(src: ListenerUplink): ListenerUplink =
+  ListenerUplink(address: src.address, ifindex: src.ifindex, ifname: src.ifname, wifi: src.wifi)
+
+proc cloneInboundListenerBinding*(src: InboundListenerBinding): InboundListenerBinding =
+  InboundListenerBinding(
+    listener: src.listener,
+    uplink: cloneListenerUplink(src.uplink),
+    protocol: src.protocol,
+    port: src.port)
+
+proc cloneTupleCell*(src: TupleCell): TupleCell =
+  TupleCell(
+    remote: src.remote,
+    protocol: src.protocol,
+    zone: src.zone,
+    endpoint: src.endpoint,
+    ports: src.ports)
+
+proc cloneOutboundProjection*(src: OutboundProjection): OutboundProjection =
+  result.compiled = src.compiled
+  if src.cells.len > 0:
+    result.cells = newSeqOfCap[TupleCell](src.cells.len)
+    for i in 0 ..< src.cells.len:
+      result.cells.add(cloneTupleCell(src.cells[i]))
+
+proc cloneInboundProjection*(src: InboundProjection): InboundProjection =
+  result.compiled = src.compiled
+  if src.bindings.len > 0:
+    result.bindings = newSeqOfCap[InboundListenerBinding](src.bindings.len)
+    for i in 0 ..< src.bindings.len:
+      result.bindings.add(cloneInboundListenerBinding(src.bindings[i]))
+  if src.cells.len > 0:
+    result.cells = newSeqOfCap[InboundPolicyCell](src.cells.len)
+    for i in 0 ..< src.cells.len:
+      result.cells.add(InboundPolicyCell(
+        binding: src.cells[i].binding,
+        remote: src.cells[i].remote,
+        zone: src.cells[i].zone,
+        remotePorts: src.cells[i].remotePorts))
+
 proc nativeUlaDestination*(prefix:Cidr):bool =
   # The entire destination cell must be within the private ULA scope.
   # A broader prefix whose first address is a ULA is not sufficient.
@@ -1047,7 +1087,7 @@ proc compileInboundListenerProjection*(catalog:FirewallCatalog; policy:CompiledF
     for ui in 0 ..< uplinks.len:
       let port=if uplinks[ui].wifi:listener.wifiPort else:listener.ethernetPort
       check(port in 1..65535,"firewall.inbound","invalid selected listener port")
-      var binding=InboundListenerBinding(listener:ruleListener,uplink:uplinks[ui],
+      var binding=InboundListenerBinding(listener:ruleListener,uplink:cloneListenerUplink(uplinks[ui]),
         protocol:ruleProtocol,port:port)
       let key = $uplinks[ui].address & "/" & $ord(ruleProtocol) & "/" & $port
       if key in keys:
@@ -1092,18 +1132,18 @@ proc compileInboundListenerProjection*(catalog:FirewallCatalog; policy:CompiledF
   for prefix in ordinaryControlPartitions(catalog,policy,inventory,{fpTcp,fpUdp},
       {fdInbound},families,maximum):
     charge(output.bindings.len)
-    for i,binding in output.bindings:
-      if binding.uplink.address.family!=prefix.address.family:continue
-      var facts=classifyProjection(scoped,prefix.address,binding.protocol,binding.port)
+    for i in 0 ..< output.bindings.len:
+      if output.bindings[i].uplink.address.family!=prefix.address.family:continue
+      var facts=classifyProjection(scoped,prefix.address,output.bindings[i].protocol,output.bindings[i].port)
       facts.direction=fdInbound
-      facts.listener=binding.listener
-      facts.wifiUplink=binding.uplink.wifi
+      facts.listener=output.bindings[i].listener
+      facts.wifiUplink=output.bindings[i].uplink.wifi
       # Conditional on an independently verified socket receipt.
       facts.listenerOwnerVerified=true
       let zone=classify(catalog.zones,facts)
       if zone<0 or not ordinaryControlScope(catalog,inventory,prefix,facts,zone):continue
       var ranges:seq[PortInterval]
-      let points=cuts[binding.protocol]
+      let points=cuts[output.bindings[i].protocol]
       for j in 0..<points.len-1:
         charge(rules.len+catalog.zones.len+inventory.hostAddresses.len+
           inventory.namespaceLocal.len+inventory.connected.len+1)
@@ -1126,11 +1166,12 @@ proc plannedInboundCell*(projection:InboundProjection; local,remote:IpAddress;
   if not projection.compiled or local.family!=remote.family or
       sourcePort notin 1..65535 or normalizeAddress(local)!=local or
       normalizeAddress(remote)!=remote:return -1
-  for i,cell in projection.cells:
-    let binding=projection.bindings[cell.binding]
-    if binding.uplink.address==local and binding.uplink.ifindex==ifindex and
-        binding.protocol==protocol and binding.port==port and cell.remote.contains(remote):
-      for ports in cell.remotePorts:
+  for i in 0 ..< projection.cells.len:
+    let bi = projection.cells[i].binding
+    if projection.bindings[bi].uplink.address==local and projection.bindings[bi].uplink.ifindex==ifindex and
+        projection.bindings[bi].protocol==protocol and projection.bindings[bi].port==port and
+        projection.cells[i].remote.contains(remote):
+      for ports in projection.cells[i].remotePorts:
         if sourcePort in ports.first..ports.last:return i
   -1
 
@@ -1140,9 +1181,9 @@ proc isCompiled*(projection:OutboundProjection):bool =
 proc outboundCell*(projection:OutboundProjection; address:IpAddress;
                    protocol:WireProtocol; port:int):int =
   if not projection.compiled or port notin 1..65535:return -1
-  for i,cell in projection.cells:
-    if cell.protocol==protocol and cell.remote.contains(address):
-      for ports in cell.ports:
+  for i in 0 ..< projection.cells.len:
+    if projection.cells[i].protocol==protocol and projection.cells[i].remote.contains(address):
+      for ports in projection.cells[i].ports:
         if port in ports.first..ports.last:return i
   -1
 
@@ -1188,18 +1229,19 @@ proc effectiveListenerBindings*(projection:InboundProjection):seq[InboundListene
   check(projection.compiled or (projection.bindings.len==0 and projection.cells.len==0),
     "firewall.inbound","uncompiled listener binding policy")
   var used=newSeq[bool](projection.bindings.len)
-  for cell in projection.cells:
-    check(cell.binding in 0..<projection.bindings.len and validPrefix(cell.remote) and
-      cell.remote.address.family==projection.bindings[cell.binding].uplink.address.family and
-      cell.remotePorts.len>0,"firewall.inbound","invalid listener cell identity")
+  for ci in 0 ..< projection.cells.len:
+    let bi = projection.cells[ci].binding
+    check(bi in 0..<projection.bindings.len and validPrefix(projection.cells[ci].remote) and
+      projection.cells[ci].remote.address.family==projection.bindings[bi].uplink.address.family and
+      projection.cells[ci].remotePorts.len>0,"firewall.inbound","invalid listener cell identity")
     var last=0
-    for ports in cell.remotePorts:
+    for ports in projection.cells[ci].remotePorts:
       check(ports.first in last+1..65535 and ports.last in ports.first..65535,
         "firewall.inbound","invalid source port partition")
       last=ports.last
-    used[cell.binding]=true
-  for i,binding in projection.bindings:
-    if used[i]:result.add(binding)
+    used[bi]=true
+  for i in 0 ..< projection.bindings.len:
+    if used[i]:result.add(cloneInboundListenerBinding(projection.bindings[i]))
 
 const
   bpfListenerBindLane=0x80'u8
@@ -1230,11 +1272,12 @@ proc compileBpfTupleIndex*(projection:OutboundProjection; scope:uint64;
     "firewall.bpf","invalid index scope or capacity")
   result.scope=u64Bytes(scope)
   var grouped=initOrderedTable[string,seq[PortInterval]]()
-  var prefixes=initTable[string,tuple[cell:TupleCell,lane:uint8,localPort:uint16]]()
-  proc addCell(cell:TupleCell; discriminator:uint8; localPort=0'u16) =
-    check(validPrefix(cell.remote) and cell.protocol in {fpTcp,fpUdp,fpIcmp,fpIcmpv6},
+  var prefixes=initTable[string,tuple[remote:Cidr,lane:uint8,localPort:uint16]]()
+  proc addCell(remote:Cidr; protocol:WireProtocol; ports:openArray[PortInterval];
+               discriminator:uint8; localPort=0'u16) =
+    check(validPrefix(remote) and protocol in {fpTcp,fpUdp,fpIcmp,fpIcmpv6},
       "firewall.bpf","invalid compiled address leaf")
-    let protoByte = case cell.protocol
+    let protoByte = case protocol
       of fpTcp: 6'u8
       of fpUdp: 17'u8
       of fpIcmp: 1'u8
@@ -1242,81 +1285,83 @@ proc compileBpfTupleIndex*(projection:OutboundProjection; scope:uint64;
     let lane = protoByte or discriminator
     check((discriminator==bpfInboundPeerLane)==(localPort!=0),
       "firewall.bpf","invalid listener peer discriminator")
-    let key = $lane & ":" & $localPort & ":" & $cell.remote.address & "/" & $cell.remote.bits
-    grouped.mgetOrPut(key,@[]).add(cell.ports)
-    prefixes[key]=(cell,lane,localPort)
-  for cell in projection.cells:
-    addCell(cell,0'u8)
-    if serviceRepliesOnly and cell.endpoint==epManagedDns:
+    let key = $lane & ":" & $localPort & ":" & $remote.address & "/" & $remote.bits
+    grouped.mgetOrPut(key,@[]).add(ports)
+    prefixes[key]=(remote,lane,localPort)
+  for ci in 0 ..< projection.cells.len:
+    addCell(projection.cells[ci].remote,projection.cells[ci].protocol,projection.cells[ci].ports,0'u8)
+    if serviceRepliesOnly and projection.cells[ci].endpoint==epManagedDns:
       # An explicitly selected, owner-qualified resolver transaction is
       # independent of the ordinary established-reply permission.
-      check(cell.remote.bits==addressWidth(cell.remote.address) and cell.ports.len==1 and
-        cell.ports[0].first==53 and cell.ports[0].last==53,
+      check(projection.cells[ci].remote.bits==addressWidth(projection.cells[ci].remote.address) and
+        projection.cells[ci].ports.len==1 and
+        projection.cells[ci].ports[0].first==53 and projection.cells[ci].ports[0].last==53,
         "firewall.bpf","non-exact managed DNS reply lane")
-      addCell(cell,bpfServiceReplyLane)
+      addCell(projection.cells[ci].remote,projection.cells[ci].protocol,projection.cells[ci].ports,bpfServiceReplyLane)
   # One selected local uplink per native family. Its exact bind
   # lane authenticates the local address; the peer lane is then
   # distinguished by the local port, not merely the remote prefix.
   var uplinks:array[IpAddressFamily,ListenerUplink]
   var families,udpInterfaces:set[IpAddressFamily]
-  for binding in effectiveListenerBindings(inbound):
-    let address=binding.uplink.address
+  let activeBindings = effectiveListenerBindings(inbound)
+  for bi in 0 ..< activeBindings.len:
+    let address=activeBindings[bi].uplink.address
     if address.family in families:
-      check(uplinks[address.family]==binding.uplink,
+      check(uplinks[address.family]==activeBindings[bi].uplink,
         "firewall.bpf","ambiguous listener family uplink")
     else:
       families.incl(address.family)
-      uplinks[address.family]=binding.uplink
-    check(binding.protocol in {fpTcp,fpUdp} and binding.port in 1..65535 and
-      binding.uplink.ifindex in 1..int(high(int32)) and normalizeAddress(address)==address and
+      uplinks[address.family]=cloneListenerUplink(activeBindings[bi].uplink)
+    check(activeBindings[bi].protocol in {fpTcp,fpUdp} and activeBindings[bi].port in 1..65535 and
+      activeBindings[bi].uplink.ifindex in 1..int(high(int32)) and normalizeAddress(address)==address and
       address!=parseIpAddress("0.0.0.0") and address!=parseIpAddress("::"),
       "firewall.bpf","invalid exact listener binding")
-    if binding.protocol==fpUdp and address.family notin udpInterfaces:
+    if activeBindings[bi].protocol==fpUdp and address.family notin udpInterfaces:
       check(result.addresses.len<maximum,"firewall.bpf","listener interface index capacity exhausted")
       result.addresses.add(BpfAddressRow(key:udpListenerIfindexKey(result.scope,address),
-        policyId:uint32(binding.uplink.ifindex)))
+        policyId:uint32(activeBindings[bi].uplink.ifindex)))
       udpInterfaces.incl(address.family)
-    addCell(TupleCell(remote:Cidr(address:address,bits:addressWidth(address)),
-      protocol:binding.protocol,ports: @[PortInterval(first:binding.port,last:binding.port)]),bpfListenerBindLane)
+    addCell(Cidr(address:address,bits:addressWidth(address)),activeBindings[bi].protocol,
+      [PortInterval(first:activeBindings[bi].port,last:activeBindings[bi].port)],bpfListenerBindLane)
   # Compile disjoint remote source-port cells from the very same
   # authoritative inbound projection. These never occupy an outbound
   # or resolver lane and cannot create an independent listener bind.
-  for cell in inbound.cells:
-    let binding=inbound.bindings[cell.binding]
-    addCell(TupleCell(remote:cell.remote,protocol:binding.protocol,
-      ports:cell.remotePorts),bpfInboundPeerLane,uint16(binding.port))
+  for ci in 0 ..< inbound.cells.len:
+    let bi=inbound.cells[ci].binding
+    addCell(inbound.cells[ci].remote,inbound.bindings[bi].protocol,
+      inbound.cells[ci].remotePorts,bpfInboundPeerLane,uint16(inbound.bindings[bi].port))
   # Compile exact general ICMP family/type/code/address/direction cells using
   # the non-zero injective port encoding ((type + 1) << 8) | code.
   if icmp.compiled:
-    for cell in icmp.cells:
-      check(cell.protocol in {fpIcmp,fpIcmpv6} and cell.kind<=254'u8,
+    for ci in 0 ..< icmp.cells.len:
+      check(icmp.cells[ci].protocol in {fpIcmp,fpIcmpv6} and icmp.cells[ci].kind<=254'u8,
         "firewall.bpf","invalid compiled general ICMP cell")
       var encoded:seq[PortInterval]
       for code in 0'u8..255'u8:
-        if code in cell.codes:
-          let p=((int(cell.kind)+1) shl 8) or int(code)
+        if code in icmp.cells[ci].codes:
+          let p=((int(icmp.cells[ci].kind)+1) shl 8) or int(code)
           if encoded.len>0 and p==encoded[^1].last+1:
             encoded[^1].last=p
           else:
             encoded.add(PortInterval(first:p,last:p))
       if encoded.len>0:
-        let disc=if cell.direction==fdInbound:bpfServiceReplyLane else:0'u8
-        addCell(TupleCell(remote:cell.remote,protocol:cell.protocol,ports:encoded),disc)
+        let disc=if icmp.cells[ci].direction==fdInbound:bpfServiceReplyLane else:0'u8
+        addCell(icmp.cells[ci].remote,icmp.cells[ci].protocol,encoded,disc)
   var id=0'u32
   for key, ranges in grouped.mpairs:
     inc id
-    let cell=prefixes[key].cell
+    let remote=prefixes[key].remote
     var row=BpfAddressRow(policyId:id)
     row.key.scope=result.scope
-    row.key.prefixLength=uint32(96+cell.remote.bits)
-    row.key.family=if cell.remote.address.family==IpAddressFamily.IPv4:2'u8 else:10'u8
+    row.key.prefixLength=uint32(96+remote.bits)
+    row.key.family=if remote.address.family==IpAddressFamily.IPv4:2'u8 else:10'u8
     row.key.protocol=prefixes[key].lane
     let localPort=prefixes[key].localPort
     row.key.reserved=[uint8(localPort shr 8),uint8(localPort and 255'u16)]
     if row.key.family==2:
-      for i,b in cell.remote.address.address_v4:row.key.address[i]=b
+      for i,b in remote.address.address_v4:row.key.address[i]=b
     else:
-      row.key.address=cell.remote.address.address_v6
+      row.key.address=remote.address.address_v6
     check(result.addresses.len+result.ports.len<maximum,
       "firewall.bpf","address index capacity exhausted")
     result.addresses.add(row)
@@ -1570,30 +1615,30 @@ proc compileProxyAcl*(catalog:FirewallCatalog; projection:OutboundProjection;
     result.associationFamilies.incl(IpAddressFamily.IPv4)
     if ipv6:result.associationFamilies.incl(IpAddressFamily.IPv6)
     rows=card(result.associationFamilies)
-  for cell in projection.cells:
-    check(cell.protocol in {fpTcp,fpUdp} and cell.zone in 0..<catalog.zones.len and
-      validPrefix(cell.remote) and cell.ports.len>0,
+  for ci in 0 ..< projection.cells.len:
+    check(projection.cells[ci].protocol in {fpTcp,fpUdp} and projection.cells[ci].zone in 0..<catalog.zones.len and
+      validPrefix(projection.cells[ci].remote) and projection.cells[ci].ports.len>0,
       "firewall.proxy","invalid canonical tuple")
-    let v4=cell.remote.address.family==IpAddressFamily.IPv4
+    let v4=projection.cells[ci].remote.address.family==IpAddressFamily.IPv4
     check((if v4:ipv4 else:ipv6),"firewall.proxy","unqualified tuple family")
     var last=0
-    for interval in cell.ports:
+    for interval in projection.cells[ci].ports:
       check(interval.first in 1..65535 and interval.last in interval.first..65535 and
         interval.first>last,"firewall.proxy","invalid canonical port interval")
       last=interval.last
-    if cell.endpoint==epManagedDns:continue
-    check(cell.endpoint==epNone and catalog.zones[cell.zone].kind!=zmOwnedEndpoint,
+    if projection.cells[ci].endpoint==epManagedDns:continue
+    check(projection.cells[ci].endpoint==epNone and catalog.zones[projection.cells[ci].zone].kind!=zmOwnedEndpoint,
       "firewall.proxy","unqualified service endpoint")
-    if catalog.zones[cell.zone].kind==zmNamespaceLoopback:continue
+    if catalog.zones[projection.cells[ci].zone].kind==zmNamespaceLoopback:continue
     # 3proxy's documented fakeresolve sentinel is always excluded
     # from real egress, including a misclassified or broad policy cell.
-    check(not cell.remote.contains(parseIpAddress("127.0.0.2")),
+    check(not projection.cells[ci].remote.contains(parseIpAddress("127.0.0.2")),
       "firewall.proxy","numeric-only resolver sentinel overlaps egress")
-    let channel=if cell.protocol==fpTcp:channelTcp else:channelUdp
+    let channel=if projection.cells[ci].protocol==fpTcp:channelTcp else:channelUdp
     if channel notin channels:continue
-    check(cell.ports.len<=maximum-rows,"firewall.proxy","ACL capacity exceeded")
-    rows+=cell.ports.len
-    result.egress.cells.add(cell)
+    check(projection.cells[ci].ports.len<=maximum-rows,"firewall.proxy","ACL capacity exceeded")
+    rows+=projection.cells[ci].ports.len
+    result.egress.cells.add(cloneTupleCell(projection.cells[ci]))
   check(rows<=maximum,"firewall.proxy","ACL capacity exceeded")
 
 proc startupAssociationPorts*(acl:ProxyAcl):array[2,uint16] =
@@ -1607,21 +1652,21 @@ proc withStartupAssociationPorts*(acl:ProxyAcl; ports:array[2,uint16];
     (ports[1]==0 or (ports[0]!=0 and ports[1]!=ports[0])),
     "firewall.proxy","invalid startup association port plan")
   var rows=card(acl.associationFamilies)
-  for cell in acl.egress.cells:rows+=cell.ports.len
+  for ci in 0 ..< acl.egress.cells.len:rows+=acl.egress.cells[ci].ports.len
   for port in ports:
     if port!=0:
       check(port>=1024'u16,"firewall.proxy","invalid startup client port")
       inc rows
   check(rows<=maximum,"firewall.proxy","startup ACL capacity exceeded")
-  result=acl
-  result.startupPorts=ports
+  result=ProxyAcl(egress:cloneOutboundProjection(acl.egress),
+    associationFamilies:acl.associationFamilies,startupPorts:ports)
 
 proc proxyEgressProjection*(acl:ProxyAcl):OutboundProjection =
   ## Also consumed by the independent proxy service kernel owners.
   ## No association control request, DNS exception or HEV loopback
   ## channel is an ordinary remote socket grant.
   check(acl.egress.isCompiled,"firewall.proxy","uncompiled ACL")
-  acl.egress
+  cloneOutboundProjection(acl.egress)
 
 proc proxyAclAllows*(acl:ProxyAcl; address:IpAddress; protocol:WireProtocol; port:int):bool =
   if not acl.egress.isCompiled or port notin 0..65535:return false
@@ -1656,17 +1701,17 @@ proc renderProxyAcl*(acl:ProxyAcl; summaries:bool; maximum:int):string =
   # the broker publishes the negotiated cookie/port pair.
   for port in acl.startupPorts:
     if port!=0:appendRule("allow * 127.0.0.1 127.0.0.1/32 " & $port & " UDPASSOC")
-  for cell in acl.egress.cells:
-    let operation=if cell.protocol==fpTcp:"CONNECT" else:"UDPASSOC"
-    let suffix=" " & portsText(cell.ports) & " " & operation
+  for ci in 0 ..< acl.egress.cells.len:
+    let operation=if acl.egress.cells[ci].protocol==fpTcp:"CONNECT" else:"UDPASSOC"
+    let suffix=" " & portsText(acl.egress.cells[ci].ports) & " " & operation
     # Preserve the existing numeric CIDR syntax, including the /1 split
     # for an entire family instead of relying on vendor /0 behavior.
-    if cell.remote.bits==0:
+    if acl.egress.cells[ci].remote.bits==0:
       for upper in false..true:
-        let half=childPrefix(cell.remote,upper)
+        let half=childPrefix(acl.egress.cells[ci].remote,upper)
         appendRule("allow * 127.0.0.1 " & $half.address & "/1" & suffix)
     else:
-      appendRule("allow * 127.0.0.1 " & $cell.remote.address & "/" & $cell.remote.bits & suffix)
+      appendRule("allow * 127.0.0.1 " & $acl.egress.cells[ci].remote.address & "/" & $acl.egress.cells[ci].remote.bits & suffix)
   appendRule("deny *")
 
 proc firewallSelfTest*(): bool =

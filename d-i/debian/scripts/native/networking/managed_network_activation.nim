@@ -69,9 +69,10 @@ type
     reservation*:ReservationId
     kind*:InfrastructureKind
     intents*:seq[ResourceClaim]
-  ActivationStore* = ref object
+  ActivationStoreObj* = object
     directory,lock:cint
     root:string
+  ActivationStore* = ref ActivationStoreObj
 
 {.emit: """
 #include <errno.h>
@@ -311,6 +312,15 @@ proc bootIdentity():string =
   for i,c in result:
     check((if i == 8 or i == 13 or i == 18 or i == 23:c=='-' else:c in {'0'..'9','a'..'f'}),
       "activation","invalid boot identity")
+
+proc `=copy`*(dest: var ActivationStoreObj; src: ActivationStoreObj)
+  {.error: "activation stores are non-copyable".}
+proc `=destroy`*(s: ActivationStoreObj) {.raises: [].} =
+  if s.lock >= 3:
+    discard posix.close(s.lock)
+  if s.directory >= 3:
+    discard posix.close(s.directory)
+  `=destroy`(s.root)
 
 proc openActivationStore*():ActivationStore =
   ## The existing root-owned runtime directory must have been provisioned

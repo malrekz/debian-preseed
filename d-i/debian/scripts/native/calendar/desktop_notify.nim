@@ -18,9 +18,10 @@ type DesktopNotifier* = object
 proc close*(notifier:var DesktopNotifier) =
   if notifier.handle!=nil:lc_notify_close(notifier.handle)
   notifier.handle = nil
-proc `=destroy`(notifier:var DesktopNotifier) = notifier.close()
-proc `=copy`(dest:var DesktopNotifier; source:DesktopNotifier)
-  {.error:"Desktop notifier handles are move-only".}
+proc `=destroy`*(notifier: DesktopNotifier) {.raises: [].} =
+  if notifier.handle != nil: lc_notify_close(notifier.handle)
+proc `=copy`*(dest: var DesktopNotifier; source: DesktopNotifier)
+  {.error: "Desktop notifier handles are move-only".}
 
 proc openNotifier*(verifiedRuntime:string; uid:uint32):DesktopNotifier =
   if '\0' in verifiedRuntime:raise newException(ValueError,"invalid notification runtime")

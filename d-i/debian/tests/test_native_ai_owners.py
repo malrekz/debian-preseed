@@ -105,3 +105,19 @@ class NativeAIOwners(unittest.TestCase):
             profile = policy.split('profile ' + owner + ' ', 1)[1].split('\n}', 1)[0]
             self.assertNotIn('wrapper-perl', profile)
             self.assertNotIn('PERL5_SITE_PERL', profile)
+
+    def test_whisper_record_server_uses_native_loopback_probe_and_synced_staging_closure(self):
+        server = (NATIVE / 'whisper-record-server.nim').read_text(encoding='utf-8')
+        self.assertNotIn('child_runner', server)
+        self.assertNotIn('/bin/curl', server)
+        self.assertIn('wrs_wait_ready', server)
+        self.assertIn('SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC', server)
+        self.assertIn('signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK)', server)
+        self.assertIn('GET /health HTTP/1.1', server)
+        recipe = (NATIVE / 'build-waybar-run.py').read_text(encoding='utf-8')
+        entry = next(line for line in recipe.splitlines() if "'whisper-record-server':" in line)
+        self.assertNotIn('child_runner.nim', entry)
+        publisher = (SEED / 'scripts/common/modules/target-publication.sh').read_text(encoding='utf-8')
+        for line in publisher.splitlines():
+            if 'child_runner.nim' in line or 'whisper-record-timed' in line:
+                self.assertNotIn('whisper-record-server', line)

@@ -37,7 +37,7 @@ type
   # deadline; true also permits the caller to re-observe on timer expiry.
   # False means cancellation or a failed event boundary.
   BootstrapWait* = proc(children:openArray[ServiceProcess]; deadline:int64):bool {.closure.}
-  NativeBootstrap* = ref object
+  NativeBootstrap* {.acyclic.} = ref object
     store:ActivationStore
     # The current journal/desired policy and the originally allocated
     # infrastructure identities have distinct lifetimes.
@@ -670,7 +670,7 @@ proc prepareNativeBootstrap*(state:var NativeBootstrap; store:ActivationStore;
   state=NativeBootstrap(store:store,generation:candidate.digest,resolved:inputs.resolved,
     infrastructureGeneration:candidate.digest,poolGeneration:candidate.digest,
     host:inputs.host,parent:inputs.parent)
-  state.retainedCandidates[candidate.digest]=candidate
+  state.retainedCandidates[candidate.digest]=cloneCandidateGeneration(candidate)
   var stage="candidate-current"
   try:
     check(candidateCurrent(revision,candidate.digest),"activation.bootstrap","source changed")
@@ -749,7 +749,7 @@ proc prepareNativeReplacement*(state:NativeBootstrap; candidate:CandidateGenerat
     state.dnsResourcesRetired=false
     state.infrastructureEpoch=state.transaction
     state.infrastructureGeneration=candidate.digest
-    state.retainedCandidates[candidate.digest]=candidate
+    state.retainedCandidates[candidate.digest]=cloneCandidateGeneration(candidate)
     state.resolved=inputs.resolved
     state.host=inputs.host
     state.parent=inputs.parent
@@ -806,15 +806,16 @@ proc nativeInfrastructureClaims*(state:NativeBootstrap; candidate:CandidateGener
     state.retainedCandidates.hasKey(state.infrastructureGeneration) and
     state.retainedCandidates.hasKey(state.poolGeneration),
     "activation.bootstrap","missing original infrastructure generation")
-  let original=state.retainedCandidates[state.infrastructureGeneration]
-  let originalPool=state.retainedCandidates[state.poolGeneration]
-  check(original.digest==state.infrastructureGeneration and originalPool.digest==state.poolGeneration and
-    (original.digest==candidate.digest or equivalentInfrastructure(original,candidate,ikDnsGraph)) and
-    (originalPool.digest==candidate.digest or equivalentInfrastructure(originalPool,candidate,ikBpfPool)),
+  check(state.retainedCandidates[state.infrastructureGeneration].digest==state.infrastructureGeneration and
+    state.retainedCandidates[state.poolGeneration].digest==state.poolGeneration and
+    (state.retainedCandidates[state.infrastructureGeneration].digest==candidate.digest or
+      equivalentInfrastructure(state.retainedCandidates[state.infrastructureGeneration],candidate,ikDnsGraph)) and
+    (state.retainedCandidates[state.poolGeneration].digest==candidate.digest or
+      equivalentInfrastructure(state.retainedCandidates[state.poolGeneration],candidate,ikBpfPool)),
     "activation.bootstrap","incompatible retained infrastructure")
   check(verifyBrokerResources(state.parent,candidate.transport.globalLimits[capBpfMemory],
     candidate.transport.cpu[cpuBroker],candidate.transport.memoryHigh[cpuBroker]) and
-    verifyDnsGraph(state.graph,original,deadline,hostOpened) and
+    verifyDnsGraph(state.graph,state.retainedCandidates[state.infrastructureGeneration],deadline,hostOpened) and
     verifyDnsNft(state.nft,deadline) and poolReceipts(state.pool)==state.poolClaims and
     poolInventory(state.pool).reservation==state.poolId,
     "activation.bootstrap","shared owner identity changed")
@@ -838,7 +839,7 @@ proc nativeInfrastructureClaims*(state:NativeBootstrap; candidate:CandidateGener
       dns6Ownership(state.host,state.dns6Address,state.dns6Receipt,-1,1,deadline),
       "dns.address6","native service address receipt changed")
     claims.add(dns6Claims(state.host,state.dns6Address,state.dns6Receipt))
-  let hooks=configuredBpfHooks(original.firewall.bpf)
+  let hooks=configuredBpfHooks(state.retainedCandidates[state.infrastructureGeneration].firewall.bpf)
   for i,identity in state.identities:
     let inventory=ownerInventory(state.pool,identity.bpf)
     check(inventory.cgroupId==state.leaves[i].pin.inode and
@@ -1369,8 +1370,7 @@ proc qualifiedDns6Address*(state:NativeBootstrap; deadline:int64):string =
     state.dns6Address == $ulaDnsAddress(qualifiedUlaPrefix(state)) and
     state.dns6Receipt!=0 and dns6Ownership(state.host,state.dns6Address,state.dns6Receipt,-1,1,deadline),
     "dns.address6","native service address or local route ownership changed")
-  let original=state.retainedCandidates[state.infrastructureGeneration]
-  check(verifyDnsGraph(state.graph,original,deadline,true) and verifyDnsNft(state.nft,deadline),
+  check(verifyDnsGraph(state.graph,state.retainedCandidates[state.infrastructureGeneration],deadline,true) and verifyDnsNft(state.nft,deadline),
     "dns.address6","native frontend graph unavailable")
   for role in {dorFrontendLocal, dorFrontendPrivacy}:
     check(verifiedDnsCookies(state,ownerName(2*ord(role)),dnsRoleListenerIdentity(state.graph,role,deadline),
@@ -1401,9 +1401,8 @@ proc compileNativeWorkloadOutbound*(state:NativeBootstrap; candidate:CandidateGe
     check(endpoint.kind!=epManagedDns,"activation.workload","caller-supplied resolver authorization")
     scoped.endpoints.add(endpoint)
   if selected.dnsProtocols!={}:
-    let original=state.retainedCandidates[state.infrastructureGeneration]
-    check(equivalentInfrastructure(original,candidate,ikDnsGraph) and
-      verifyDnsGraph(state.graph,original,deadline,true) and
+    check(equivalentInfrastructure(state.retainedCandidates[state.infrastructureGeneration],candidate,ikDnsGraph) and
+      verifyDnsGraph(state.graph,state.retainedCandidates[state.infrastructureGeneration],deadline,true) and
       verifyDnsNft(state.nft,deadline),"activation.workload","managed DNS graph unavailable")
     if inventory.hostLocal:
       if selected.firewall.localDns==ldAllow:
@@ -1416,7 +1415,7 @@ proc compileNativeWorkloadOutbound*(state:NativeBootstrap; candidate:CandidateGe
         for grant in workloadDnsGrants(selected):
           check(grant.address==primary or (dual and grant.address==hostStubAddress6),
             "activation.workload","unowned host resolver address")
-        for raw in hostStubEndpoints(state.graph,original,deadline):
+        for raw in hostStubEndpoints(state.graph,state.retainedCandidates[state.infrastructureGeneration],deadline):
           var endpoint=raw
           if $endpoint.address!=selected.dnsAddress and $endpoint.address!=selected.secondaryDns.address:
             endpoint.kind=epResolverListener

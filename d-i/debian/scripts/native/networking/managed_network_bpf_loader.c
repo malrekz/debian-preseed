@@ -706,6 +706,15 @@ static int mn_socket_scan_time(int64_t deadline)
     return !clock_gettime(CLOCK_MONOTONIC,&now)&&
         (int64_t)now.tv_sec*1000+now.tv_nsec/1000000<deadline;
 }
+static int mn_socket_scan_remaining_ms(int64_t deadline)
+{
+    if(!deadline)return 10;
+    struct timespec now;
+    if(clock_gettime(CLOCK_MONOTONIC,&now))return -1;
+    int64_t left=deadline-((int64_t)now.tv_sec*1000+now.tv_nsec/1000000);
+    if(left<=0)return 0;
+    return left>10?10:(int)left;
+}
 /* Call only for a closed, empty owned cgroup. Zero proves an empty
  * scope, one is a positively observed exact cookie, two is concurrent
  * shared-map churn requiring another bounded scan. Other errors and
@@ -1157,9 +1166,10 @@ static int mn_bpf_pool_candidates(unsigned program,int64_t deadline)
             current=next;
         }
         if(!retry)return -1;
-        if(!mn_socket_scan_time(deadline))return -1;
+        int wait_ms=mn_socket_scan_remaining_ms(deadline);
+        if(wait_ms<=0)return -1;
         int wait_rc;
-        do {wait_rc=poll(NULL,0,10);} while(wait_rc<0&&errno==EINTR);
+        do {wait_rc=poll(NULL,0,wait_ms);} while(wait_rc<0&&errno==EINTR);
         if(wait_rc<0)return -1;
     }
     return -1;

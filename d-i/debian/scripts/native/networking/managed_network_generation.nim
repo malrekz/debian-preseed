@@ -80,6 +80,28 @@ type
     proxy*: ProxyCatalog
     dns*: DnsCatalog
     veth*: VethCatalog
+
+proc cloneCandidateGeneration*(src: CandidateGeneration): CandidateGeneration =
+  CandidateGeneration(
+    digest: src.digest,
+    configurationDigest: src.configurationDigest,
+    configurationBytes: src.configurationBytes,
+    appDefaultsSource: src.appDefaultsSource,
+    desktopSelectors: src.desktopSelectors,
+    serviceSelectors: src.serviceSelectors,
+    desktopPolicyRevisions: src.desktopPolicyRevisions,
+    servicePolicyRevisions: src.servicePolicyRevisions,
+    webappSelector: src.webappSelector,
+    webappPolicyRevision: src.webappPolicyRevision,
+    webappAllowedProfiles: src.webappAllowedProfiles,
+    webappEnabled: src.webappEnabled,
+    transport: src.transport,
+    firewall: src.firewall,
+    proxy: cloneProxyCatalog(src.proxy),
+    dns: src.dns,
+    veth: cloneVethCatalog(src.veth))
+
+type
   CandidateRevision* = object
     handle,overlayHandle,appRootHandle: pointer
     root,digest,overlayRoot,appRoot: string
@@ -1041,6 +1063,16 @@ type
     ingress*:DispatchIngress
     entries*: seq[DispatchEntry]
 
+proc cloneTproxyBatch*(src: TproxyBatch): TproxyBatch =
+  TproxyBatch(
+    table: src.table,
+    marker: src.marker,
+    stage: src.stage,
+    openGate: src.openGate,
+    closeGate: src.closeGate,
+    ingress: src.ingress,
+    entries: src.entries)
+
 proc validDispatchSource(ip:IpAddress; family:IpAddressFamily):bool =
   if ip.family!=family or normalizeAddress(ip).family!=family:return false
   if family==IpAddressFamily.IPv4:
@@ -1050,7 +1082,7 @@ proc validDispatchSource(ip:IpAddress; family:IpAddressFamily):bool =
 
 proc compileTproxyBatchNamed(candidate:CandidateGeneration; selected:EffectiveCandidate;
                              plane:DataPlanePlan; lease:uint64; ingress:DispatchIngress;
-                             tableName, markerValue:string):TproxyBatch =
+                             tableName, markerValue:sink string):TproxyBatch =
   ## Unhooked regular chains in a newly owned private E table. The owner
   ## attaches each entry ONLY from the original-tuple authorization rule
   ## while the independent A/E/H gates are closed. A staged chain is NOT
@@ -1066,15 +1098,14 @@ proc compileTproxyBatchNamed(candidate:CandidateGeneration; selected:EffectiveCa
   if ingress.ipv6Ready:
     check(validDispatchSource(ingress.ipv6,IpAddressFamily.IPv6),
       "tproxy","invalid owned IPv6 source")
-  let routing=candidate.veth.routing
-  let mark=routing.marks[rrIntercept]
-  check(mark!=0 and (mark and not routing.mask)==0,"tproxy","invalid scoped intercept mark")
+  let mark=candidate.veth.routing.marks[rrIntercept]
+  check(mark!=0 and (mark and not candidate.veth.routing.mask)==0,"tproxy","invalid scoped intercept mark")
   check(plane.privateProxy and plane.processes.len>0,"tproxy","no selected private engine")
   result.ingress=ingress
-  result.table=tableName
+  result.table=move(tableName)
   check(candidate.digest.len==64 and candidate.digest.allCharsInSet({'0'..'9','a'..'f'}),
     "tproxy","invalid generation identity")
-  result.marker=markerValue
+  result.marker=move(markerValue)
   let prefix=" inet " & result.table & " "
   result.stage=newStringOfCap(4096)
   result.stage.add("create table inet " & result.table & " { comment \"" & result.marker & "\"; }\n")
@@ -1092,7 +1123,7 @@ proc compileTproxyBatchNamed(candidate:CandidateGeneration; selected:EffectiveCa
       "tproxy","dispatch group differs from selected transport")
     channels=channels+group.channels
     for ordinal,port in group.listeners:
-      check(port in routing.firstPort..routing.lastPort and port!=selected.proxyPort and
+      check(port in candidate.veth.routing.firstPort..candidate.veth.routing.lastPort and port!=selected.proxyPort and
         port notin ports,"tproxy","unreserved or duplicate intercept port")
       ports.incl(port)
       var count=0
@@ -1119,7 +1150,7 @@ proc compileTproxyBatchNamed(candidate:CandidateGeneration; selected:EffectiveCa
         let scope="meta iif " & $ingress.ifindex & " meta nfproto " & nf &
           " " & ip & " saddr " & $source & " meta l4proto " & proto &
           " ct direction original " & proto & " dport 1-65535 "
-        let intercept=" meta mark set meta mark & 0x" & toHex(not routing.mask,8) &
+        let intercept=" meta mark set meta mark & 0x" & toHex(not candidate.veth.routing.mask,8) &
           " | 0x" & toHex(mark,8) & " accept\n"
         if group.listeners.len==1:
           result.stage.add("add rule" & prefix & entry & " " & scope &
@@ -1172,12 +1203,11 @@ proc compilePrivateIngressBatch*(candidate:CandidateGeneration; selected:Effecti
     if sharedAttachment: "labwc-managed-attach-v2:" & candidate.digest & ":" & $lease
     else: "labwc-managed-intercept-v2:" & candidate.digest & ":" & $lease
   result=compileTproxyBatchNamed(candidate,selected,plane,lease,ingress,targetTable,targetMarker)
-  let routing=candidate.veth.routing
   for role in RoutingRole:
-    check(routing.mask!=0 and routing.marks[role]!=0 and
-      (routing.marks[role] and not routing.mask)==0,"proxy.ingress","invalid routing mark")
+    check(candidate.veth.routing.mask!=0 and candidate.veth.routing.marks[role]!=0 and
+      (candidate.veth.routing.marks[role] and not candidate.veth.routing.mask)==0,"proxy.ingress","invalid routing mark")
     for other in RoutingRole:
-      check(role==other or routing.marks[role]!=routing.marks[other],
+      check(role==other or candidate.veth.routing.marks[role]!=candidate.veth.routing.marks[other],
         "proxy.ingress","ambiguous routing mark")
   let table=" inet " & result.table & " "
   result.stage.add("create set" & table & "admission { type iface_index; }\n")
@@ -1271,7 +1301,7 @@ proc compilePrivateIngressBatch*(candidate:CandidateGeneration; selected:Effecti
         role=rrDirect
       else:reject("proxy.ingress","foreign transport cannot enter private E")
     result.stage.add(rule & predicate & "meta mark set meta mark & 0x" &
-      toHex(not routing.mask,8) & " | 0x" & toHex(routing.marks[role],8) & " accept\n")
+      toHex(not candidate.veth.routing.mask,8) & " | 0x" & toHex(candidate.veth.routing.marks[role],8) & " accept\n")
     check(result.stage.len<=65536,"proxy.ingress","bounded nft transaction exceeded")
   check(dns==selected.dnsProtocols and secondaryDns==selected.secondaryDns.protocols,
     "proxy.ingress","missing independently authorized DNS family or protocol")
@@ -1319,7 +1349,7 @@ proc tproxyBatchSelfTest*():bool =
   let ordinary=TupleCell(remote:Cidr(address:parseIpAddress("192.0.2.0"),bits:24),
     protocol:fpTcp,ports: @[PortInterval(first:443,last:443)])
   selected.dnsProtocols={fpUdp}
-  let projection=OutboundProjection(compiled:true,cells: @[ordinary,dns])
+  let projection=OutboundProjection(compiled:true,cells: @[cloneTupleCell(ordinary),cloneTupleCell(dns)])
   let gated=compilePrivateIngressBatch(candidate,selected,plane,42,ingress,projection)
   if gated.openGate!="add element inet mn_e_42 admission { 7 }\n" or
       gated.closeGate!="flush set inet mn_e_42 admission\n" or
@@ -1333,7 +1363,7 @@ proc tproxyBatchSelfTest*():bool =
       "add rule inet mn_e_42 ingress_policy counter drop" notin gated.stage:return false
   var missingDns=false
   try:discard compilePrivateIngressBatch(candidate,selected,plane,42,ingress,
-    OutboundProjection(compiled:true,cells: @[ordinary]))
+    OutboundProjection(compiled:true,cells: @[cloneTupleCell(ordinary)]))
   except ValueError:missingDns=true
   if not missingDns:return false
   let prefix=parseUlaPrefix("fd123456789a\n")
@@ -1342,15 +1372,15 @@ proc tproxyBatchSelfTest*():bool =
   only6.ipv6=ulaSlot(VethCatalog(maxLeases:1),prefix,usTransit,0).application
   var selected6=selected
   selected6.dnsAddress= $ulaDnsAddress(prefix)
-  var dns6=dns
+  var dns6=cloneTupleCell(dns)
   dns6.remote=Cidr(address:ulaDnsAddress(prefix),bits:128)
-  let projection6=OutboundProjection(compiled:true,cells: @[dns6])
+  let projection6=OutboundProjection(compiled:true,cells: @[cloneTupleCell(dns6)])
   let gated6=compilePrivateIngressBatch(candidate,selected6,plane,42,only6,projection6)
   var both=selected
   both.secondaryDns=WorkloadDnsGrant(address:selected6.dnsAddress,port:1054,protocols:{fpUdp})
   var dual=only6
   dual.ipv4Ready=true
-  let bothProjection=OutboundProjection(compiled:true,cells: @[dns,dns6])
+  let bothProjection=OutboundProjection(compiled:true,cells: @[cloneTupleCell(dns),cloneTupleCell(dns6)])
   let bothGates=compilePrivateIngressBatch(candidate,both,plane,42,dual,bothProjection)
   if ("ip6 daddr " & selected6.dnsAddress & "/128 udp dport 53 meta mark set meta mark & 0xFF00FFFF | 0x00040000 accept") notin bothGates.stage or
       "ip daddr 10.203.0.1/32 udp dport 53 meta mark set meta mark & 0xFF00FFFF | 0x00040000 accept" notin bothGates.stage:
@@ -1369,13 +1399,13 @@ proc tproxyBatchSelfTest*():bool =
   if gated6.entries.len!=2 or
       ("ip6 daddr " & selected6.dnsAddress & "/128 udp dport 53 meta mark set meta mark & 0xFF00FFFF | 0x00040000 accept") notin gated6.stage or
       " jump tp_udp_6\n" in gated6.stage or "tp_udp_4" in gated6.stage:return false
-  var wrong6=dns6
+  var wrong6=cloneTupleCell(dns6)
   wrong6.remote.address=parseIpAddress("fd12:3456:789b:c000::53")
   var wrongSelection=selected6
   wrongSelection.dnsAddress= $wrong6.remote.address
   var rejected6=false
   try:discard compilePrivateIngressBatch(candidate,wrongSelection,plane,42,only6,
-    OutboundProjection(compiled:true,cells: @[wrong6]))
+    OutboundProjection(compiled:true,cells: @[move(wrong6)]))
   except ValueError:rejected6=true
   if not rejected6:return false
   rejected6=false
@@ -1398,7 +1428,7 @@ proc tproxyBatchSelfTest*():bool =
   let datagram=TupleCell(remote:Cidr(address:parseIpAddress("198.51.100.0"),bits:24),
     protocol:fpUdp,ports: @[PortInterval(first:443,last:443)])
   let mixedBatch=compilePrivateIngressBatch(candidate,mixedSelection,mixed,42,ingress,
-    OutboundProjection(compiled:true,cells: @[ordinary,datagram,dns]))
+    OutboundProjection(compiled:true,cells: @[cloneTupleCell(ordinary),cloneTupleCell(datagram),cloneTupleCell(dns)]))
   if "ip daddr 198.51.100.0/24 udp dport 443 meta mark set meta mark & 0xFF00FFFF | 0x00020000 accept" notin mixedBatch.stage or
       "tp_udp_4" in mixedBatch.stage:return false
   var single=plane
@@ -1455,10 +1485,66 @@ type
     cacheCounters*: bool
     cacheTcpTimeoutSeconds*,cacheUdpTimeoutSeconds*:int
 
+proc cloneRoutedIngress*(src: RoutedIngress): RoutedIngress =
+  RoutedIngress(
+    lease: src.lease,
+    appIndex: src.appIndex,
+    uplinkIndex: src.uplinkIndex,
+    appName: src.appName,
+    uplinkName: src.uplinkName,
+    ipv4Ready: src.ipv4Ready,
+    ipv6Ready: src.ipv6Ready,
+    applicationIpv4: src.applicationIpv4,
+    routerIpv4: src.routerIpv4,
+    applicationIpv6: src.applicationIpv6,
+    routerIpv6: src.routerIpv6)
+
+proc cloneRoutedFirewallBatch*(src: RoutedFirewallBatch): RoutedFirewallBatch =
+  RoutedFirewallBatch(
+    table: src.table,
+    marker: src.marker,
+    stage: src.stage,
+    policyChain: src.policyChain,
+    openGate: src.openGate,
+    closeGate: src.closeGate,
+    retireCache: src.retireCache,
+    requested: src.requested,
+    cache: src.cache,
+    cacheFamilies: src.cacheFamilies,
+    cachePresent: src.cachePresent,
+    interceptOnly: src.interceptOnly,
+    startupOnly: src.startupOnly,
+    startupProxyUid: src.startupProxyUid,
+    startupProbeUid: src.startupProbeUid,
+    liveTproxyUid: src.liveTproxyUid,
+    liveTunnelUid: src.liveTunnelUid,
+    privateScopes: src.privateScopes,
+    tunnelName: src.tunnelName,
+    startupProjection: cloneOutboundProjection(src.startupProjection),
+    liveProxyProjection: cloneOutboundProjection(src.liveProxyProjection),
+    startupOpenGate: src.startupOpenGate,
+    startupCloseGate: src.startupCloseGate,
+    serviceOpenGate: src.serviceOpenGate,
+    serviceCloseGate: src.serviceCloseGate,
+    dnsProtocols: src.dnsProtocols,
+    dnsAddress: src.dnsAddress,
+    secondaryDns: src.secondaryDns,
+    ingress: cloneRoutedIngress(src.ingress),
+    earlyPriority: src.earlyPriority,
+    cachePriority: src.cachePriority,
+    flowCeiling: src.flowCeiling,
+    newPacketRate: src.newPacketRate,
+    tcpFlowCeiling: src.tcpFlowCeiling,
+    udpFlowCeiling: src.udpFlowCeiling,
+    stateObjectsPerFlow: src.stateObjectsPerFlow,
+    cacheCounters: src.cacheCounters,
+    cacheTcpTimeoutSeconds: src.cacheTcpTimeoutSeconds,
+    cacheUdpTimeoutSeconds: src.cacheUdpTimeoutSeconds)
+
 proc safeLinkName(name:string):bool =
   name.len in 1..15 and name!="lo" and name.allCharsInSet({'a'..'z','0'..'9','-','_'})
 
-proc privateIngressReceiptBatch*(batch:sink TproxyBatch; ingress:RoutedIngress;
+proc privateIngressReceiptBatch*(batch:sink TproxyBatch; ingress:sink RoutedIngress;
                                  generation:string):RoutedFirewallBatch =
   ## Bind the interception-only compiler output to the same exact E
   ## interface/namespace inventory used by the native nft receipt owner.
@@ -1479,10 +1565,9 @@ proc privateIngressReceiptBatch*(batch:sink TproxyBatch; ingress:RoutedIngress;
     batch.openGate=="add element inet " & batch.table & " admission { " & $ingress.appIndex & " }\n" and
     batch.closeGate=="flush set inet " & batch.table & " admission\n",
     "proxy.ingress","interception batch does not identify the reserved router")
-  var moved = batch
-  result=RoutedFirewallBatch(table:move(moved.table),marker:move(moved.marker),stage:move(moved.stage),
-    policyChain:"ingress_policy",openGate:move(moved.openGate),closeGate:move(moved.closeGate),
-    ingress:ingress,interceptOnly:true)
+  result=RoutedFirewallBatch(table:move(batch.table),marker:move(batch.marker),stage:move(batch.stage),
+    policyChain:"ingress_policy",openGate:move(batch.openGate),closeGate:move(batch.closeGate),
+    ingress:ensureMove(ingress),interceptOnly:true)
 
 proc cacheRequested(selected:EffectiveCandidate; channel:ChannelKind):bool =
   requested(selected.transport.profile.flowtable,channel)
@@ -1573,11 +1658,10 @@ proc forwardingCacheJson*(candidate:CandidateGeneration; selected:EffectiveCandi
       (not opened or cachePresent==batch.cachePresent),"firewall.flowtable","cache receipt changed")
   else:
     check(not cachePresent,"firewall.flowtable","cache without qualified private forwarding owner")
-  let effective=if hasBatch:batch else:intent
   let request=selected.transport.profile.flowtable
   var channels=newJObject()
   for channel in {channelTcp, channelUdp}:
-    let state=effective.cache[channel]
+    let state=if hasBatch:batch.cache[channel] else:intent.cache[channel]
     let reason=case state
       of fcNotRequested:"not_requested"
       of fcHostLocal:"host_local"
@@ -1590,7 +1674,7 @@ proc forwardingCacheJson*(candidate:CandidateGeneration; selected:EffectiveCandi
       of fcStaged:
         if not cachePresent:"retired_closed"
         elif opened:"active" else:"staged_closed"
-    let families=if cachePresent:effective.cacheFamilies[channel] else:{}
+    let families=if cachePresent:(if hasBatch:batch.cacheFamilies[channel] else:intent.cacheFamilies[channel]) else:{}
     channels[(if channel==channelTcp:"tcp" else:"udp")]= %*{
       "state":reason,"ipv4":IpAddressFamily.IPv4 in families,
       "ipv6":IpAddressFamily.IPv6 in families}
@@ -1693,7 +1777,7 @@ proc compileRoutedFirewall*(candidate:CandidateGeneration; selected:EffectiveCan
     reservation[capNewSessions] in 1'i64..int64(high(uint32)),
     "firewall.flowtable","missing or unrepresentable lease quota")
   result.newPacketRate=reservation[capNewSessions]
-  result.ingress=ingress
+  result.ingress=cloneRoutedIngress(ingress)
   result.earlyPriority=flow.earlyGatePriority
   result.cachePriority=flow.ingressPriority
   result.cacheCounters=flow.counters
@@ -1999,7 +2083,7 @@ proc routedFirewallSelfTest*():bool =
   let tcp=compileRoutedFirewall(c,selected,projection,ingress,reservation)
   if not routedCacheRequestedForProjection(c,selected,projection,true,false) or
       routedCacheRequestedForProjection(c,selected,projection,false,true):return false
-  var servicesOnly=projection
+  var servicesOnly=cloneOutboundProjection(projection)
   for i in 0..<servicesOnly.cells.len:servicesOnly.cells[i].endpoint=epManagedDns
   if routedCacheRequestedForProjection(c,selected,servicesOnly,true,false):return false
   if not tcp.cachePresent or tcp.cacheTcpTimeoutSeconds!=30 or tcp.cacheUdpTimeoutSeconds!=60 or
@@ -2034,7 +2118,7 @@ proc routedFirewallSelfTest*():bool =
   for line in errors.stage.splitLines:
     if "cache_candidates" in line and "ct state related" in line:return false
   c.firewall.relatedErrors=false
-  var dual=ingress
+  var dual=cloneRoutedIngress(ingress)
   dual.ipv6Ready=true
   dual.applicationIpv6=parseIpAddress("fd12:3456:789a:4000::2")
   dual.routerIpv6=parseIpAddress("fd12:3456:789a::2")
@@ -2046,7 +2130,7 @@ proc routedFirewallSelfTest*():bool =
       control.stage.count("ct count ")!=3:return false
   for line in control.stage.splitLines:
     if "icmpv6 type" in line and ("route_input " notin line and "route_output " notin line):return false
-  var native6Projection=projection
+  var native6Projection=cloneOutboundProjection(projection)
   native6Projection.cells = @[TupleCell(remote:Cidr(address:parseIpAddress("fd98:7654::1"),bits:128),
     protocol:fpTcp,zone:0,ports: @[PortInterval(first:443,last:443)])]
   let native6=compileRoutedFirewall(c,selected,native6Projection,dual,reservation)
@@ -2108,7 +2192,7 @@ proc routedFirewallSelfTest*():bool =
   c.firewall.flowtable.enabled=true
   selected.dnsAddress=c.dns.applicationAddress
   selected.dnsProtocols={fpTcp,fpUdp}
-  var withDns=OutboundProjection(compiled:true,cells:projection.cells)
+  var withDns=cloneOutboundProjection(projection)
   for protocol in selected.dnsProtocols:
     withDns.cells.add(TupleCell(remote:Cidr(address:parseIpAddress(c.dns.applicationAddress),bits:32),
       endpoint:epManagedDns,protocol:protocol,zone:0,
@@ -2132,7 +2216,7 @@ proc routedFirewallSelfTest*():bool =
   except ValueError:discard
   selected.dnsProtocols={}
   selected.transport.profile.flowtable=FlowtableRequest(enabled:true,tcp:true,udp:true)
-  var only6=ingress
+  var only6=cloneRoutedIngress(ingress)
   only6.ipv4Ready=false
   only6.ipv6Ready=true
   only6.applicationIpv6=parseIpAddress("fd12:3456:789a:4000::2")
@@ -2145,7 +2229,7 @@ proc routedFirewallSelfTest*():bool =
   let accelerated6=compileRoutedFirewall(c,selected,projection6,only6,reservation)
   selected.dnsAddress= $ulaDnsAddress(parseUlaPrefix("fd123456789a\n"))
   selected.dnsProtocols={fpTcp,fpUdp}
-  var withDns6=OutboundProjection(compiled:true,cells:projection6.cells)
+  var withDns6=cloneOutboundProjection(projection6)
   for protocol in selected.dnsProtocols:
     withDns6.cells.add(TupleCell(remote:Cidr(address:parseIpAddress(selected.dnsAddress),bits:128),
       endpoint:epManagedDns,protocol:protocol,zone:0,
@@ -2158,12 +2242,12 @@ proc routedFirewallSelfTest*():bool =
       dns6.flowCeiling!=accelerated6.flowCeiling:return false
   for line in dns6.stage.splitLines:
     if ("cache_candidates" in line or "create set" in line) and selected.dnsAddress in line:return false
-  var dualStack=only6
+  var dualStack=cloneRoutedIngress(only6)
   dualStack.ipv4Ready=true
   var both=selected
   both.secondaryDns=WorkloadDnsGrant(address:selected.dnsAddress,port:5300,protocols:{fpTcp,fpUdp})
   both.dnsAddress=c.dns.applicationAddress
-  var dualProjection=withDns6
+  var dualProjection=cloneOutboundProjection(withDns6)
   for protocol in both.dnsProtocols:
     dualProjection.cells.add(TupleCell(remote:Cidr(address:parseIpAddress(both.dnsAddress),bits:32),
       endpoint:epManagedDns,protocol:protocol,zone:0,
@@ -2260,12 +2344,14 @@ proc privateStartupProjection*(candidate:CandidateGeneration; selected:Effective
       let proto=if target.channel==channelTcp:fpTcp else:fpUdp
       let i=outboundCell(egress,target.address,proto,target.port)
       check(i>=0,"proxy.startup","qualification target denied by canonical ACL")
-      var cell=egress.cells[i]
-      check(cell.endpoint==epNone,"proxy.startup","qualification target is a service endpoint")
-      cell.remote=Cidr(address:target.address,
-        bits:(if target.address.family==IpAddressFamily.IPv4:32 else:128))
-      cell.ports= @[PortInterval(first:target.port,last:target.port)]
-      result.cells.add(cell)
+      check(egress.cells[i].endpoint==epNone,"proxy.startup","qualification target is a service endpoint")
+      result.cells.add(TupleCell(
+        remote:Cidr(address:target.address,
+          bits:(if target.address.family==IpAddressFamily.IPv4:32 else:128)),
+        protocol:egress.cells[i].protocol,
+        zone:egress.cells[i].zone,
+        endpoint:epNone,
+        ports: @[PortInterval(first:target.port,last:target.port)]))
   elif gateway4.len>0 or gateway6.len>0:
     for target in localControlledQualificationTargets(channels,ipv4 and gateway4.len>0,
         ipv6 and gateway6.len>0,gateway4,gateway6):
@@ -2327,28 +2413,27 @@ proc privateNftScope(scope:PrivateNftCgroupScope; lease:uint64; ordinal:int; rol
   "socket cgroupv2 level 3 \"" & scope.path & "\" "
 
 proc privateStartupBatch*(candidate:CandidateGeneration; selected:EffectiveCandidate;
-                          projection:OutboundProjection; base:RoutedFirewallBatch;
+                          projection:OutboundProjection; base:sink RoutedFirewallBatch;
                           budget:ResourceBudget; proxyUid,probeUid,tproxyUid,tunnelUid:uint32;
                           scopes:PrivateNftScopes; slot = -1):RoutedFirewallBatch =
   ## Stage disjoint startup, live service and payload policy. The
   ## private role UIDs have independently authenticated BPF owners.
   ## Only the qualification membership may open here. Live service
   ## rules remain closed until the complete transparent path qualifies.
-  let ingress=base.ingress
   check(base.interceptOnly and not base.startupOnly and not base.cachePresent and
     selected.transport.needsPrivateProxy and candidate.digest==selected.generation and
-    base.marker=="labwc-managed-intercept-v2:" & candidate.digest & ":" & $ingress.lease and
+    base.marker=="labwc-managed-intercept-v2:" & candidate.digest & ":" & $base.ingress.lease and
     proxyUid!=0 and probeUid!=0 and tproxyUid!=0 and tunnelUid!=0 and
     proxyUid!=probeUid and proxyUid!=tproxyUid and proxyUid!=tunnelUid and
     probeUid!=tproxyUid and probeUid!=tunnelUid and tproxyUid!=tunnelUid and
-    ingress.appIndex>1 and ingress.uplinkIndex>1 and
+    base.ingress.appIndex>1 and base.ingress.uplinkIndex>1 and
     budget[capFlows] in 2'i64..int64(high(uint32)) and
     budget[capNewSessions] in 1'i64..int64(high(uint32)),
     "proxy.startup","invalid startup-only ownership or quota")
-  result=base
+  result=move(base)
   result.startupOnly=true
-  let proxyScope=privateNftScope(scopes.proxy,ingress.lease,0)
-  let probeScope=privateNftScope(scopes.probe,ingress.lease,1)
+  let proxyScope=privateNftScope(scopes.proxy,result.ingress.lease,0)
+  let probeScope=privateNftScope(scopes.probe,result.ingress.lease,1)
   check(scopes.proxy.id!=scopes.probe.id and
     scopes.proxy.path[0..^2]==scopes.probe.path[0..^2],
     "proxy.nft","private service cgroup transaction or identity differs")
@@ -2372,7 +2457,7 @@ proc privateStartupBatch*(candidate:CandidateGeneration; selected:EffectiveCandi
       check(ordinal<scopes.engines.len and ordinal<2046,"proxy.nft","missing engine scope")
       let scope=scopes.engines[ordinal]
       let role=if group.backend.driver==dkTproxy:"srtproxy" else:"srtunnel"
-      let predicate=privateNftScope(scope,ingress.lease,ordinal,role)
+      let predicate=privateNftScope(scope,result.ingress.lease,ordinal,role)
       check(scope.id notin scopeIds and scope.path.startsWith(transactionPrefix & "-"),
         "proxy.nft","duplicate or foreign engine scope")
       scopeIds.incl(scope.id)
@@ -2391,14 +2476,14 @@ proc privateStartupBatch*(candidate:CandidateGeneration; selected:EffectiveCandi
         "proxy.tunnel","ambiguous packet engine selection")
       packetChannels=group.channels
   if packetChannels!={}:
-    result.tunnelName=tunnelSlot(candidate.veth,slot,ingress.ipv4Ready,
-      ingress.ipv6Ready,ingress.applicationIpv6).name
-    check(safeLinkName(result.tunnelName) and result.tunnelName!=ingress.appName and
-      result.tunnelName!=ingress.uplinkName,"proxy.tunnel","invalid packet engine interface")
+    result.tunnelName=tunnelSlot(candidate.veth,slot,result.ingress.ipv4Ready,
+      result.ingress.ipv6Ready,result.ingress.applicationIpv6).name
+    check(safeLinkName(result.tunnelName) and result.tunnelName!=result.ingress.appName and
+      result.tunnelName!=result.ingress.uplinkName,"proxy.tunnel","invalid packet engine interface")
   result.startupProjection=privateStartupProjection(candidate,selected,projection,
-    ingress.ipv4Ready,ingress.ipv6Ready)
+    result.ingress.ipv4Ready,result.ingress.ipv6Ready)
   result.liveProxyProjection=proxyEgressProjection(compileCandidateProxyAcl(candidate,selected,projection,
-    ingress.ipv4Ready,ingress.ipv6Ready))
+    result.ingress.ipv4Ready,result.ingress.ipv6Ready))
   # The private E and H boundaries consume a single reservation.
   # Use the same typed transport ceilings at both boundaries. This
   # conservatively counts distinct E conntracks, including local SOCKS.
@@ -2408,20 +2493,20 @@ proc privateStartupBatch*(candidate:CandidateGeneration; selected:EffectiveCandi
   result.tcpFlowCeiling=limits.tcp
   result.udpFlowCeiling=limits.udp
   result.newPacketRate=budget[capNewSessions]
-  check(safeLinkName(ingress.appName) and safeLinkName(ingress.uplinkName) and
-    ingress.appName!=ingress.uplinkName and ingress.appIndex!=ingress.uplinkIndex,
+  check(safeLinkName(result.ingress.appName) and safeLinkName(result.ingress.uplinkName) and
+    result.ingress.appName!=result.ingress.uplinkName and result.ingress.appIndex!=result.ingress.uplinkIndex,
     "proxy.startup","invalid private interface identities")
   let table=" inet " & result.table & " "
   # The ordinary gate owns both E links and the local SOCKS lane.
   # Interception remains scoped to the A-facing ingress policy.
   # Startup membership never includes the application interface.
-  result.openGate="add element" & table & "admission { 1, " & $ingress.appIndex &
-    ", " & $ingress.uplinkIndex & " }\n"
+  result.openGate="add element" & table & "admission { 1, " & $result.ingress.appIndex &
+    ", " & $result.ingress.uplinkIndex & " }\n"
   result.stage.add("create set" & table & "startup_admission { type iface_index; }\n")
-  result.startupOpenGate="add element" & table & "startup_admission { 1, " & $ingress.uplinkIndex & " }\n"
+  result.startupOpenGate="add element" & table & "startup_admission { 1, " & $result.ingress.uplinkIndex & " }\n"
   result.startupCloseGate="flush set" & table & "startup_admission\n"
   result.stage.add("create set" & table & "service_admission { type iface_index; }\n")
-  result.serviceOpenGate="add element" & table & "service_admission { 1, " & $ingress.uplinkIndex & " }\n"
+  result.serviceOpenGate="add element" & table & "service_admission { 1, " & $result.ingress.uplinkIndex & " }\n"
   result.serviceCloseGate="flush set" & table & "service_admission\n"
   # Both disjoint service modes consume one E conntrack/rate partition.
   result.stage.add(privateRouterQuotaRules(result))
@@ -2429,9 +2514,9 @@ proc privateStartupBatch*(candidate:CandidateGeneration; selected:EffectiveCandi
   let input="add rule" & table & "route_input "
   let loOut="meta oif 1 oifname \"lo\" meta oif @startup_admission "
   let loIn="meta iif 1 iifname \"lo\" meta iif @startup_admission "
-  let liveUplinkOut="meta oif " & $ingress.uplinkIndex & " oifname \"" & ingress.uplinkName &
+  let liveUplinkOut="meta oif " & $result.ingress.uplinkIndex & " oifname \"" & result.ingress.uplinkName &
     "\" meta oif @service_admission "
-  let liveUplinkIn="meta iif " & $ingress.uplinkIndex & " iifname \"" & ingress.uplinkName &
+  let liveUplinkIn="meta iif " & $result.ingress.uplinkIndex & " iifname \"" & result.ingress.uplinkName &
     "\" meta iif @service_admission "
   let uplinkOut=liveUplinkOut.replace("@service_admission","@startup_admission")
   let uplinkIn=liveUplinkIn.replace("@service_admission","@startup_admission")
@@ -2496,74 +2581,82 @@ proc privateStartupBatch*(candidate:CandidateGeneration; selected:EffectiveCandi
       result.stage.add(input & loIn & proxyScope & udpRequest & "accept\n")
       result.stage.add(input & loIn & probeScope & udpReply & "accept\n")
       break
+  proc appendProxyEgress(stage:var string; cells:openArray[TupleCell];
+                         outputPrefix,inputPrefix,egressOut,egressIn,proxyScopePrefix:string;
+                         routerIpv4,routerIpv6:IpAddress; proxyUidVal:uint32; relatedErrors:bool) =
+    for ci in 0 ..< cells.len:
+      let v4=cells[ci].remote.address.family==IpAddressFamily.IPv4
+      let source=if v4:routerIpv4 else:routerIpv6
+      let ip=if v4:"ip" else:"ip6"
+      let proto=if cells[ci].protocol==fpTcp:"tcp" else:"udp"
+      check(validDispatchSource(source,cells[ci].remote.address.family) and cells[ci].endpoint==epNone,"proxy.startup","unqualified service tuple or router source")
+      let original="ct original " & ip & " saddr " & $source & " " & nftOutboundMatch(cells[ci],true) & " "
+      stage.add(outputPrefix & egressOut & proxyScopePrefix & "meta skuid " & $proxyUidVal & " " &
+        ip & " saddr " & $source & " ct direction original ct state { new, established } " &
+        original & nftOutboundMatch(cells[ci],false) & " jump startup_quota\n")
+      stage.add(inputPrefix & egressIn & proxyScopePrefix & ip & " daddr " & $source & " " & ip & " saddr " &
+        $cells[ci].remote.address & "/" & $cells[ci].remote.bits & " " & proto & " sport " & nftPortIntervals(cells[ci].ports) &
+        " ct direction reply ct state established " & original & "jump startup_quota\n")
+      if relatedErrors:
+        stage.add(inputPrefix & egressIn & nftRelatedReply(source,cells[ci]) & " jump startup_quota\n")
   for startup in [true,false]:
-    let scoped=if startup:result.startupProjection else:result.liveProxyProjection
     let egressOut=if startup:uplinkOut else:liveUplinkOut
     let egressIn=if startup:uplinkIn else:liveUplinkIn
-    for cell in scoped.cells:
-      let v4=cell.remote.address.family==IpAddressFamily.IPv4
-      let source=if v4:ingress.routerIpv4 else:ingress.routerIpv6
-      let ip=if v4:"ip" else:"ip6"
-      let proto=if cell.protocol==fpTcp:"tcp" else:"udp"
-      check(validDispatchSource(source,cell.remote.address.family) and cell.endpoint==epNone,"proxy.startup","unqualified service tuple or router source")
-      let original="ct original " & ip & " saddr " & $source & " " & nftOutboundMatch(cell,true) & " "
-      result.stage.add(output & egressOut & proxyScope & "meta skuid " & $proxyUid & " " &
-        ip & " saddr " & $source & " ct direction original ct state { new, established } " &
-        original & nftOutboundMatch(cell,false) & " jump startup_quota\n")
-      result.stage.add(input & egressIn & proxyScope & ip & " daddr " & $source & " " & ip & " saddr " &
-        $cell.remote.address & "/" & $cell.remote.bits & " " & proto & " sport " & nftPortIntervals(cell.ports) &
-        " ct direction reply ct state established " & original & "jump startup_quota\n")
-      if candidate.firewall.relatedErrors:
-        result.stage.add(input & egressIn & nftRelatedReply(source,cell) & " jump startup_quota\n")
-    if ingress.ipv6Ready:
+    if startup:
+      appendProxyEgress(result.stage,result.startupProjection.cells,output,input,egressOut,egressIn,
+        proxyScope,result.ingress.routerIpv4,result.ingress.routerIpv6,proxyUid,candidate.firewall.relatedErrors)
+    else:
+      appendProxyEgress(result.stage,result.liveProxyProjection.cells,output,input,egressOut,egressIn,
+        proxyScope,result.ingress.routerIpv4,result.ingress.routerIpv6,proxyUid,candidate.firewall.relatedErrors)
+    if result.ingress.ipv6Ready:
       check(candidate.firewall.neighborDiscovery,"proxy.startup","IPv6 neighbor policy unavailable")
-      let peer=ownedUlaPeer(ingress.routerIpv6)
-      for predicate in nftNeighborPeer(peer,ingress.routerIpv6):
+      let peer=ownedUlaPeer(result.ingress.routerIpv6)
+      for predicate in nftNeighborPeer(peer,result.ingress.routerIpv6):
         result.stage.add(input & egressIn & predicate & " accept\n")
-      for predicate in nftNeighborPeer(ingress.routerIpv6,peer):
+      for predicate in nftNeighborPeer(result.ingress.routerIpv6,peer):
         result.stage.add(output & egressOut & predicate & " accept\n")
   # Explicit direct channels and the managed DNS endpoint remain
   # separate from proxy egress. They traverse E unchanged; H alone
   # performs its authorized DNS translation and source NAT. No TPROXY
   # or TUN-selected cell can become an ordinary forwarding exception.
   let forward="add rule" & table & "route_forward "
-  let liveAppIn="meta iif " & $ingress.appIndex & " iifname \"" & ingress.appName &
+  let liveAppIn="meta iif " & $result.ingress.appIndex & " iifname \"" & result.ingress.appName &
     "\" meta iif @admission "
-  let liveAppOut="meta oif " & $ingress.appIndex & " oifname \"" & ingress.appName &
+  let liveAppOut="meta oif " & $result.ingress.appIndex & " oifname \"" & result.ingress.appName &
     "\" meta oif @admission "
   for status in ["snat","dnat","expected"]:
     result.stage.add(forward & "ct status " & status & " drop\n")
   var secondaryProtocols:set[WireProtocol]
-  for cell in projection.cells:
-    check(cell.protocol in {fpTcp,fpUdp},"proxy.forward","unsupported projected protocol")
-    let v4=cell.remote.address.family==IpAddressFamily.IPv4
-    if (v4 and not ingress.ipv4Ready) or (not v4 and not ingress.ipv6Ready):continue
+  for ci in 0 ..< projection.cells.len:
+    check(projection.cells[ci].protocol in {fpTcp,fpUdp},"proxy.forward","unsupported projected protocol")
+    let v4=projection.cells[ci].remote.address.family==IpAddressFamily.IPv4
+    if (v4 and not result.ingress.ipv4Ready) or (not v4 and not result.ingress.ipv6Ready):continue
     let ip=if v4:"ip" else:"ip6"
-    let proto=if cell.protocol==fpTcp:"tcp" else:"udp"
-    let channel=if cell.protocol==fpTcp:channelTcp else:channelUdp
-    let source=if v4:ingress.applicationIpv4 else:ingress.applicationIpv6
-    let dns=cell.endpoint==epManagedDns
+    let proto=if projection.cells[ci].protocol==fpTcp:"tcp" else:"udp"
+    let channel=if projection.cells[ci].protocol==fpTcp:channelTcp else:channelUdp
+    let source=if v4:result.ingress.applicationIpv4 else:result.ingress.applicationIpv6
+    let dns=projection.cells[ci].endpoint==epManagedDns
     var transparent,packet=false
     if dns:
       let secondary=selected.secondaryDns.protocols!={} and
-        $cell.remote.address==selected.secondaryDns.address
+        $projection.cells[ci].remote.address==selected.secondaryDns.address
       let address=if secondary:selected.secondaryDns.address else:selected.dnsAddress
       let allowed=if secondary:selected.secondaryDns.protocols else:selected.dnsProtocols
       let seen=if secondary:secondaryProtocols else:result.dnsProtocols
-      check((if v4: $cell.remote.address==candidate.dns.applicationAddress
-        else:ulaDnsMatches(source,cell.remote.address)) and
-        $cell.remote.address==address and (not secondary or (not v4 and selectedIpv4Dns(selected))) and
-        cell.remote.bits==(if v4:32 else:128) and
-        cell.ports == @[PortInterval(first:hostStubPort,last:hostStubPort)] and
-        cell.protocol in allowed and cell.protocol notin seen,
+      check((if v4: $projection.cells[ci].remote.address==candidate.dns.applicationAddress
+        else:ulaDnsMatches(source,projection.cells[ci].remote.address)) and
+        $projection.cells[ci].remote.address==address and (not secondary or (not v4 and selectedIpv4Dns(selected))) and
+        projection.cells[ci].remote.bits==(if v4:32 else:128) and
+        projection.cells[ci].ports == @[PortInterval(first:hostStubPort,last:hostStubPort)] and
+        projection.cells[ci].protocol in allowed and projection.cells[ci].protocol notin seen,
         "proxy.forward","invalid managed DNS forwarding tuple")
-      if secondary:secondaryProtocols.incl(cell.protocol)
-      else:result.dnsProtocols.incl(cell.protocol)
+      if secondary:secondaryProtocols.incl(projection.cells[ci].protocol)
+      else:result.dnsProtocols.incl(projection.cells[ci].protocol)
     else:
-      check(cell.endpoint==epNone and cell.zone in 0..<candidate.firewall.zones.len,
+      check(projection.cells[ci].endpoint==epNone and projection.cells[ci].zone in 0..<candidate.firewall.zones.len,
         "proxy.forward","unqualified projected endpoint or zone")
-      if candidate.firewall.zones[cell.zone].kind==zmNamespaceLoopback:continue
-      check(candidate.firewall.zones[cell.zone].kind!=zmOwnedEndpoint,
+      if candidate.firewall.zones[projection.cells[ci].zone].kind==zmNamespaceLoopback:continue
+      check(candidate.firewall.zones[projection.cells[ci].zone].kind!=zmOwnedEndpoint,
         "proxy.forward","unqualified owned endpoint")
       if not selected.transport.profile.channels[channel].enabled:continue
       case selected.transport.selectedBackends[channel].driver
@@ -2574,10 +2667,10 @@ proc privateStartupBatch*(candidate:CandidateGeneration; selected:EffectiveCandi
           "proxy.forward","unqualified packet engine")
         packet=true
       else:reject("proxy.forward","unselected private engine")
-    check(validDispatchSource(source,cell.remote.address.family),
+    check(validDispatchSource(source,projection.cells[ci].remote.address.family),
       "proxy.forward","unqualified application source")
     let original="ct original " & ip & " saddr " & $source & " " &
-      nftOutboundMatch(cell,true) & " "
+      nftOutboundMatch(projection.cells[ci],true) & " "
     let mask=candidate.veth.routing.mask
     if transparent:
       # Require the preceding successful transparent lookup and mark.
@@ -2589,12 +2682,12 @@ proc privateStartupBatch*(candidate:CandidateGeneration; selected:EffectiveCandi
         result.stage.add(input & liveAppIn & ip & " saddr " & $source &
           " ct direction original ct state { new, established } meta mark & 0x" &
           toHex(mask,8) & " == 0x" & toHex(mark,8) & " socket transparent 1 " &
-          engine.predicate & original & nftOutboundMatch(cell,false) & " jump startup_quota\n")
+          engine.predicate & original & nftOutboundMatch(projection.cells[ci],false) & " jump startup_quota\n")
         if candidate.firewall.establishedReplies:
           result.stage.add(output & liveAppOut & engine.predicate & "meta skuid " & $tproxyUid & " " &
             ip & " daddr " & $source & " ct direction reply ct state established ct status seen-reply " &
-            original & ip & " saddr " & $cell.remote.address & "/" & $cell.remote.bits & " " &
-            proto & " sport " & nftPortIntervals(cell.ports) & " jump startup_quota\n")
+            original & ip & " saddr " & $projection.cells[ci].remote.address & "/" & $projection.cells[ci].remote.bits & " " &
+            proto & " sport " & nftPortIntervals(projection.cells[ci].ports) & " jump startup_quota\n")
       continue
     if packet:
       # The ordinary gate will contain the exact independently claimed
@@ -2607,37 +2700,37 @@ proc privateStartupBatch*(candidate:CandidateGeneration; selected:EffectiveCandi
       result.stage.add(forward & liveAppIn & tunOut & ip & " saddr " & $source &
         " ct direction original ct state { new, established } meta mark & 0x" &
         toHex(mask,8) & " == 0x" & toHex(mark,8) & " " & original &
-        nftOutboundMatch(cell,false) & " jump startup_quota\n")
+        nftOutboundMatch(projection.cells[ci],false) & " jump startup_quota\n")
       if candidate.firewall.establishedReplies:
         result.stage.add(forward & tunIn & liveAppOut & ip & " daddr " & $source &
           " ct direction reply ct state established ct status seen-reply " & original &
-          ip & " saddr " & $cell.remote.address & "/" & $cell.remote.bits & " " &
-          proto & " sport " & nftPortIntervals(cell.ports) & " jump startup_quota\n")
+          ip & " saddr " & $projection.cells[ci].remote.address & "/" & $projection.cells[ci].remote.bits & " " &
+          proto & " sport " & nftPortIntervals(projection.cells[ci].ports) & " jump startup_quota\n")
       continue
     let mark=candidate.veth.routing.marks[rrDirect]
     check(mark!=0 and (mark and not mask)==0,"proxy.forward","invalid direct routing mark")
     result.stage.add(forward & liveAppIn & payloadUplinkOut & ip & " saddr " & $source &
       " ct direction original ct state { new, established } meta mark & 0x" &
       toHex(mask,8) & " == 0x" & toHex(mark,8) & " " & original &
-      nftOutboundMatch(cell,false) & " jump startup_quota\n")
+      nftOutboundMatch(projection.cells[ci],false) & " jump startup_quota\n")
     if dns or candidate.firewall.establishedReplies:
       result.stage.add(forward & payloadUplinkIn & liveAppOut & ip & " daddr " & $source &
         " ct direction reply ct state established ct status seen-reply " & original &
-        ip & " saddr " & $cell.remote.address & "/" & $cell.remote.bits & " " &
-        proto & " sport " & nftPortIntervals(cell.ports) & " jump startup_quota\n")
+        ip & " saddr " & $projection.cells[ci].remote.address & "/" & $projection.cells[ci].remote.bits & " " &
+        proto & " sport " & nftPortIntervals(projection.cells[ci].ports) & " jump startup_quota\n")
     if not dns and candidate.firewall.relatedErrors:
-      let related=nftRelatedReply(source,cell)
+      let related=nftRelatedReply(source,projection.cells[ci])
       result.stage.add(forward & payloadUplinkIn & liveAppOut & related & " jump startup_quota\n")
       result.stage.add(output & liveAppOut & related & " jump startup_quota\n")
   check(result.dnsProtocols==selected.dnsProtocols and secondaryProtocols==selected.secondaryDns.protocols,
     "proxy.forward","missing managed DNS forwarding family or protocol")
   if result.dnsProtocols!={}:result.dnsAddress=selected.dnsAddress
   result.secondaryDns=selected.secondaryDns
-  if ingress.ipv6Ready:
-    let peer=ownedUlaPeer(ingress.applicationIpv6)
-    for predicate in nftNeighborPeer(ingress.applicationIpv6,peer):
+  if result.ingress.ipv6Ready:
+    let peer=ownedUlaPeer(result.ingress.applicationIpv6)
+    for predicate in nftNeighborPeer(result.ingress.applicationIpv6,peer):
       result.stage.add(input & liveAppIn & predicate & " accept\n")
-    for predicate in nftNeighborPeer(peer,ingress.applicationIpv6):
+    for predicate in nftNeighborPeer(peer,result.ingress.applicationIpv6):
       result.stage.add(output & liveAppOut & predicate & " accept\n")
   result.stage.add(forward & "counter drop\n")
   check(result.stage.len<=65536,"proxy.startup","startup and live policy exceeds bounded nft batch")
@@ -2683,22 +2776,26 @@ proc privateStartupPolicySelfTest*():bool =
     interceptOnly:true,openGate:"application-gate",closeGate:"closed-gate",
     ingress:RoutedIngress(lease:42,appIndex:12,uplinkIndex:7,appName:"ae1",uplinkName:"eh1",
       ipv4Ready:true,applicationIpv4:parseIpAddress("10.4.0.2"),routerIpv4:parseIpAddress("10.2.0.2")))
-  let projection=OutboundProjection(compiled:true,cells: @[broad])
+  let projection=OutboundProjection(compiled:true,cells: @[cloneTupleCell(broad)])
   # Scoped lookup must feed the exact production startup ACL. Selecting
   # a different policy may not borrow a valid target from another row.
   block:
-    var scoped=candidate
-    scoped.proxy.qualificationTargets= @[]
-    scoped.proxy.qualificationTargetsByPolicy=initTable[string,seq[ProxyTestTarget]]()
-    scoped.proxy.qualificationTargetsByPolicy["browser"]= @[ProxyTestTarget(address:ip4,channel:channelTcp,port:443)]
-    scoped.proxy.qualificationTargetsByPolicy["remote_access"]= @[ProxyTestTarget(address:ip4,channel:channelTcp,port:3389)]
+    var savedTargets = move(candidate.proxy.qualificationTargets)
+    var savedByPolicy = move(candidate.proxy.qualificationTargetsByPolicy)
+    defer:
+      candidate.proxy.qualificationTargets = move(savedTargets)
+      candidate.proxy.qualificationTargetsByPolicy = move(savedByPolicy)
+    candidate.proxy.qualificationTargets= @[]
+    candidate.proxy.qualificationTargetsByPolicy=initTable[string,seq[ProxyTestTarget]]()
+    candidate.proxy.qualificationTargetsByPolicy["browser"]= @[ProxyTestTarget(address:ip4,channel:channelTcp,port:443)]
+    candidate.proxy.qualificationTargetsByPolicy["remote_access"]= @[ProxyTestTarget(address:ip4,channel:channelTcp,port:3389)]
     var scopedSelection=selected
     scopedSelection.transport.profile.firewall="remote_access"
-    let startup=privateStartupProjection(scoped,scopedSelection,projection,true,false)
+    let startup=privateStartupProjection(candidate,scopedSelection,projection,true,false)
     if startup.cells.len!=1 or startup.cells[0].ports != @[PortInterval(first:3389,last:3389)]:return false
     scopedSelection.transport.profile.firewall="unknown"
     try:
-      discard privateStartupProjection(scoped,scopedSelection,projection,true,false)
+      discard privateStartupProjection(candidate,scopedSelection,projection,true,false)
       return false
     except ValueError:discard
   let prefixPath="system.slice/app-veth.service/mn-" & repeat('b',32) & "-42-srproxy-"
@@ -2707,7 +2804,7 @@ proc privateStartupPolicySelfTest*():bool =
     probe:PrivateNftCgroupScope(path:prefixPath & "1",id:202),
     engines: @[PrivateNftCgroupScope(path:enginePath,id:203)])
   let engineMatch=privateNftScope(scopes.engines[0],42,0,"srtproxy")
-  let staged=privateStartupBatch(candidate,selected,projection,base,budget,101,102,103,104,scopes)
+  let staged=privateStartupBatch(candidate,selected,projection,cloneRoutedFirewallBatch(base),budget,101,102,103,104,scopes)
   if not staged.startupOnly or
       staged.openGate!="add element inet mn_e_42 admission { 1, 12, 7 }\n" or
       staged.closeGate!=base.closeGate or
@@ -2749,13 +2846,13 @@ proc privateStartupPolicySelfTest*():bool =
   var invalidScopes=scopes
   invalidScopes.probe.id=scopes.proxy.id
   try:
-    discard privateStartupBatch(candidate,selected,projection,base,budget,101,102,103,104,invalidScopes)
+    discard privateStartupBatch(candidate,selected,projection,cloneRoutedFirewallBatch(base),budget,101,102,103,104,invalidScopes)
     return false
   except ValueError:discard
   invalidScopes=scopes
   invalidScopes.engines= @[PrivateNftCgroupScope(path:enginePath,id:201)]
   try:
-    discard privateStartupBatch(candidate,selected,projection,base,budget,101,102,103,104,invalidScopes)
+    discard privateStartupBatch(candidate,selected,projection,cloneRoutedFirewallBatch(base),budget,101,102,103,104,invalidScopes)
     return false
   except ValueError:discard
   var parallel=selected
@@ -2764,7 +2861,7 @@ proc privateStartupPolicySelfTest*():bool =
   var parallelScopes=scopes
   parallelScopes.engines= scopes.engines & @[PrivateNftCgroupScope(
     path:enginePath[0..^2] & "1",id:204)]
-  let parallelBatch=privateStartupBatch(candidate,parallel,projection,base,budget,101,102,103,104,parallelScopes)
+  let parallelBatch=privateStartupBatch(candidate,parallel,projection,cloneRoutedFirewallBatch(base),budget,101,102,103,104,parallelScopes)
   let secondMatch=privateNftScope(parallelScopes.engines[1],42,1,"srtproxy")
   if parallelBatch.stage.count("socket transparent 1 ")!=2 or
       ("socket transparent 1 " & secondMatch) notin parallelBatch.stage:return false
@@ -2782,7 +2879,7 @@ proc privateStartupPolicySelfTest*():bool =
   let dns4=TupleCell(remote:Cidr(address:parseIpAddress(mixed.dnsAddress),bits:32),
     protocol:fpTcp,zone:0,endpoint:epManagedDns,ports: @[PortInterval(first:53,last:53)])
   let mixedBatch=privateStartupBatch(candidate,mixed,OutboundProjection(compiled:true,
-    cells: @[broad,direct,dns4]),base,budget,101,102,103,104,scopes)
+    cells: @[cloneTupleCell(broad),cloneTupleCell(direct),cloneTupleCell(dns4)]),cloneRoutedFirewallBatch(base),budget,101,102,103,104,scopes)
   if mixedBatch.dnsProtocols!={fpTcp} or mixedBatch.dnsAddress!=mixed.dnsAddress:return false
   var forwards=0
   for line in mixedBatch.stage.splitLines:
@@ -2797,7 +2894,7 @@ proc privateStartupPolicySelfTest*():bool =
   selected.transport.profile.channels[channelTcp].enabled=false
   selected.transport.profile.channels[channelUdp].enabled=true
   selected.transport.selectedBackends[channelUdp].driver=dkTproxy
-  var only6=base
+  var only6=cloneRoutedFirewallBatch(base)
   only6.ingress.ipv4Ready=false
   only6.ingress.ipv6Ready=true
   only6.ingress.routerIpv6=parseIpAddress("fd12:3456:789a::2")
@@ -2805,7 +2902,7 @@ proc privateStartupPolicySelfTest*():bool =
   let v6=OutboundProjection(compiled:true,cells: @[
     TupleCell(remote:Cidr(address:ip6,bits:128),protocol:fpUdp,zone:1,
       ports: @[PortInterval(first:4444,last:4444)])])
-  let staged6=privateStartupBatch(candidate,selected,v6,only6,budget,101,102,103,104,scopes)
+  let staged6=privateStartupBatch(candidate,selected,v6,cloneRoutedFirewallBatch(only6),budget,101,102,103,104,scopes)
   if "ip6 saddr fd12:3456:789a::2" notin staged6.stage or
       "tcp dport 3129" notin staged6.stage or
       "udp sport 1-65535 udp dport 1-65535 ct direction original ct state { new, established } jump startup_quota" notin staged6.stage or
@@ -2822,15 +2919,18 @@ proc privateStartupPolicySelfTest*():bool =
   var packet=selected
   packet.transport.groups[0].backend.driver=dkTunnel
   packet.transport.selectedBackends[channelUdp].driver=dkTunnel
-  candidate.veth=VethCatalog(maxLeases:1,transitPrefix:"mn",hostPrefix:"mv",
-    peerSuffix:"e",tunnelPrefix:"mt",routing:candidate.veth.routing)
+  candidate.veth.maxLeases=1
+  candidate.veth.transitPrefix="mn"
+  candidate.veth.hostPrefix="mv"
+  candidate.veth.peerSuffix="e"
+  candidate.veth.tunnelPrefix="mt"
   candidate.veth.routing.marks[rrPacket]=0x00020000'u32
   let prefix=parseUlaPrefix("fd123456789a\n")
-  var packetBase=only6
+  var packetBase=cloneRoutedFirewallBatch(only6)
   packetBase.ingress.applicationIpv6=ulaSlot(candidate.veth,prefix,usTransit,0).application
   # The same two independently owned resolver families must remain on
   # E's marked direct forwarding path, even when UDP is intercepted.
-  var dualBase=packetBase
+  var dualBase=cloneRoutedFirewallBatch(packetBase)
   dualBase.ingress.ipv4Ready=true
   dualBase.ingress.applicationIpv4=base.ingress.applicationIpv4
   dualBase.ingress.routerIpv4=base.ingress.routerIpv4
@@ -2840,26 +2940,26 @@ proc privateStartupPolicySelfTest*():bool =
   dualSelected.dnsProtocols={fpTcp}
   dualSelected.dnsPort=1054
   dualSelected.secondaryDns=WorkloadDnsGrant(address: $ulaDnsAddress(prefix),port:1054,protocols:{fpTcp})
-  var dns6=dns4
+  var dns6=cloneTupleCell(dns4)
   dns6.remote=Cidr(address:ulaDnsAddress(prefix),bits:128)
   let udp4=TupleCell(remote:Cidr(address:ip4,bits:32),protocol:fpUdp,zone:1,
     ports: @[PortInterval(first:4444,last:4444)])
-  let bothProjection=OutboundProjection(compiled:true,cells: @[udp4,v6.cells[0],dns4,dns6])
+  let bothProjection=OutboundProjection(compiled:true,cells: @[cloneTupleCell(udp4),cloneTupleCell(v6.cells[0]),cloneTupleCell(dns4),cloneTupleCell(dns6)])
   candidate.proxy.qualificationTargets.add(ProxyTestTarget(address:ip4,channel:channelUdp,port:4444))
-  let bothBatch=privateStartupBatch(candidate,dualSelected,bothProjection,dualBase,budget,101,102,103,104,scopes)
+  let bothBatch=privateStartupBatch(candidate,dualSelected,bothProjection,cloneRoutedFirewallBatch(dualBase),budget,101,102,103,104,scopes)
   if bothBatch.dnsProtocols!=dualSelected.dnsProtocols or bothBatch.secondaryDns!=dualSelected.secondaryDns or
       ("ip6 saddr " & dualSelected.secondaryDns.address & "/128 tcp sport 53 jump startup_quota") notin bothBatch.stage or
       "ip saddr 10.203.0.1/32 tcp sport 53 jump startup_quota" notin bothBatch.stage:return false
   try:
     discard privateStartupBatch(candidate,dualSelected,OutboundProjection(compiled:true,
-      cells: @[udp4,v6.cells[0],dns4]),dualBase,budget,101,102,103,104,scopes)
+      cells: @[cloneTupleCell(udp4),cloneTupleCell(v6.cells[0]),cloneTupleCell(dns4)]),move(dualBase),budget,101,102,103,104,scopes)
     return false
   except ValueError:discard
   candidate.proxy.qualificationTargets.setLen(candidate.proxy.qualificationTargets.len-1)
   var packetScopes=scopes
   packetScopes.engines= @[PrivateNftCgroupScope(path:enginePath.replace("-srtproxy-","-srtunnel-"),id:205)]
   let tunnelMatch=privateNftScope(packetScopes.engines[0],42,0,"srtunnel")
-  let packetBatch=privateStartupBatch(candidate,packet,v6,packetBase,budget,101,102,103,104,packetScopes,0)
+  let packetBatch=privateStartupBatch(candidate,packet,v6,move(packetBase),budget,101,102,103,104,packetScopes,0)
   if packetBatch.tunnelName!="mt0" or
       "oifname \"mt0\" meta oif @admission" notin packetBatch.stage or
       "iifname \"mt0\" meta iif @admission" notin packetBatch.stage or

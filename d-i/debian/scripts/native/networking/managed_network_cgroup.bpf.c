@@ -82,8 +82,10 @@ static __always_inline struct mn_socket_cap *socket_cap(__u64 id,const struct mn
        !same_scope(q->scope,o->scope))return 0;
     return q;
 }
-static __always_inline const struct mn_owner *owner(__u64 id)
+static __always_inline const struct mn_owner *owner_with_cap(__u64 id,
+                                                             struct mn_socket_cap **cap_out)
 {
+    if(cap_out)*cap_out=0;
     if(!id)return 0;
     const struct mn_owner *o=bpf_map_lookup_elem(&mn_owners,&id);
     if(!o||o->open!=1)return 0;
@@ -94,8 +96,13 @@ static __always_inline const struct mn_owner *owner(__u64 id)
         if(!o->rx_bytes||!o->tx_bytes||!o->rx_packets||!o->tx_packets||!o->connect_rate)return 0;
         struct mn_socket_cap *q=socket_cap(id,o);
         if(!q||mn_socket_fault(q->fault,o)||(!o->socket_limit&&q->live))return 0;
+        if(cap_out)*cap_out=q;
     }
     return o;
+}
+static __always_inline const struct mn_owner *owner(__u64 id)
+{
+    return owner_with_cap(id,0);
 }
 static __always_inline int socket_owned(const struct mn_owner *o,__u64 id,
                                         __u64 cookie,__u32 family,__u32 protocol)
@@ -634,7 +641,8 @@ static __always_inline int tune(struct bpf_sock_addr *ctx,const struct mn_owner 
 static __always_inline int address_check(struct bpf_sock_addr *ctx,int v6,int connecting)
 {
     __u64 id=bpf_get_current_cgroup_id();
-    const struct mn_owner *o=owner(id);
+    struct mn_socket_cap *q=0;
+    const struct mn_owner *o=owner_with_cap(id,&q);
     if(!o||!private_socket_family_allowed(o,ctx->family,ctx->protocol)||
        ctx->user_port>65535||
        (mn_socket_metered(o,ctx->protocol)&&!socket_owned(o,id,bpf_get_socket_cookie(ctx),ctx->family,ctx->protocol)))return 0;
@@ -663,7 +671,6 @@ static __always_inline int address_check(struct bpf_sock_addr *ctx,int v6,int co
         /* Count private connect attempts even when the subsequent ACL
          * denies them. This is separate from conntrack admission. */
         if(connecting) {
-            struct mn_socket_cap *q=socket_cap(id,o);
             if(!q||mn_socket_fault(q->fault,o)||!rate_take(&q->connect_at,bpf_ktime_get_ns(),1,o->connect_rate))return 0;
         }
         if(family==MN_INET&&private_loopback4(address)) {
@@ -773,7 +780,6 @@ static __always_inline int address_check(struct bpf_sock_addr *ctx,int v6,int co
     if(!tuple_lane(o,family,ctx->protocol,address,(__be16)ctx->user_port,0))return 0;
     if(connecting) {
         if(o->socket_limit) {
-            struct mn_socket_cap *q=socket_cap(id,o);
             if(!q||mn_socket_fault(q->fault,o)||!rate_take(&q->connect_at,bpf_ktime_get_ns(),1,o->connect_rate))return 0;
         }
         return tune(ctx,o,id);
@@ -785,7 +791,8 @@ SEC("cgroup/sock_create")
 int mn_create(struct bpf_sock *sk)
 {
     __u64 id=bpf_get_current_cgroup_id();
-    const struct mn_owner *o=owner(id);
+    struct mn_socket_cap *q=0;
+    const struct mn_owner *o=owner_with_cap(id,&q);
     if(!o||!private_socket_family_allowed(o,sk->family,sk->protocol)||
        !((sk->protocol==IPPROTO_TCP&&sk->type==MN_STREAM)||
          (sk->protocol==IPPROTO_UDP&&sk->type==MN_DGRAM)||
@@ -793,7 +800,6 @@ int mn_create(struct bpf_sock *sk)
           ((sk->family==MN_INET&&sk->protocol==IPPROTO_ICMP)||
            (sk->family==MN_INET6&&sk->protocol==IPPROTO_ICMPV6)))))return 0;
     if(!mn_socket_metered(o,sk->protocol))return 1;
-    struct mn_socket_cap *q=socket_cap(id,o);
     __u64 cookie=bpf_get_socket_cookie(sk);
     if(!q||mn_socket_fault(q->fault,o)||!cookie)return 0;
     struct mn_socket_id row;
@@ -1218,6 +1224,7 @@ static __always_inline int quoted_socket_addresses(struct __sk_buff *skb,__u8 fa
                      !(peer[0]||peer[1]||peer[2]||peer[3]);
 }
 static __always_inline int related_transport_error(struct __sk_buff *skb,const struct mn_owner *o,
+                                                     struct mn_socket_cap *q,
                                                      __u64 id,__u8 family,__u32 offset,
                                                      const __u8 local[16],__u32 packet_bytes,int ingress)
 {
@@ -1270,7 +1277,6 @@ static __always_inline int related_transport_error(struct __sk_buff *skb,const s
        (row->family!=family&&!(row->family==MN_INET6&&family==MN_INET)))return 0;
     /* The related-error lane describes an outbound parent. An explicit
      * inbound listener has no such proof; do not infer it from the quote. */
-    struct mn_socket_cap *q=socket_cap(id,o);
     if(!q||mn_socket_fault(q->fault,o))return 0;
     __u64 now=bpf_ktime_get_ns();
     return rate_take(&q->rx_packets_at,now,1,o->rx_packets)&&
@@ -1375,10 +1381,9 @@ static __always_inline int private_packet_allowed(struct __sk_buff *skb,
              private_peer_tuple(skb,cookie,family,proto,local,address,local_port,remote_port));
 }
 static __always_inline int transport_packet_rate(struct __sk_buff *skb,
-    const struct mn_owner *o,__u64 id,__u8 proto,__u32 offset,int ingress)
+    const struct mn_owner *o,struct mn_socket_cap *q,__u8 proto,__u32 offset,int ingress)
 {
     if(!o->socket_limit&&!o->connect_rate)return 1; /* non-metered infrastructure */
-    struct mn_socket_cap *q=socket_cap(id,o);
     if(!q||mn_socket_fault(q->fault,o))return 0;
     /* Count logical segments, not aggregate skb objects. Include repeated
      * L3/L4 headers; these are cgroup-boundary bytes, not Ethernet wire bytes. */
@@ -1405,7 +1410,8 @@ static __always_inline int transport_packet_rate(struct __sk_buff *skb,
 static __always_inline int packet(struct __sk_buff *skb,int ingress)
 {
     __u64 id=bpf_skb_cgroup_id(skb);
-    const struct mn_owner *o=owner(id);
+    struct mn_socket_cap *q=0;
+    const struct mn_owner *o=owner_with_cap(id,&q);
     if(!o)return 0;
     __u8 address[16]={},local[16]={};
     __u8 family=0,proto=0,version=0;
@@ -1441,7 +1447,7 @@ static __always_inline int packet(struct __sk_buff *skb,int ingress)
     } else return 0;
     if((family==MN_INET&&proto==IPPROTO_ICMP)||
        (family==MN_INET6&&proto==IPPROTO_ICMPV6)) {
-        if(related_transport_error(skb,o,id,family,offset,local,packet_bytes,ingress))return 1;
+        if(related_transport_error(skb,o,q,id,family,offset,local,packet_bytes,ingress))return 1;
         if(!(o->related_errors&MN_GENERAL_ICMP)||!(o->channels&4))return 0;
         __u8 hdr[2]={};
         if(bpf_skb_load_bytes(skb,offset,hdr,sizeof(hdr)))return 0;
@@ -1451,7 +1457,7 @@ static __always_inline int packet(struct __sk_buff *skb,int ingress)
         __be16 type_code=bpf_htons(encoded);
         __u8 icmp_lane=ingress?MN_SERVICE_REPLY_LANE:0;
         if(!tuple_lane(o,family,proto,address,type_code,icmp_lane))return 0;
-        return transport_packet_rate(skb,o,id,proto,offset,ingress);
+        return transport_packet_rate(skb,o,q,proto,offset,ingress);
     }
     /* Other control, unsupported extension and fragment headers remain
      * closed. No general ICMP permission is inferred from this grant. */
@@ -1476,7 +1482,6 @@ static __always_inline int packet(struct __sk_buff *skb,int ingress)
              * them strictly onto the inbound TCP listener peer lane only
              * when this cgroup already published a verified TCP listener bind. */
             if(proto!=IPPROTO_TCP||!(o->related_errors&MN_HOST_TCP_LISTENERS))return 0;
-            struct mn_socket_cap *q=socket_cap(id,o);
             __u32 used=family==MN_INET?MN_SOCKET_TCP_LISTENER4_USED:MN_SOCKET_TCP_LISTENER6_USED;
             if(!q||mn_socket_fault(q->fault,o)||!(q->fault&used))return 0;
             listener_bound=1;
@@ -1507,7 +1512,7 @@ static __always_inline int packet(struct __sk_buff *skb,int ingress)
     if(role) {
         if(!private_packet_allowed(skb,o,id,role,family,proto,local,address,
             ports[ingress?1:0],ports[ingress?0:1],ingress))return 0;
-        return transport_packet_rate(skb,o,id,proto,offset,ingress);
+        return transport_packet_rate(skb,o,q,proto,offset,ingress);
     }
     if(dns_listener(o,family,proto,local,ports[ingress?1:0]))
         return dns_listener_packet(skb,o,family,proto,local,address,
@@ -1532,7 +1537,7 @@ static __always_inline int packet(struct __sk_buff *skb,int ingress)
            listener_bind(o,family,proto,local,ports[ingress?1:0]))return 0;
         if(!tuple_lane(o,family,proto,address,ports[ingress?0:1],lane))return 0;
     }
-    return transport_packet_rate(skb,o,id,proto,offset,ingress);
+    return transport_packet_rate(skb,o,q,proto,offset,ingress);
 }
 SEC("cgroup_skb/ingress")
 int mn_ingress(struct __sk_buff *skb){return packet(skb,1);}

@@ -152,7 +152,7 @@ static int os_write(int runtime,int state,int lock,const char *name,
     char tmp[64];
     unsigned char random[16];
     if (getrandom(random,sizeof random,GRND_NONBLOCK)!=(ssize_t)sizeof random) return -1;
-    strcpy(tmp,".output.");
+    memcpy(tmp,".output.",9);
     for (size_t i=0;i<sizeof random;i++)
         snprintf(tmp+8+2*i,3,"%02x",(unsigned)random[i]);
     int fd=openat(state,tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);

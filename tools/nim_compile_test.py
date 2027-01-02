@@ -940,13 +940,22 @@ def publish_matrix_report(root: Path, data: dict, *, final=False) -> None:
               and (origin in ('nim-library', 'nim-generated-c')
                    or category in UPSTREAM_NIM_C_WARNINGS)):
             actionable_summary['upstream_nim_codegen_warnings'] += 1
+    expected_lua = len(data.get('expected_lua_sources', []))
+    lua_rows = data.get('lua_results', [])
+    lua_passed = sum(row.get('status') == 'passed' for row in lua_rows)
+    if data.get('lua_requested') is False or (expected_lua == 0 and not lua_rows):
+        lua_validation = 'skipped (--lua not passed)'
+    else:
+        lua_validation = f'{lua_passed}/{expected_lua} passed'
+    data['lua_validation'] = lua_validation
     data['summary'] = dict(expected=expected, attempted=len(rows),
                            passed=sum(row['status'] == 'passed' for row in rows),
                            failed=sum(row['status'] == 'failed' for row in rows),
                            outcome_unknown=sum(row['status'] == 'outcome-unknown' for row in rows),
                            unattempted=max(0, expected-len(rows)), diagnostics=counts,
                            diagnostics_by_origin=origins, warning_categories=warning_categories,
-                           actionable_summary=actionable_summary)
+                           actionable_summary=actionable_summary,
+                           lua_validation=lua_validation)
     # Binary admission and diagnostic policy are independent outcomes.
     # A successful ELF is not a compilation failure when strict mode rejects
     # a warning. A nonzero compiler exit remains a failure in every mode.
@@ -1012,9 +1021,10 @@ def publish_matrix_report(root: Path, data: dict, *, final=False) -> None:
                         emit(detail)
 
             emit('Native Nim / LuaJIT compilation report')
-            for key in ('status', 'compilation_status', 'diagnostic_status', 'scope',
-                        'suite', 'host_suite_codename', 'profile', 'architecture', 'source_fingerprint',
-                        'setup_stage', 'hide_gcc_warnings', 'reason', 'failure_source'):
+            for key in ('status', 'compilation_status', 'diagnostic_status', 'lua_validation',
+                        'scope', 'suite', 'host_suite_codename', 'profile', 'architecture',
+                        'source_fingerprint', 'setup_stage', 'hide_gcc_warnings',
+                        'reason', 'failure_source'):
                 if key in data:
                     emit(f'{key}: {data[key]}')
             emit('Summary: ' + json.dumps(data['summary'], sort_keys=True))
@@ -1139,7 +1149,11 @@ def dependencies(recipe: bytes, suite: str) -> list[str]:
         raise ValueError('unmapped Debian build dependencies: ' + ', '.join(sorted(missing)))
     packages = CORE_PACKAGES | {package_map[name] for name in names}
     if 'libbpf' in names:
-        packages.update(('clang-21/trixie-backports' if suite == 'trixie' else 'clang-21', 'libelf-dev'))
+        packages.update((
+            'clang-21/trixie-backports' if suite == 'trixie' else 'clang-21',
+            'llvm-21/trixie-backports' if suite == 'trixie' else 'llvm-21',
+            'libelf-dev',
+        ))
     # Match the installer's package-specific backports policy for Nim only.
     packages.add('nim/trixie-backports' if suite == 'trixie' else 'nim')
     return sorted(packages)
@@ -1671,8 +1685,8 @@ Path('policy-validation.json').write_text(json.dumps({
 
 
 def lua_members(source: dict[str, bytes]) -> list[str]:
-    # Scoped to installer/native LuaJIT consumers; WirePlumber scripts (e.g.
-    # p15s-speaker-profile.lua) execute in WirePlumber's Lua 5.4 runtime.
+    # Scoped to installer/native LuaJIT consumers (50 files); Neovim init.lua.tmpl
+    # and WirePlumber's Lua 5.4 p15s-speaker-profile.lua are intentionally excluded.
     webapps_lua = 'hooks/target/etc/labwc/web-apps/'
     managed_net_lua = 'hooks/target/etc/labwc/managed-network/'
     required = {APPLICATION_PROFILES, APPLICATION_POLICY, APPLICATION_GENERATOR,
@@ -1759,6 +1773,7 @@ def run_matrix(root: Path, source: dict, values: dict, fingerprint: str,
               'profile_is_host_detection': False,
               'source_fingerprint': fingerprint, 'expected_owners': owners,
               'build_packages': packages, 'results': [], 'lua_results': [],
+              'lua_requested': bool(args.lua),
               'expected_lua_sources': lua_members(source) if args.lua else [],
               'contract_variants': args.contract_variants, 'strict_diagnostics': args.strict_diagnostics,
               'verbose': args.verbose, 'hide_gcc_warnings': args.hide_gcc_warnings,
@@ -1778,6 +1793,8 @@ def run_matrix(root: Path, source: dict, values: dict, fingerprint: str,
     toolchain_tools = ['nim', 'gcc', 'pkg-config', 'ld', 'luajit']
     if 'managed-veth-broker' in owners:
         toolchain_tools.append('clang-21')
+        if Path('/usr/bin/llvm-strip-21').is_file():
+            toolchain_tools.append('llvm-strip-21')
     for tool in toolchain_tools:
         log = root / (tool + '.version.log')
         try:
@@ -1938,6 +1955,8 @@ def run_matrix(root: Path, source: dict, values: dict, fingerprint: str,
         print('All selected targets compiled; diagnostic or evidence acceptance failed.', flush=True)
     if args.lua:
         print(f'{lua_passed}/{len(result["expected_lua_sources"])} Lua/policy inputs validated successfully', flush=True)
+    else:
+        print(f"Lua validation: {result['lua_validation']}", flush=True)
     counts = result['summary']['diagnostics']
     print('Diagnostics: ' + ', '.join(f'{count} {level}s' for level, count in counts.items()), flush=True)
     for origin, levels in result['summary']['diagnostics_by_origin'].items():

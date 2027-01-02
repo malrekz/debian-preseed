@@ -32,7 +32,7 @@ LOCAL_CACHE_BUDGET = 256 * 1024 * 1024
 LOCAL_CACHE_ENTRIES = 128
 # Bump when an existing binary no longer satisfies the fresh-build admission
 # contract, even if its sources and compiler arguments have not changed.
-CACHE_ADMISSION_REVISION = b'native-owner-admission-v2'
+CACHE_ADMISSION_REVISION = b'native-owner-admission-v3'
 CACHE_ROOT = Path('__INSTALLER_PATH_DIR_VAR_LIB__/installer-native-cache-v1')
 HEX = re.compile(r'[0-9a-f]{64}')
 
@@ -1230,6 +1230,32 @@ def native_tuning(work):
     return _native_tuning_cached(work, portable)
 
 
+@functools.lru_cache(maxsize=4)
+def _native_gcc_hardening_cached(probe_cwd, use_work_env, work):
+    """Probe GCC 15+ hardening flags; safely omit on Debian Trixie GCC 14."""
+    probe_env = environment(work) if use_work_env else {
+        'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'LANG': 'C',
+    }
+    try:
+        subprocess.run(
+            ['/usr/bin/gcc', '-fzero-init-padding-bits=unions',
+             '-x', 'c', '-c', '-o', '/dev/null', '-'],
+            input=b'', stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            cwd=probe_cwd, env=probe_env, timeout=10, check=True,
+        )
+        return ('-fzero-init-padding-bits=unions',)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ()
+
+
+def native_gcc_hardening(work):
+    """Return compiler-supported GCC hardening flags (resilient to fixture paths)."""
+    work_path = Path(work) if work is not None else None
+    probe_cwd = str(work_path) if work_path is not None and work_path.is_dir() else '/'
+    use_work_env = work_path is not None and (work_path / 'tmp').is_dir()
+    return _native_gcc_hardening_cached(probe_cwd, use_work_env, work_path if use_work_env else None)
+
+
 CONTRACT_TEST_DEFINES = {'waybar-status': '-d:waybarStatusContractTest',
     'waybar-state': '-d:waybarStateContractTest',
     'waybar-state-writer': '-d:waybarStateWriterContractTest',
@@ -1317,6 +1343,7 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
         raise ValueError('invalid Help audit compiler request')
     executable = work / ('library-audit' if help_audit else 'contract-test' if test else 'release')
     tuning, _ = native_tuning(work)
+    gcc_hardening = native_gcc_hardening(work)
     # GCC treats both existing GNU feature flag spellings identically.
     # Preserve the owner argv/cache identity. Nim 2.4.x's threaded runtime
     # emits a second, empty definition after nimbase.h; that upstream warning
@@ -1326,6 +1353,11 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
     # never install Nim's pre-main signal() crash/Ctrl-C wrapper. Use glibc's
     # hardened malloc/free directly under --mm:arc so freed pages return to the
     # OS cleanly and long-running daemons avoid Nim's internal slab allocator.
+    # Omit --panics:on: Nim 2.4.4 --mm:arc (--exceptions:goto) with --panics:on
+    # omits caller nimErr_ guards while still jumping to BeforeRet_ with an
+    # uninitialized C 'result', producing 185+ GCC 16 -Wmaybe-uninitialized
+    # warnings; unhandled Defects already terminate immediately since zero
+    # native sources catch Defect/Exception/bare except.
     command = ['/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on', '--skipParentCfg:on',
                '--skipProjCfg:on', '--noNimblePath', '--mm:arc',
                '--threads:on' if kind in ('help-gtk', 'webapp-manager') and not help_audit else '--threads:off',
@@ -1333,7 +1365,8 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
                '--opt:speed', '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                '--assertions:on', '--stackTrace:off', '--lineTrace:off',
                '--parallelBuild:' + str(jobs), '--passC:' + gnu_feature,
-               '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=2',
+               '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3',
+               '--passC:-fstack-clash-protection', '--passC:-fno-omit-frame-pointer',
                '--passC:-ffunction-sections', '--passC:-fdata-sections',
                '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                '--passL:-Wl,--gc-sections',
@@ -1347,6 +1380,9 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
         command.extend(['--errorMax:0', '--warnings:on', '--hints:on', '--colors:off',
                         '--lineDir:on', '--gcc.exe:' + driver, '--gcc.linkerexe:' + driver])
     command.extend('--passC:' + flag for flag in tuning)
+    command.extend('--passC:' + flag for flag in gcc_hardening)
+    if platform.machine() in ('x86_64', 'amd64'):
+        command.append('--passC:-fcf-protection=full')
     if kind in ('timeshift-retention', 'output-topology'):
         prefix = {'timeshift-retention': 'TimeshiftNative', 'output-topology': 'OutputTopology'}[kind]
         command += ['--app:lib', '--noMain:on', '--nimMainPrefix:' + prefix]
@@ -1354,6 +1390,13 @@ def compile_command(work, kind, jobs, test=False, help_audit=False):
         command += ['--passC:-fPIE', '--passL:-pie']
         if platform.machine() in ('x86_64', 'amd64'):
             command.append('--passC:-fno-plt')
+    if not test and not help_audit:
+        if kind in ('timeshift-retention', 'output-topology'):
+            command.append('--passL:-Wl,--strip-debug')
+        else:
+            command.append('--passL:-Wl,-s')
+    if not help_audit and os.environ.get('NATIVE_LTO', '').strip() == '1':
+        command.append('-d:lto')
     for query, prefix in (('--cflags', '--passC:'), ('--libs', '--passL:')):
         extend_pkgconfig_flags(command, native_pkgconfig(work, kind, query), prefix)
     if kind in ('tomat-surface', 'tomat-config', 'tomat-hook', 'tomat-overlay'):
@@ -1428,8 +1471,13 @@ def managed_network_bpf_command(work):
             '-o', str(work / 'managed_network_cgroup.bpf.o')]
 
 
-def validate_managed_network_bpf_elf(data):
-    """Verify the ELF64 BPF object has .maps and zero .rodata/.data/.bss sections."""
+def managed_network_bpf_strip_command(work):
+    return ['/usr/bin/llvm-strip-21', '--strip-debug',
+            str(work / 'managed_network_cgroup.bpf.o')]
+
+
+def validate_managed_network_bpf_elf(data, *, stripped=False):
+    """Verify the ELF64 BPF object has .maps/.BTF and zero forbidden sections."""
     if (len(data) < 64 or data[:7] != b'\x7fELF\x02\x01\x01'
             or struct.unpack_from('<HH', data, 16) != (1, 247)):
         raise ValueError('managed-network BPF artifact is not ELF64 BPF ET_REL')
@@ -1444,6 +1492,7 @@ def validate_managed_network_bpf_elf(data):
         raise ValueError('managed-network BPF artifact has invalid section string table')
     strtab = data[str_off:str_off + str_size]
     has_maps = False
+    has_btf = False
     for index in range(e_shnum):
         sh_name = struct.unpack_from('<I', data, e_shoff + index * e_shentsize)[0]
         if sh_name >= len(strtab):
@@ -1452,12 +1501,19 @@ def validate_managed_network_bpf_elf(data):
         name = strtab[sh_name:] if end < 0 else strtab[sh_name:end]
         if name == b'.maps':
             has_maps = True
+        if name == b'.BTF':
+            has_btf = True
+        if stripped and name.startswith(b'.debug'):
+            raise ValueError('managed-network BPF artifact contains unstripped debug section: '
+                             + name.decode('ascii', 'replace'))
         if (name in (b'.rodata', b'.data', b'.bss')
                 or name.startswith((b'.rodata.', b'.data.', b'.bss.'))):
             raise ValueError('managed-network BPF artifact contains forbidden data section: '
                              + name.decode('ascii', 'replace'))
     if not has_maps:
         raise ValueError('managed-network BPF artifact is missing .maps section')
+    if not has_btf:
+        raise ValueError('managed-network BPF artifact is missing .BTF section')
 
 
 def build_managed_network_bpf(work):
@@ -1467,6 +1523,11 @@ def build_managed_network_bpf(work):
         output.unlink()
     subprocess.run(managed_network_bpf_command(work), cwd=work, env=environment(work),
                    timeout=90, check=True)
+    stripped = False
+    if Path('/usr/bin/llvm-strip-21').is_file():
+        subprocess.run(managed_network_bpf_strip_command(work), cwd=work,
+                       env=environment(work), timeout=30, check=True)
+        stripped = True
     info = output.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
             or info.st_uid != os.getuid() or info.st_mode & 0o022
@@ -1476,7 +1537,7 @@ def build_managed_network_bpf(work):
         data = stream.read()
     if len(data) != info.st_size:
         raise ValueError('managed-network BPF artifact size changed during read')
-    validate_managed_network_bpf_elf(data)
+    validate_managed_network_bpf_elf(data, stripped=stripped)
     output.chmod(0o600)
 
 
@@ -1751,7 +1812,7 @@ NATIVE_OWNER_INPUTS = {
     'ai-model-info': ('ai_gguf.nim',),
     'ai-model-install-root': ('ai_model_catalog.nim', 'bounded_json.nim', 'native_trusted_paths.nim', 'child_runner.nim'),
     'whisper-cli': ('ai_runtime_config.nim', 'native_trusted_paths.nim', 'native_process.nim'),
-    'whisper-record-server': ('ai_runtime_config.nim', 'native_trusted_paths.nim', 'native_process.nim', 'child_runner.nim'),
+    'whisper-record-server': ('ai_runtime_config.nim', 'native_trusted_paths.nim', 'native_process.nim'),
     'whisper-record-toggle': ('whisper_state.nim', 'whisper_audio.nim', 'bounded_json.nim', 'native_session_account.nim', 'native_trusted_paths.nim', 'child_runner.nim', 'native_process.nim'),
     'microphone-privacy': ('whisper_state.nim', 'whisper_audio.nim', 'bounded_json.nim', 'native_session_account.nim', 'native_trusted_paths.nim', 'child_runner.nim', 'whisper_speakers.nim'),
     'whisper-record-timed': ('whisper_state.nim', 'whisper_audio.nim', 'bounded_json.nim', 'native_session_account.nim', 'native_trusted_paths.nim', 'child_runner.nim'),
@@ -1927,7 +1988,10 @@ def compilation_recipe_identity(work, kind):
         return value.replace(str(work), '$WORK')
     commands = [compile_command(work, kind, 1)]
     if kind == 'managed-veth-broker':
-        commands.insert(0, managed_network_bpf_command(work))
+        bpf_commands = [managed_network_bpf_command(work)]
+        if Path('/usr/bin/llvm-strip-21').is_file():
+            bpf_commands.append(managed_network_bpf_strip_command(work))
+        commands = bpf_commands + commands
     if kind == 'help-gtk':
         commands.extend((compile_command(work, kind, 1, help_audit=True),
                          help_resource_command(work)))

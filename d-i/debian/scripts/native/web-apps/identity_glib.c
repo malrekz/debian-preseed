@@ -37,7 +37,8 @@ int webapp_uri(const char *input, char *canonical, size_t canonical_cap,
     char *host = NULL, *url = NULL, *scope = NULL;
     GInetAddress *ip = NULL;
     GUri *uri = NULL;
-    if (!input || !g_utf8_validate(input, -1, NULL)) return -1;
+    if (!input || !canonical || !origin || !canonical_cap || !origin_cap ||
+        !g_utf8_validate(input, -1, NULL)) return -1;
     for (const unsigned char *p = (const unsigned char *)input; *p; ++p) {
         if (*p <= 32 || *p == 127 || *p == '\\') return -1;
         if (*p == '%') {
@@ -98,15 +99,16 @@ done:
 /* Length-delimited source pair checksum; no path or browsing data in logs. */
 int webapp_revision(const char *domain, const unsigned char *a, size_t alen,
                     const unsigned char *b, size_t blen, char *out, size_t cap) {
-    if (!domain || cap < 65 || alen > 65536U || blen > 65536U) return -1;
+    if (!domain || !out || cap < 65 || alen > 65536U || blen > 65536U ||
+        (alen > 0 && !a) || (blen > 0 && !b)) return -1;
     GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
     if (!sum) return -1;
     unsigned char delimiter = 0;
     g_checksum_update(sum, (const guchar *)domain, (gssize)strlen(domain));
     g_checksum_update(sum, &delimiter, 1);
-    g_checksum_update(sum, a, (gssize)alen);
+    if (alen > 0) g_checksum_update(sum, a, (gssize)alen);
     g_checksum_update(sum, &delimiter, 1);
-    g_checksum_update(sum, b, (gssize)blen);
+    if (blen > 0) g_checksum_update(sum, b, (gssize)blen);
     const char *digest = g_checksum_get_string(sum);
     int rc = -1;
     if (digest && strlen(digest) == 64) { memcpy(out, digest, 65); rc = 0; }
@@ -117,7 +119,8 @@ int webapp_revision(const char *domain, const unsigned char *a, size_t alen,
 /* Binary-safe length-delimited pair checksum (up to 256 KiB, e.g. rasterized PNG icons). */
 int webapp_revision_bytes(const char *domain, const unsigned char *a, size_t alen,
                           const unsigned char *b, size_t blen, char *out, size_t cap) {
-    if (!domain || cap < 65 || alen > 65536U || blen > 262144U) return -1;
+    if (!domain || !out || cap < 65 || alen > 65536U || blen > 262144U ||
+        (alen > 0 && !a) || (blen > 0 && !b)) return -1;
     GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
     if (!sum) return -1;
     unsigned char delimiter = 0;

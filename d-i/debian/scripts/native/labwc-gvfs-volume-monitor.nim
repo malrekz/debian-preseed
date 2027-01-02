@@ -191,7 +191,7 @@ const
 
 type
   Phase = enum forwarded, reconcile, inventory, working
-  Request = ref object
+  Request {.acyclic.} = ref object
     phase: Phase
     inv: ptr GDBusMethodInvocation
     cancel: ptr GCancellable

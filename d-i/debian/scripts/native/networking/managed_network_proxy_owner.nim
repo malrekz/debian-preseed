@@ -48,7 +48,7 @@ type
     clientPort*,relayPort*,controlClientPort*,controlServicePort*:uint16
     family*:uint32
     active*:bool
-  PrivateProxyOwner* = ref object
+  PrivateProxyOwnerObj* = object
     phase*:ProxyInstancePhase
     reservation*:ReservationId
     generation*:string
@@ -96,6 +96,7 @@ type
     proxyIdentity:PrivateServiceIdentity
     probeIdentity:PrivateServiceIdentity
     engineIdentities:seq[PrivateServiceIdentity]
+  PrivateProxyOwner* = ref PrivateProxyOwnerObj
 
 const privateProbeReceiptMemory=4096'i64
 static:doAssert sizeof(ProbeRelayReceipt)==56
@@ -654,6 +655,44 @@ proc probeRelayReadRaw(receipt:ptr uint64; index:cuint; row:ptr ProbeRelayReceip
 proc probeRelayTransitionRaw(receipt:ptr uint64; index,before,after:cuint):cint
   {.importc:"mp_probe_relay_transition",nodecl.}
 
+proc `=copy`*(dest: var PrivateProxyOwnerObj; src: PrivateProxyOwnerObj)
+  {.error: "private proxy owners are non-copyable".}
+proc `=destroy`*(p: PrivateProxyOwnerObj) {.raises: [].} =
+  # Release ONLY exclusively owned probe resources; NEVER close borrowed parent/network pins!
+  if p.probeReceipt != nil:
+    discard probeReceiptCloseRaw(p.probeReceipt)
+  if p.probeNotify >= 3:
+    discard posix.close(p.probeNotify)
+  if p.probeAck >= 3:
+    discard posix.close(p.probeAck)
+  `=destroy`(p.generation)
+  `=destroy`(p.instanceKey)
+  `=destroy`(p.liveRelays)
+  `=destroy`((unsafeAddr p.owner)[])
+  `=destroy`(p.transaction)
+  `=destroy`(p.slots)
+  `=destroy`(p.leaves)
+  `=destroy`(p.bpfOwners)
+  `=destroy`((unsafeAddr p.catalog)[])
+  `=destroy`(p.qualificationPolicy)
+  `=destroy`((unsafeAddr p.firewall)[])
+  `=destroy`((unsafeAddr p.acl)[])
+  `=destroy`((unsafeAddr p.plane)[])
+  `=destroy`((unsafeAddr p.ingressBatch)[])
+  `=destroy`((unsafeAddr p.tunnelAllocation)[])
+  `=destroy`(p.tunnelPrelaunchTag)
+  `=destroy`((unsafeAddr p.proxyAllocation)[])
+  `=destroy`((unsafeAddr p.probeAllocation)[])
+  `=destroy`(p.engineAllocations)
+  `=destroy`(p.proxy)
+  `=destroy`(p.probe)
+  `=destroy`(p.engines)
+  `=destroy`((unsafeAddr p.cgroups)[])
+  `=destroy`(p.pair)
+  `=destroy`(p.probeRelays)
+  `=destroy`(p.targets)
+  `=destroy`(p.engineIdentities)
+
 proc releaseProxyProbeReceipt(instance:PrivateProxyOwner):bool =
   if instance.probeReceipt==nil:return true
   # Called only after the one-shot worker is reaped or its leaf retired.
@@ -1192,7 +1231,7 @@ proc preparePrivateProxy*(ledger:var ResourceLedger; reservation:ReservationId;
     proxyAllocation:proxyAllocation,probeAllocation:probeAllocation,
     engineAllocations: engineAllocations,graphCharge:charge,engines:newSeq[ServiceProcess](plane.processes.len),
     engineIdentities:newSeq[PrivateServiceIdentity](plane.processes.len),
-    cgroups:initHashSet[uint64](),targets:targets,deadline:deadline,
+    cgroups:initHashSet[uint64](),probeNotify: -1,probeAck: -1,targets:targets,deadline:deadline,
     maxConfig:candidate.transport.bounds.maxFileBytes,
     initialDelayMs:candidate.transport.lifecycle.initialDelayMs,
     maximumDelayMs:candidate.transport.lifecycle.maximumDelayMs,
@@ -1218,7 +1257,7 @@ proc privateProxyOutbound*(instance:PrivateProxyOwner):OutboundProjection =
   check(instance!=nil,"proxy.owner","missing private instance")
   proxyEgressProjection(instance.acl)
 
-proc privateIngressBatch*(instance:PrivateProxyOwner):TproxyBatch =
+proc privateIngressBatch*(instance:PrivateProxyOwner):lent TproxyBatch =
   check(instance!=nil,"proxy.ingress","missing private proxy owner")
   instance.ingressBatch
 

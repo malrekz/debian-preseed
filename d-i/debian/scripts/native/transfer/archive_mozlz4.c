@@ -42,7 +42,7 @@ static int write_all(const void *buffer,size_t count) {
     return 0;
 }
 int archive_mozlz4(const char *path,int decode) {
-    if (!getuid() || getuid()!=geteuid() || isatty(STDOUT_FILENO)) return 1;
+    if (!path || !*path || !getuid() || getuid()!=geteuid() || getgid()!=getegid() || isatty(STDOUT_FILENO)) return 1;
     int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
     if (fd<0) return 1;
     struct stat st; unsigned char hdr[12]; char *in=NULL,*out=NULL;

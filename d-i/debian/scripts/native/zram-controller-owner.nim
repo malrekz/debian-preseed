@@ -155,8 +155,9 @@ proc ownerRequire(ok: bool, message: string) =
 when not defined(zramClient):
   proc readControl(fd: cint): string =
     let deadline = monoMs()+1000
-    var buffer: array[4097,char]
-    while result.len < buffer.len and not controllerStop():
+    var buffer: array[4097, byte]
+    var raw = newSeqOfCap[byte](256)
+    while raw.len < buffer.len and not controllerStop():
       let left = deadline-monoMs()
       if left <= 0: return ""
       let ready = ownerControlWait(fd,controllerSignal,0,cint(left))
@@ -165,20 +166,26 @@ when not defined(zramClient):
         discard controllerStop()
         continue
       if ready == 0: continue
-      let n = posix.read(fd,addr buffer[0],buffer.len-result.len)
+      let n = posix.read(fd,addr buffer[0],buffer.len-raw.len)
       if n < 0:
         if osLastError() in [OSErrorCode(EINTR),OSErrorCode(EAGAIN)]: continue
         return ""
       if n == 0: return ""
-      let previous = result.len
-      result.setLen(previous + n)
-      copyMem(addr result[previous], addr buffer[0], n)
-      let newline = result.find('\n', previous)
+      let previous = raw.len
+      raw.setLen(previous + n)
+      copyMem(addr raw[previous], addr buffer[0], n)
+      var newline = -1
+      for i in previous..<raw.len:
+        if raw[i] == byte('\n'):
+          newline = i
+          break
       if newline >= 0:
-        if newline != result.high or newline notin 1..4096: return ""
-        result.setLen(newline)
-        for ch in result:
+        if newline != raw.high or newline notin 1..4096: return ""
+        result = newString(newline)
+        for i in 0..<newline:
+          let ch = char(raw[i])
           if ch notin {'a'..'z','A'..'Z','0'..'9','_','.','-',':','=',' '}: return ""
+          result[i] = ch
         return
     result = ""
 
@@ -393,9 +400,15 @@ proc ownerMetrics(cfg: policy.ZramConfig, phase: string, last: RuntimePass): boo
   let io = runtimeIo(cfg,last.state,budget,ioPsi)
   let allocator = readAllocator(cfg["ZRAM_DEBUGFS_ROOT"] / "zsmalloc" / cfg["ZRAM_SWAP_DEVICE_NAME"] / "classes")
   let now = wallclock.getTime()
-  var data = "phase=" & phase & "\n"
+  var data = newStringOfCap(2048)
+  data.add("phase=")
+  data.add(phase)
+  data.add('\n')
   template field(key, value: string) =
-    data.add(key & "=" & value & "\n")
+    data.add(key)
+    data.add('=')
+    data.add(value)
+    data.add('\n')
   field("device",cfg["ZRAM_SWAP_DEVICE"])
   field("backing_device",cfg["ZRAM_BACKING_DEVICE"])
   field("captured_at_epoch",$wallclock.toUnix(now))

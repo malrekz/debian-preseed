@@ -762,19 +762,39 @@ proc acceptControlPeer*(listener: cint; uid: uint32; peerPid: var uint32;
                         allowedLabels = "labwc-webapp (enforce)|labwc-webapp-manager (enforce)|labwc-app (enforce)"): cint =
   acceptUidRaw(listener, uid, allowedLabels.cstring, addr peerPid)
 
+proc explicitBzero*(p: pointer; n: csize_t) {.importc: "explicit_bzero", header: "<string.h>".}
+
+proc wipeBytes*(buf: var seq[byte]) =
+  if buf.len > 0:
+    explicitBzero(addr buf[0], csize_t(buf.len))
+    buf.setLen(0)
+
+proc wipeString*(s: var string) =
+  if s.len > 0:
+    explicitBzero(addr s[0], csize_t(s.len))
+    s.setLen(0)
+
+proc wipeJsonField*(node: JsonNode; key: string) =
+  if node != nil and node.kind == JObject and node.hasKey(key) and node[key].kind == JString:
+    wipeString(node[key].str)
+
 proc sendControlFrame*(fd: cint; node: JsonNode): bool =
-  let text = $node
+  var text = $node
+  defer: wipeString(text)
   if text.len == 0 or text.len > maxControlFrame: return false
   sendFrameRaw(fd, text.cstring, csize_t(text.len)) == 0
 
 proc recvControlFrame*(fd: cint; node: var JsonNode): int =
   ## Returns 1 on valid JSON frame, 0 on EAGAIN, -1 on EOF/error.
   result = -1
-  var buf = newString(maxControlFrame + 1)
-  let n = recvFrameRaw(fd, addr buf[0], csize_t(buf.len))
+  var raw = newSeq[byte](maxControlFrame + 1)
+  defer: wipeBytes(raw)
+  let n = recvFrameRaw(fd, addr raw[0], csize_t(raw.len))
   if n == -2: return 0
   if n <= 0: return -1
-  buf.setLen(int(n))
+  var buf = newString(int(n))
+  defer: wipeString(buf)
+  for i in 0..<int(n): buf[i] = char(raw[i])
   try:
     node = parseJson(buf)
     if node.kind != JObject: return -1
@@ -786,10 +806,13 @@ proc recvControlFrameWait*(fd: cint; node: var JsonNode; timeoutMs = 200): int =
   ## Bounded wait for one SOCK_SEQPACKET frame from a freshly accepted peer socket.
   ## Prevents connect-before-send EAGAIN races; returns 1 on valid JSON, -1 on timeout/error.
   result = -1
-  var buf = newString(maxControlFrame + 1)
-  let n = recvFrameWaitRaw(fd, addr buf[0], csize_t(buf.len), cint(timeoutMs))
+  var raw = newSeq[byte](maxControlFrame + 1)
+  defer: wipeBytes(raw)
+  let n = recvFrameWaitRaw(fd, addr raw[0], csize_t(raw.len), cint(timeoutMs))
   if n <= 0: return -1
-  buf.setLen(int(n))
+  var buf = newString(int(n))
+  defer: wipeString(buf)
+  for i in 0..<int(n): buf[i] = char(raw[i])
   try:
     node = parseJson(buf)
     if node.kind != JObject: return -1

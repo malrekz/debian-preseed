@@ -31,14 +31,16 @@ proc activeState(account:DesktopAccount; unit:string; timeout=3000):string =
 
 proc waitState(account:DesktopAccount; unit:string; active:bool) =
   let deadline=clockMs()+5000
+  var backoff=25'i64
   while clockMs()<deadline:
     let remaining=deadline-clockMs()
     if remaining<=0:break
     let state=activeState(account,unit,int(min(3000'i64,remaining)))
     if (active and state=="active") or (not active and state in ["inactive","failed"]):return
     if active and state=="failed":break
-    let delay=min(100'i64,deadline-clockMs())
+    let delay=min(backoff,deadline-clockMs())
     if delay>0:sleep(int(delay))
+    backoff=if backoff<50:50'i64 else:100'i64
   fail("unit did not reach requested state: " & unit)
 
 proc resetFailed(account:DesktopAccount; unit:string) =

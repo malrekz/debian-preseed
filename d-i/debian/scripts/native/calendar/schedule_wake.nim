@@ -86,9 +86,10 @@ type
 proc close*(wake:var ScheduleWake) =
   if wake.handle>0:closeRaw(wake.handle-1)
   wake.handle = 0
-proc `=destroy`(wake:var ScheduleWake) = wake.close()
-proc `=copy`(dest:var ScheduleWake; source:ScheduleWake)
-  {.error:"Schedule wake descriptors are move-only".}
+proc `=destroy`*(wake: ScheduleWake) {.raises: [].} =
+  if wake.handle > 0: closeRaw(wake.handle - 1)
+proc `=copy`*(dest: var ScheduleWake; source: ScheduleWake)
+  {.error: "Schedule wake descriptors are move-only".}
 
 proc openScheduleWake*():ScheduleWake =
   let fd = openRaw()

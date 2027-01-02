@@ -1670,7 +1670,7 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
         driver = module.MANUAL_GCC_DRIVER.decode('ascii').replace(
             'if /usr/bin/gcc ', "if /usr/bin/printf '%s\\n' ")
         preserved = ['-c', '-fno-strict-aliasing', '-fstack-protector-strong',
-                     '-D_FORTIFY_SOURCE=2', '-O3', '-I/path with spaces',
+                     '-D_FORTIFY_SOURCE=3', '-O3', '-I/path with spaces',
                      '-DVALUE="a b"', '-o', '/fixture/object file.o', '/fixture/source file.c']
         supplied = ['-w', *preserved[:3], '-fmax-errors=3', *preserved[3:],
                     '-Wfatal-errors', '-fmax-errors=5']
@@ -1690,6 +1690,8 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
             self.assertEqual((records[0] / 'exit.status').read_text(), '0\n')
             self.assertEqual((records[0] / 'variant').read_text(), 'release\n')
         with mock.patch.object(module, 'native_tuning', return_value=((), b'cpu')), \
+                mock.patch.object(module, 'native_gcc_hardening',
+                                  return_value=('-fzero-init-padding-bits=unions',)), \
                 mock.patch.object(module, 'native_pkgconfig', return_value=()):
             work = Path('/fixture')
             production = module.compile_command(work, 'zram-config', 1)
@@ -1718,7 +1720,15 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
         spec.loader.exec_module(module)
         first = Path('/tmp/installer-native-helper.first')
         second = Path('/tmp/installer-native-helper.second')
+        self.assertEqual(module.CACHE_ADMISSION_REVISION, b'native-owner-admission-v3')
+        self.assertNotIn('child_runner.nim', module.NATIVE_OWNER_INPUTS['whisper-record-server'])
+        self.assertEqual(
+            module.managed_network_bpf_strip_command(first),
+            ['/usr/bin/llvm-strip-21', '--strip-debug', str(first / 'managed_network_cgroup.bpf.o')],
+        )
         with mock.patch.object(module, 'native_tuning', return_value=((), b'cpu')), \
+                mock.patch.object(module, 'native_gcc_hardening',
+                                  return_value=('-fzero-init-padding-bits=unions',)), \
                 mock.patch.object(module, 'native_pkgconfig', return_value=()):
             baseline = module.compilation_recipe_identity(first, 'zram-config')
             self.assertEqual(baseline, module.compilation_recipe_identity(second, 'zram-config'))
@@ -1726,23 +1736,57 @@ if closed.outcome == childExited and closed.status == 0: quit(3)
             command = module.compile_command(first, 'zram-config', 8)
             self.assertIn('--parallelBuild:8', command)
             self.assertIn('--parallelBuild:1', json.loads(baseline)['commands'][0])
+            self.assertNotIn('--panics:on', command)
             self.assertIn('-d:noSignalHandler', command)
             self.assertIn('-d:useMalloc', command)
+            self.assertIn('--passC:-D_FORTIFY_SOURCE=3', command)
+            self.assertIn('--passC:-fstack-clash-protection', command)
+            self.assertIn('--passC:-fno-omit-frame-pointer', command)
+            self.assertIn('--passC:-fzero-init-padding-bits=unions', command)
             self.assertIn('--passC:-ffunction-sections', command)
             self.assertIn('--passC:-fdata-sections', command)
             self.assertIn('--passL:-Wl,-z,relro,-z,now,-z,noexecstack', command)
             self.assertIn('--passL:-Wl,--gc-sections', command)
             self.assertIn('--passL:-Wl,--as-needed', command)
+            self.assertIn('--passL:-Wl,-s', command)
+            self.assertNotIn('-d:lto', command)
             if platform.machine() in ('x86_64', 'amd64'):
+                self.assertIn('--passC:-fcf-protection=full', command)
                 self.assertIn('--passC:-fno-plt', command)
+            contract_command = module.compile_command(first, 'waybar-status', 1, test=True)
+            self.assertNotIn('--passL:-Wl,-s', contract_command)
             lib_command = module.compile_command(first, 'timeshift-retention', 1)
+            self.assertNotIn('--panics:on', lib_command)
             self.assertIn('-d:noSignalHandler', lib_command)
             self.assertIn('-d:useMalloc', lib_command)
+            self.assertIn('--passC:-D_FORTIFY_SOURCE=3', lib_command)
+            self.assertIn('--passC:-fstack-clash-protection', lib_command)
+            self.assertIn('--passC:-fno-omit-frame-pointer', lib_command)
             self.assertIn('--passL:-Wl,--as-needed', lib_command)
+            self.assertIn('--passL:-Wl,--strip-debug', lib_command)
+            self.assertNotIn('--passL:-Wl,-s', lib_command)
             self.assertNotIn('--passC:-fno-plt', lib_command)
             self.assertNotIn('--passC:-fPIC', lib_command)
+            if platform.machine() in ('x86_64', 'amd64'):
+                self.assertIn('--passC:-fcf-protection=full', lib_command)
+            with mock.patch.dict(os.environ, {'NATIVE_LTO': '1'}):
+                lto_command = module.compile_command(first, 'zram-config', 1)
+                self.assertIn('-d:lto', lto_command)
+                self.assertNotEqual(baseline, module.compilation_recipe_identity(first, 'zram-config'))
             with mock.patch.object(module, 'compile_command', return_value=['/usr/bin/nim', '-d:changed']):
                 self.assertNotEqual(baseline, module.compilation_recipe_identity(first, 'zram-config'))
+        # Verify dual-suite GCC 15+ hardening probe (Forky GCC 16 vs Trixie GCC 14) on fixture paths.
+        with mock.patch.object(module.subprocess, 'run',
+                               return_value=module.subprocess.CompletedProcess([], 0)) as probe_ok:
+            module._native_gcc_hardening_cached.cache_clear()
+            self.assertEqual(module.native_gcc_hardening(Path('/fixture')),
+                             ('-fzero-init-padding-bits=unions',))
+            self.assertEqual(probe_ok.call_args.kwargs['cwd'], '/')
+        with mock.patch.object(module.subprocess, 'run',
+                               side_effect=module.subprocess.CalledProcessError(1, ['gcc'])):
+            module._native_gcc_hardening_cached.cache_clear()
+            self.assertEqual(module.native_gcc_hardening(Path('/fixture')), ())
+        module._native_gcc_hardening_cached.cache_clear()
         with mock.patch.dict(os.environ, {'NATIVE_PORTABLE_ISA': '1'}), \
                 mock.patch.object(module, 'native_architecture'), \
                 mock.patch.object(module.subprocess, 'run',

@@ -127,6 +127,35 @@ class ManagedNetworkSchema2Tests(unittest.TestCase):
                            cwd=work, env=compiler.environment(work),
                            check=True, capture_output=True, timeout=15)
 
+    def test_managed_network_hardening_raii_watchdog_and_evaluator_invariants(self):
+        unit = (SEED / "hooks/target/etc/systemd/desktop/system/app-veth.service").read_text(encoding="utf-8")
+        self.assertIn("WatchdogSec=120s", unit.splitlines())
+        self.assertIn("OOMPolicy=continue", unit.splitlines())
+
+        evaluator = (NATIVE / "networking/managed_network_eval.c").read_text(encoding="utf-8")
+        self.assertIn("KEY_ARENA_LIMIT", evaluator)
+        self.assertNotIn("lua_getfield(", evaluator)
+        self.assertIn("lua_rawget(", evaluator)
+        self.assertIn("lua_atpanic(", evaluator)
+        alloc = evaluator.split("static void *bounded_allocator(", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(alloc.index("if (!new_size)"), alloc.index("if (budget->aborted) return NULL;"))
+        self.assertLess(alloc.index("if (block && new_size <= capacity) return old;"),
+                        alloc.index("if (budget->aborted) return NULL;"))
+        eval_fn = evaluator.split("static int evaluate_json_internal(", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(eval_fn.index("e.source_keys ="), eval_fn.index("lua_cpcall("))
+        self.assertLess(eval_fn.index("lua_close(state);"), eval_fn.index("free(e.source_keys);"))
+
+        resolved = (NATIVE / "networking/managed_network_resolved.nim").read_text(encoding="utf-8")
+        resolved_destroy = resolved.split("proc `=destroy`*(o: ResolvedOwnerObj)", 1)[1].split("\nproc ", 1)[0]
+        self.assertNotIn("o.host.fd", resolved_destroy)
+        proxy_owner = (NATIVE / "networking/managed_network_proxy_owner.nim").read_text(encoding="utf-8")
+        proxy_destroy = proxy_owner.split("proc `=destroy`*(p: PrivateProxyOwnerObj)", 1)[1].split("\nproc ", 1)[0]
+        self.assertNotIn("p.parent.fd", proxy_destroy)
+        self.assertNotIn("p.network.fd", proxy_destroy)
+        bpf = (NATIVE / "networking/managed_network_bpf.nim").read_text(encoding="utf-8")
+        self.assertIn("not o.prepared and not o.quarantined and not o.ownerInserted", bpf)
+        self.assertIn("p.handle != nil and p.owners.len == 0", bpf)
+
 
 if __name__ == "__main__":
     unittest.main()

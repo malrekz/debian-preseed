@@ -51,7 +51,8 @@ class NativeHardwareCore(unittest.TestCase):
                    'TMPDIR': name, 'TMP': name, 'TEMP': name}
             subprocess.run(['/usr/bin/nim', 'c', '--skipUserCfg:on',
                             '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                            '--mm:arc', '--threads:off', '-d:release', '--checks:on', '--passC:-D_GNU_SOURCE',
+                            '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc',
+                            '--checks:on', '--passC:-D_GNU_SOURCE', '--passC:-D_FORTIFY_SOURCE=3',
                             '--assertions:on', '--nimcache:' + str(work / 'cache'),
                             '--out:' + str(work / 'fixture'), str(work / 'core_fixture.nim')],
                            cwd=work, env=env, timeout=120, check=True)
@@ -115,8 +116,9 @@ when isMainModule:
             executable = work / 'fixture'
             subprocess.run(['/usr/bin/nim', 'c', '--skipUserCfg:on',
                             '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                            '--mm:arc', '--threads:off', '-d:release', '--checks:on',
-                            '--assertions:on', '--passC:-D_GNU_SOURCE',
+                            '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc',
+                            '--checks:on', '--assertions:on', '--passC:-D_GNU_SOURCE',
+                            '--passC:-D_FORTIFY_SOURCE=3',
                             '--nimcache:' + str(work / 'cache'),
                             '--out:' + str(executable), str(source)],
                            cwd=work, env=env, timeout=60, check=True)
@@ -175,3 +177,25 @@ when isMainModule:
                 # Rejected argv must not open sockets, sysfs, D-Bus or
                 # hardware state. Use the same admission as publication.
                 compiler.executable_admission_smoke(release, work, kind)
+
+    def test_hardware_broker_watchdog_raii_and_zero_alloc_loop_contracts(self):
+        unit = (NATIVE.parents[2] / 'hooks/target/etc/systemd/common/system/hardware-tuning.service.tmpl').read_text(encoding='utf-8')
+        self.assertIn('WatchdogSec=120s', unit.splitlines())
+        broker_main = (NATIVE / 'broker_main.nim').read_text(encoding='utf-8')
+        self.assertIn('WATCHDOG_USEC', broker_main)
+        self.assertIn('WATCHDOG_PID', broker_main)
+        self.assertIn('WATCHDOG=1', broker_main)
+        broker_loop = (NATIVE / 'broker_loop.nim').read_text(encoding='utf-8')
+        self.assertIn('Reactor* {.acyclic.} = ref object', broker_loop)
+        self.assertIn('frameBytes,replyBytes:seq[byte]', broker_loop)
+        self.assertIn('pollRows:seq[PollRow]', broker_loop)
+        self.assertIn('releaseScratch:seq[LeaseToken]', broker_loop)
+        self.assertIn('maybeNotifyWatchdog(', broker_loop)
+        self.assertIn('if ready>0:', broker_loop)
+        nvml = (NATIVE / 'nvidia_backend.nim').read_text(encoding='utf-8')
+        self.assertIn('NvmlObj* = object', nvml)
+        self.assertIn('proc `=destroy`*(api: NvmlObj) {.raises: [].}', nvml)
+        sys_state = (NATIVE / 'system_state.nim').read_text(encoding='utf-8')
+        self.assertIn('ManagerObj* = object', sys_state)
+        self.assertIn('proc `=destroy`*(m: ManagerObj) {.raises: [].}', sys_state)
+        self.assertIn('var backoff=10\'i64', sys_state)

@@ -6,12 +6,15 @@ import std/monotimes
 {.emit: """
 #include <sys/wait.h>
 #include <sys/file.h>
+#include <sys/inotify.h>
 #include <sys/poll.h>
+#include <sys/signalfd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/prctl.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <unistd.h>
 #include <signal.h>
 #include <errno.h>
@@ -41,18 +44,128 @@ static void zs_kill(pid_t pid, int sig) {
     if (getpgid(pid)==pid) (void)kill(-pid,sig);
     (void)kill(pid,sig);
 }
-static void zs_wait_exit(int pidfd, int64_t end) {
+static void zs_wait_exit(int pidfd, pid_t pid, int64_t end) {
     int64_t now = zs_now();
     if (now < 0 || now >= end) return;
     int rem = (end - now) > 10000 ? 10000 : (int)(end - now);
     if (pidfd >= 0) {
         struct pollfd pfd = {pidfd, POLLIN, 0};
         int prc = poll(&pfd, 1, rem);
-        if (prc >= 0 || errno == EINTR) return;
+        if ((prc >= 0 && !(pfd.revents & (POLLERR | POLLNVAL))) || errno == EINTR) return;
     }
-    /* Emergency-only fallback when pidfd_open or poll fails (EMFILE/ENOSYS). */
-    struct timespec ts = {0, 10000000};
-    nanosleep(&ts, NULL);
+    /* Bounded signalfd(SIGCHLD) fallback when pidfd_open or poll fails (EMFILE/ENOSYS). */
+    sigset_t chld, oldmask;
+    if (sigemptyset(&chld) == 0 && sigaddset(&chld, SIGCHLD) == 0 &&
+        sigprocmask(SIG_BLOCK, &chld, &oldmask) == 0) {
+        int sfd = signalfd(-1, &chld, SFD_CLOEXEC | SFD_NONBLOCK);
+        siginfo_t info;
+        memset(&info, 0, sizeof info);
+        int already = (waitid(P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == pid);
+        if (!already && sfd >= 0) {
+            now = zs_now();
+            if (now >= 0 && now < end) {
+                int srem = (end - now) > 10000 ? 10000 : (int)(end - now);
+                struct pollfd spfd = {sfd, POLLIN, 0};
+                int prc = poll(&spfd, 1, srem);
+                if (prc > 0 && (spfd.revents & POLLIN)) {
+                    struct signalfd_siginfo sinfo;
+                    for (;;) {
+                        ssize_t n = read(sfd, &sinfo, sizeof sinfo);
+                        if (n == (ssize_t)sizeof sinfo) continue;
+                        if (n < 0 && errno == EINTR) continue;
+                        break;
+                    }
+                }
+            }
+        }
+        if (sfd >= 0) close(sfd);
+        (void)sigprocmask(SIG_SETMASK, &oldmask, NULL);
+        if (already || sfd >= 0) return;
+    }
+    int fallback = rem > 10 ? 10 : rem;
+    (void)poll(NULL, 0, fallback);
+}
+static int zs_wait_dev(const char *path, int64_t budget_ms) {
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISBLK(st.st_mode)) return 1;
+    int64_t start = zs_now();
+    if (start < 0 || budget_ms <= 0) return 0;
+    int64_t end = start + budget_ms;
+    char parent[4096];
+    int watch_parent = 0;
+    const char *slash = strrchr(path, '/');
+    if (slash && slash > path) {
+        size_t plen = (size_t)(slash - path);
+        if (plen < sizeof parent) {
+            memcpy(parent, path, plen);
+            parent[plen] = 0;
+            if (strcmp(parent, "/dev") != 0) watch_parent = 1;
+        }
+    }
+    int ifd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+    int dev_wd = -1;
+    int parent_wd = -1;
+    if (ifd >= 0) {
+        dev_wd = inotify_add_watch(ifd, "/dev", IN_CREATE | IN_MOVED_TO);
+        if (watch_parent) parent_wd = inotify_add_watch(ifd, parent, IN_CREATE | IN_MOVED_TO);
+    }
+    if (stat(path, &st) == 0 && S_ISBLK(st.st_mode)) {
+        if (ifd >= 0) close(ifd);
+        return 1;
+    }
+    while (!zs_interrupted) {
+        int64_t now = zs_now();
+        if (now < 0 || now >= end) break;
+        int64_t rem = end - now;
+        if (ifd >= 0 && (dev_wd >= 0 || parent_wd >= 0)) {
+            int wait_ms = rem > 500 ? 500 : (int)rem;
+            struct pollfd pfd = {ifd, POLLIN, 0};
+            int rc = poll(&pfd, 1, wait_ms);
+            if (rc > 0) {
+                if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                    close(ifd);
+                    ifd = -1;
+                } else if (pfd.revents & POLLIN) {
+                    union { struct inotify_event align; char bytes[4096]; } evbuf;
+                    for (;;) {
+                        ssize_t n = read(ifd, evbuf.bytes, sizeof evbuf.bytes);
+                        if (n > 0) continue;
+                        if (n < 0 && errno == EINTR) continue;
+                        break;
+                    }
+                }
+            } else if (rc < 0 && errno != EINTR) {
+                close(ifd);
+                ifd = -1;
+            }
+            if (ifd >= 0 && watch_parent && parent_wd < 0) {
+                parent_wd = inotify_add_watch(ifd, parent, IN_CREATE | IN_MOVED_TO);
+            }
+        } else {
+            int wait_ms = rem > 50 ? 50 : (int)rem;
+            (void)poll(NULL, 0, wait_ms);
+        }
+        if (stat(path, &st) == 0 && S_ISBLK(st.st_mode)) {
+            if (ifd >= 0) close(ifd);
+            return 1;
+        }
+    }
+    if (ifd >= 0) close(ifd);
+    return stat(path, &st) == 0 && S_ISBLK(st.st_mode);
+}
+static void zs_wait_interruptible(int64_t ms) {
+    int64_t start = zs_now();
+    if (start < 0 || ms <= 0) return;
+    int64_t end = start + ms;
+    while (!zs_interrupted) {
+        int64_t now = zs_now();
+        if (now < 0 || now >= end) break;
+        int64_t rem = end - now;
+        int wait_ms = rem > INT_MAX ? INT_MAX : (int)rem;
+        int rc = poll(NULL, 0, wait_ms);
+        if (rc == 0) break;
+        if (rc < 0 && errno != EINTR) break;
+    }
 }
 static int zs_child(char *const argv[], int lockfd, int timeout, char *out,
     int outcap, char *err, int errcap) {
@@ -141,7 +254,7 @@ static int zs_child(char *const argv[], int lockfd, int timeout, char *out,
                     done=1;
                     break;
                 }
-                zs_wait_exit(pidfd,end);
+                zs_wait_exit(pidfd,pid,end);
             }
         }
         zs_kill(pid,SIGKILL);
@@ -152,7 +265,7 @@ static int zs_child(char *const argv[], int lockfd, int timeout, char *out,
             if(r==pid){ if(pidfd>=0)close(pidfd); return 124; }
             if(r<0 && errno!=EINTR)break;
             if(now<0 || (now=zs_now())<0 || now>=end)break;
-            zs_wait_exit(pidfd,end);
+            zs_wait_exit(pidfd,pid,end);
         }
         if(pidfd>=0)close(pidfd);
         return 125;
@@ -210,6 +323,8 @@ proc setupChild(argv:cstringArray,lockfd,timeout:cint,output:cstring,outcap:cint
     errors:cstring,errcap:cint): cint {.importc:"zs_child",nodecl.}
 proc setupLock(path:cstring):cint {.importc:"zs_lock",nodecl.}
 proc setupPublish(path,data:cstring,length:csize_t):cint {.importc:"zs_publish",nodecl.}
+proc setupWaitDev(path:cstring,budgetMs:int64):cint {.importc:"zs_wait_dev",nodecl.}
+proc setupPause(ms:int64) {.importc:"zs_wait_interruptible",nodecl.}
 
 type SetupUncertain = object of CatchableError
 type SetupContext = object
@@ -261,11 +376,11 @@ proc setupWorker(ctx:SetupContext,action:string,seconds=30) =
   setupRequired(ctx,@["__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/zram-storage",action,ctx.policyPath,$ctx.lock,ctx.hash],seconds,true)
 
 proc setupWait(ctx:SetupContext,path:string,seconds=10) =
+  if setupBlock(path):return
   let endAt=min(ctx.deadline-2000,setupNow()+int64(seconds)*1000)
-  while setupNow()<endAt and setupStopping()==0:
-    if setupBlock(path):return
-    let delay=min(100'i64,ctx.deadline-setupNow()-2000)
-    if delay>0:sleep(int(delay))
+  let budget=endAt-setupNow()
+  if budget>0 and setupStopping()==0:
+    discard setupWaitDev(path.cstring,budget)
   require(setupBlock(path),"block device did not appear: " & path)
 
 proc setupWrite(ctx:SetupContext,leaf,value:string):bool =
@@ -284,9 +399,20 @@ proc setupWrite(ctx:SetupContext,leaf,value:string):bool =
     discard posix.close(fd)
     return false
   let data=value & "\n"
-  let n=posix.write(fd,unsafeAddr data[0],data.len)
+  var offset=0
+  var ok=true
+  while offset<data.len:
+    let n=posix.write(fd,unsafeAddr data[offset],data.len-offset)
+    if n<0:
+      if osLastError()==OSErrorCode(EINTR):continue
+      ok=false
+      break
+    if n==0:
+      ok=false
+      break
+    offset+=n
   let closed=posix.close(fd)
-  n==data.len and closed==0
+  ok and offset==data.len and closed==0
 
 proc setupMustWrite(ctx:SetupContext,leaf,value:string) =
   require(setupWrite(ctx,leaf,value),"cannot configure " & leaf)
@@ -548,8 +674,9 @@ proc setupReset(ctx:SetupContext,zram:BlockDevice) =
       if attr(cfg["ZRAM_SYSFS"]/"initstate")=="0" and attr(cfg["ZRAM_SYSFS"]/"disksize")=="0" and detached(cfg):break
       if r.status==0:raise newException(SetupUncertain,"reset outcome unconfirmed")
       if attempt<8:
+        if setupStopping()!=0: raise newException(SetupUncertain,"setup interrupted")
         let delay=min(200'i64,ctx.deadline-setupNow()-2000)
-        if delay>0:sleep(int(delay))
+        if delay>0:setupPause(delay)
   requireReset(cfg,zram)
   # A verified reset ends the device generation, not the boot. Retire
   # transient observations only after detachment, under the lifecycle lock.

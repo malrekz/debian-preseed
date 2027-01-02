@@ -69,9 +69,13 @@ proc close*(session:var VerifiedDavSession) =
   if session.wallet!=nil:lc_wallet_close(session.wallet)
   session.wallet=nil
 
-proc `=destroy`(session:var VerifiedDavSession) = session.close()
-proc `=copy`(destination:var VerifiedDavSession; source:VerifiedDavSession)
-  {.error:"verified calendar credentials are move-only".}
+proc `=destroy`*(session: VerifiedDavSession) {.raises: [].} =
+  `=destroy`(session.transport)
+  if session.wallet != nil: lc_wallet_close(session.wallet)
+  `=destroy`((unsafeAddr session.account)[])
+  `=destroy`((unsafeAddr session.snapshot)[])
+proc `=copy`*(destination: var VerifiedDavSession; source: VerifiedDavSession)
+  {.error: "verified calendar credentials are move-only".}
 
 proc verifyCurrent(session:var VerifiedDavSession) =
   if session.wallet==nil:unavailable()

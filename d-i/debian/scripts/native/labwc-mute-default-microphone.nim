@@ -27,13 +27,15 @@ proc main():int =
   except CatchableError as error:speakerError=error.msg
   let deadline=clockMs()+60000
   var found:seq[Source]
+  var backoff=50'i64
   while clockMs()<deadline:
     let remaining=deadline-clockMs()
     if remaining<=0:break
     found=sources(account,int(min(2000'i64,remaining)))
     if found.len>0:break
-    let delay=min(500'i64,deadline-clockMs())
+    let delay=min(backoff,deadline-clockMs())
     if delay>0:sleep(int(delay))
+    backoff=if backoff<100:100'i64 elif backoff<250:250'i64 else:500'i64
   var failed=found.len==0
   for source in found:
     try:audioCommand(account,@["set-mute",source.id,"1"])

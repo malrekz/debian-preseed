@@ -94,20 +94,23 @@ proc stop*(worker:var PrivateWorker):WorkerExit =
   result = WorkerExit(kind:(if rc == 0:workerOrderly elif rc == 1:workerForced else:workerUncertain),
     status:int(status))
 
-proc `=destroy`(worker:var PrivateWorker) =
+proc `=destroy`*(worker: PrivateWorker) {.raises: [].} =
   # Explicit stop() is required to observe cleanup status. The destructor is
   # bounded best effort; service-manager cgroup teardown is still mandatory.
-  discard worker.stop()
-proc `=copy`(dest:var PrivateWorker; source:PrivateWorker)
-  {.error:"Private workers are move-only".}
+  if worker.handle != nil:
+    var status: cint = -1
+    discard lc_worker_stop(worker.handle, addr status)
+proc `=copy`*(dest: var PrivateWorker; source: PrivateWorker)
+  {.error: "Private workers are move-only".}
 
 proc close*(channel:var InheritedChannel) =
   if channel.handle > 0:lc_worker_close_fd(channel.handle-1)
   channel.handle = 0
   channel.invalid = true
-proc `=destroy`(channel:var InheritedChannel) = channel.close()
-proc `=copy`(dest:var InheritedChannel; source:InheritedChannel)
-  {.error:"Inherited worker channels are move-only".}
+proc `=destroy`*(channel: InheritedChannel) {.raises: [].} =
+  if channel.handle > 0: lc_worker_close_fd(channel.handle - 1)
+proc `=copy`*(dest: var InheritedChannel; source: InheritedChannel)
+  {.error: "Inherited worker channels are move-only".}
 
 proc spawnWorker*(trustedExecutable:string; role:WorkerRole;
                   verifiedHome,verifiedRuntime:string):PrivateWorker =

@@ -560,6 +560,63 @@ def check_text_files(paths: list[Path], errors: list[str], counts: dict[str, int
     counts['text_files'] = checked
 
 
+def _native_source_path(path: Path) -> bool:
+    return path.is_file() and (
+        not path.is_relative_to(ROOT)
+        or path.is_relative_to(DEBIAN_ROOT / 'scripts/native')
+    )
+
+
+def _display_path(path: Path) -> str:
+    return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else path.name
+
+
+_C_COMMENT_OR_STRING = re.compile(
+    r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
+)
+_NIM_EMIT_BLOCK = re.compile(
+    r'\{\.emit:\s*(?:r?"""([\s\S]*?)"""|r?"((?:\\.|[^"\\])*)")\s*\.\}',
+)
+_NIM_VAR_DESTROY = re.compile(r'^\s*proc\s+`=destroy`\s*\*?\s*\([^)\n]*:\s*var\b')
+_C_BANNED_API = re.compile(
+    r'\b(gets|strcpy|strcat|sprintf|vsprintf|strtok|sscanf|getpass)\s*\('
+)
+_C_REALLOC_SELF_ASSIGN = re.compile(
+    r'(?:^|[;{}()\s])([A-Za-z_][A-Za-z0-9_]*(?:\s*(?:->|\.)\s*[A-Za-z_][A-Za-z0-9_]*)*)'
+    r'\s*=\s*(?:\([^()\n]*\)\s*)?realloc\s*\(\s*'
+    r'([A-Za-z_][A-Za-z0-9_]*(?:\s*(?:->|\.)\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*,'
+)
+_LUAJIT_NEWSTATE = re.compile(r'\bluaL_newstate\s*\(')
+
+
+def _strip_c_comments_and_strings(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token.startswith('//'):
+            return ''
+        if token.startswith('/*'):
+            return '\n' * token.count('\n')
+        return '""' if token.startswith('"') else "''"
+
+    return _C_COMMENT_OR_STRING.sub(_replace, text)
+
+
+def _native_c_spans(path: Path):
+    if not _native_source_path(path):
+        return
+    if path.suffix in {'.c', '.h', '.cpp', '.hpp'}:
+        yield 1, _strip_c_comments_and_strings(_read_text(path))
+    elif path.suffix == '.nim':
+        source = _read_text(path)
+        for match in _NIM_EMIT_BLOCK.finditer(source):
+            line_start = source.rfind('\n', 0, match.start()) + 1
+            if source[line_start:match.start()].lstrip().startswith('#'):
+                continue
+            group_idx = 1 if match.group(1) is not None else 2
+            start_line = source.count('\n', 0, match.start(group_idx)) + 1
+            yield start_line, _strip_c_comments_and_strings(match.group(group_idx))
+
+
 def _nim_sources(paths: list[Path]):
     for path in paths:
         if path.suffix == '.nim' and path.is_file():
@@ -571,7 +628,7 @@ def _check_nim_bare_except(paths: list[Path], errors: list[str], counts: dict[st
     for path, source in _nim_sources(paths):
         for line_number, line in enumerate(source.splitlines(), 1):
             if re.search(r'\bexcept\s*(?::|Exception\s*:)', line):
-                errors.append(f'{path.relative_to(ROOT)}:{line_number}: bare Nim except requires CatchableError or a concrete type')
+                errors.append(f'{_display_path(path)}:{line_number}: bare Nim except requires CatchableError or a concrete type')
                 findings += 1
     counts['nim_bare_except'] = findings
 
@@ -591,7 +648,7 @@ def _check_nim_inline_if_cstring(paths: list[Path], errors: list[str], counts: d
             if stripped.startswith('#'):
                 continue
             if inline_paren_if.search(line) or inline_temp_cstring.search(line):
-                errors.append(f'{path.relative_to(ROOT)}:{line_number}: inline conditional .cstring needs a stable string backing value')
+                errors.append(f'{_display_path(path)}:{line_number}: inline conditional .cstring needs a stable string backing value')
                 findings += 1
     counts['nim_inline_if_cstring'] = findings
 
@@ -602,7 +659,7 @@ def _check_nim_cdecl_exception_guard(paths: list[Path], errors: list[str], count
     for path, source in _nim_sources(paths):
         for line_number, line in enumerate(source.splitlines(), 1):
             if declaration.search(line) and 'raises: []' not in line:
-                errors.append(f'{path.relative_to(ROOT)}:{line_number}: cdecl callback must declare raises: []')
+                errors.append(f'{_display_path(path)}:{line_number}: cdecl callback must declare raises: []')
                 findings += 1
     counts['nim_cdecl_exception_guard'] = findings
 
@@ -649,10 +706,79 @@ def _check_nim_cint_bool_cast(paths: list[Path], errors: list[str], counts: dict
                 if inner.startswith('if '):
                     continue
                 if bool_op.search(inner) or (or_op.search(inner) and not bitmask_or.fullmatch(inner)):
-                    errors.append(f'{path.relative_to(ROOT)}:{line_number}: boolean Nim expression must use an explicit cbool conversion')
+                    errors.append(f'{_display_path(path)}:{line_number}: boolean Nim expression must use an explicit cbool conversion')
                     findings += 1
                     break
     counts['nim_cint_bool_cast'] = findings
+
+
+def _check_nim_var_destroy(paths: list[Path], errors: list[str], counts: dict[str, int]) -> None:
+    findings = 0
+    for path in paths:
+        if path.suffix != '.nim' or not _native_source_path(path):
+            continue
+        for line_number, line in enumerate(_read_text(path).splitlines(), 1):
+            if line.lstrip().startswith('#'):
+                continue
+            if _NIM_VAR_DESTROY.search(line):
+                errors.append(
+                    f'{_display_path(path)}:{line_number}: deprecated Nim 1.x var =destroy hook; '
+                    'use value-based =destroy(x: T)'
+                )
+                findings += 1
+    counts['nim_var_destroy'] = findings
+
+
+def _check_c_banned_apis(paths: list[Path], errors: list[str], counts: dict[str, int]) -> None:
+    findings = 0
+    for path in paths:
+        for start_line, body in _native_c_spans(path):
+            for offset, line in enumerate(body.splitlines()):
+                for match in _C_BANNED_API.finditer(line):
+                    errors.append(
+                        f'{_display_path(path)}:{start_line + offset}: banned unbounded/obsolete C API '
+                        f'{match.group(1)}()'
+                    )
+                    findings += 1
+    counts['c_banned_apis'] = findings
+
+
+def _check_c_realloc_self_assign(paths: list[Path], errors: list[str], counts: dict[str, int]) -> None:
+    findings = 0
+    for path in paths:
+        for start_line, body in _native_c_spans(path):
+            for offset, line in enumerate(body.splitlines()):
+                for match in _C_REALLOC_SELF_ASSIGN.finditer(line):
+                    lhs = re.sub(r'\s+', '', match.group(1))
+                    arg = re.sub(r'\s+', '', match.group(2))
+                    if lhs == arg:
+                        errors.append(
+                            f'{_display_path(path)}:{start_line + offset}: realloc() self-assignment '
+                            f'on {lhs} leaks original allocation on OOM'
+                        )
+                        findings += 1
+    counts['c_realloc_self_assign'] = findings
+
+
+def _check_luajit_unbounded_state(paths: list[Path], errors: list[str], counts: dict[str, int]) -> None:
+    findings = 0
+    for path in paths:
+        if path.suffix != '.c' or not _native_source_path(path):
+            continue
+        stripped = _strip_c_comments_and_strings(_read_text(path))
+        matches = list(_LUAJIT_NEWSTATE.finditer(stripped))
+        if not matches:
+            continue
+        if re.search(r'\bRLIMIT_AS\b', stripped) and re.search(r'\bSECCOMP_SET_MODE_FILTER\b', stripped):
+            continue
+        for match in matches:
+            line_number = stripped.count('\n', 0, match.start()) + 1
+            errors.append(
+                f'{_display_path(path)}:{line_number}: luaL_newstate() requires RLIMIT_AS and '
+                'SECCOMP_SET_MODE_FILTER in the same translation unit'
+            )
+            findings += 1
+    counts['luajit_unbounded_state'] = findings
 
 
 def _shellcheck_findings(output: str, *, unbound: bool) -> list[dict]:
@@ -5805,7 +5931,9 @@ def main() -> int:
             check_preseed_commands, check_markers, check_structured, check_apparmor,
             check_apt_preference_dependencies, _check_nim_bare_except,
             _check_nim_inline_if_cstring, _check_nim_cdecl_exception_guard,
-            _check_nim_cint_bool_cast,
+            _check_nim_cint_bool_cast, _check_nim_var_destroy,
+            _check_c_banned_apis, _check_c_realloc_self_assign,
+            _check_luajit_unbounded_state,
         )
         for check in checks:
             try:

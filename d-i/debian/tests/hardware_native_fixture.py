@@ -39,7 +39,8 @@ def build_driver():
     binary = work / 'regression'
     subprocess.run(['/usr/bin/nim', 'c', '--skipUserCfg:on', '--skipParentCfg:on',
                     '--skipProjCfg:on', '--noNimblePath', '--mm:arc', '--threads:off',
-                    '-d:release', '-d:hardwareRegression', '--checks:on', '--assertions:on', '--passC:-D_GNU_SOURCE',
+                    '-d:release', '-d:useMalloc', '-d:hardwareRegression', '--checks:on', '--assertions:on',
+                    '--passC:-D_GNU_SOURCE', '--passC:-D_FORTIFY_SOURCE=3',
                     '--nimcache:' + str(work / 'cache'), '--out:' + str(binary),
                     str(work / 'regression_fixture.nim')], cwd=work, env=env,
                    timeout=240, check=True)

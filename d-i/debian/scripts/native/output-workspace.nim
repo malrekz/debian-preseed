@@ -227,7 +227,7 @@ static int ws_publish(int dir,const char *old,size_t old_len,const char *next,si
      * failure. The operator can inspect or recover an uncertain reload. */
     unsigned char bytes[16];char temp[64];
     if (getrandom(bytes,sizeof bytes,GRND_NONBLOCK)!=(ssize_t)sizeof bytes) return -1;
-    strcpy(temp,".output.");
+    memcpy(temp,".output.",9);
     for (size_t i=0;i<sizeof bytes;i++) snprintf(temp+8+2*i,3,"%02x",(unsigned)bytes[i]);
     int fd=openat(dir,temp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if (fd<0) return -1;

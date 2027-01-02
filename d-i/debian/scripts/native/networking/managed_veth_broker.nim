@@ -153,7 +153,8 @@ static int mb_notify_progress(unsigned phase) {
         "STATUS=Waiting for exact surviving resource reconciliation",
         "STATUS=Preparing native DNS and BPF owners",
         "READY=1\nSTATUS=Schema-2 infrastructure and admission qualified",
-        "STOPPING=1\nSTATUS=Closing native admission and retiring owned resources"
+        "STOPPING=1\nSTATUS=Closing native admission and retiring owned resources",
+        "WATCHDOG=1"
     };
     static const char expected[]="__INSTALLER_PATH_DIR_RUN__/systemd/notify";
     const char *path=getenv("NOTIFY_SOCKET");
@@ -172,6 +173,35 @@ static int mb_notify_progress(unsigned phase) {
        (struct sockaddr *)&address,
        (socklen_t)(offsetof(struct sockaddr_un,sun_path)+sizeof expected));
     close(fd);return sent==(ssize_t)length?0:-1;
+}
+static int64_t mb_watchdog_interval_ms(void) {
+    const char *raw=getenv("WATCHDOG_USEC");
+    if(!raw||!*raw)return 0;
+    const char *pid_env=getenv("WATCHDOG_PID");
+    if(pid_env&&*pid_env) {
+        uint64_t parsed_pid=0;
+        const char *pp=pid_env;
+        while(*pp>='0'&&*pp<='9') {
+            uint64_t d=(uint64_t)(*pp-'0');
+            if(parsed_pid>(UINT64_MAX-d)/10U)return 0;
+            parsed_pid=parsed_pid*10U+d;
+            ++pp;
+        }
+        if(*pp||parsed_pid==0||parsed_pid!=(uint64_t)getpid())return 0;
+    }
+    uint64_t usec=0;
+    const char *p=raw;
+    while(*p>='0'&&*p<='9') {
+        uint64_t d=(uint64_t)(*p-'0');
+        if(usec>(UINT64_MAX-d)/10U)return 0;
+        usec=usec*10U+d;
+        ++p;
+    }
+    if(*p||usec==0)return 0;
+    uint64_t half_ms=usec/2000U;
+    if(half_ms<1000U)return 1000;
+    if(half_ms>30000U)return 30000;
+    return (int64_t)half_ms;
 }
 static int mb_sysctl(const char *path,const char *value) {
     int fd=open(path,O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
@@ -1305,11 +1335,11 @@ static int mb_qdisc_self_test(void) {
     uint32_t values[8]={1024,64,8,3000,15000,UINT32_MAX,1,UINT32_MAX};
     if(!mb_qdisc_fresh(&g)||mb_qdisc_exact(&g,MB_Q_NOQUEUE,2,values))return 0;
     g.count=3;g.rows[0].handle=0x10000;g.rows[0].parent=TC_H_ROOT;
-    strcpy(g.rows[0].kind,"mq");g.rows[0].queue_stats=1;
+    memcpy(g.rows[0].kind,"mq",3);g.rows[0].queue_stats=1;
     for(unsigned q=1;q<=2;++q) {
         struct mb_qdisc_row *row=&g.rows[q];
         row->handle=(q+1)<<16;row->parent=0x10000|q;
-        strcpy(row->kind,"fq");row->seen=255;row->queue_stats=1;
+        memcpy(row->kind,"fq",3);row->seen=255;row->queue_stats=1;
         memcpy(row->values,values,sizeof values);
     }
     if(mb_qdisc_fresh(&g)||!mb_qdisc_exact(&g,MB_Q_FQ,2,values))return 0;
@@ -9712,6 +9742,11 @@ proc workerAdmissionBoundaryRaw(fds:ptr TPollfd; count:csize_t; deadline:int64):
 proc workerAdmissionSelfTestRaw():cint {.importc:"mb_worker_admission_self_test",nodecl.}
 proc stopWaitSelfTestRaw(): cint {.importc: "mb_stop_wait_self_test", nodecl.}
 proc notifyProgressRaw(phase:cuint):cint {.importc:"mb_notify_progress",nodecl.}
+proc watchdogIntervalMsRaw():int64 {.importc:"mb_watchdog_interval_ms",nodecl.}
+proc maybeNotifyWatchdog(watchdogMs:int64; nextWatchdogAt:var int64) =
+  if watchdogMs>0 and monotonicMillis()>=nextWatchdogAt:
+    discard notifyProgressRaw(5)
+    nextWatchdogAt=monotonicMillis()+watchdogMs
 proc ownerLockRaw(path: cstring): cint {.importc: "mb_owner_lock", nodecl.}
 proc makeTagRaw(tag: pointer; cap: csize_t): cint {.importc: "mb_make_tag", nodecl.}
 proc createConfiguredVethRaw(hostNs,peerNs,client:cint; host,peer,tag:cstring;
@@ -9954,10 +9989,20 @@ proc createPrivatePairRaw(host,application,router:cint; device,inode:uint64; cli
                           localIndex,peerIndex:ptr cint; deadline:int64):cint
   {.importc:"mb_create_private_pair",nodecl.}
 
-type PrivateRouterPin = ref object
-  host,application,network:ServicePin
-  reservation:ReservationId
-  generation:string
+type
+  PrivateRouterPinObj = object
+    host,application,network:ServicePin
+    reservation:ReservationId
+    generation:string
+  PrivateRouterPin = ref PrivateRouterPinObj
+
+proc `=copy`(dest: var PrivateRouterPinObj; src: PrivateRouterPinObj)
+  {.error: "private router pins are non-copyable".}
+proc `=destroy`(r: PrivateRouterPinObj) {.raises: [].} =
+  # Close ONLY exclusively owned r.network.fd; NEVER close borrowed host or application pins!
+  if r.network.fd >= 3:
+    discard posix.close(r.network.fd)
+  `=destroy`(r.generation)
 
 proc namespaceReceiptMatches(pin:ServicePin):bool =
   var observed:Stat
@@ -10001,7 +10046,7 @@ type
   NativePrivateRoute {.kernelAbi, importc:"struct mb_private_route".} = object
     family,role,table,priority,mark,mask,index:uint32
     gateway:array[16,uint8]
-  PrivateRouteReceipt = ref object
+  PrivateRouteReceipt {.acyclic.} = ref object
     router:PrivateRouterPin
     route:NativePrivateRoute
     name,tag:string
@@ -10188,7 +10233,7 @@ proc privateTunnelIntents(routing:PrivateRouting; allocation:TunnelAllocation;
     result.add(ResourceClaim(kind:ckRoute,role:"workload-egress-route",
       tag:privatePolicyRouteTag(routing,rrPacket,ipv6)))
 
-type PrivateTunnelReceipt = ref object
+type PrivateTunnelReceipt {.acyclic.} = ref object
   router:PrivateRouterPin
   owner:PrivateProxyOwner
   name,address,address6,tag:string
@@ -10245,7 +10290,7 @@ proc preparePrivateTunnel(store:ActivationStore; transaction:string; ledger:Reso
     found=true
   require(found,"private TUN reservation not journaled")
   result=PrivateTunnelReceipt(router:router,owner:owner,name:allocation.name,address:allocation.ipv4,
-    address6:allocation.ipv6,tag:tag,mtu:uint32(privateProxyMtu(owner)),routing:routing)
+    address6:allocation.ipv6,tag:tag,mtu:uint32(privateProxyMtu(owner)),routing:clonePrivateRouting(routing))
   require(reconcilePrivateTunnel(result,client,0,deadline),"private TUN name not proven absent")
   result.absentBeforeLaunch=true
   bindPrivateTunnelPrelaunch(owner,router.network,result.name,result.tag)
@@ -10946,6 +10991,47 @@ type
     retireFlows:bool
     deadline:int64
 
+proc cloneRoutedNftReceipt(src: RoutedNftReceipt): RoutedNftReceipt =
+  RoutedNftReceipt(
+    batch: cloneRoutedFirewallBatch(src.batch),
+    controls: src.controls,
+    appTag: src.appTag,
+    uplinkTag: src.uplinkTag,
+    appPeer: src.appPeer,
+    uplinkPeer: src.uplinkPeer,
+    router: src.router,
+    handle: src.handle,
+    cacheHandle: src.cacheHandle,
+    routerDevice: src.routerDevice,
+    routerInode: src.routerInode,
+    snapshot: src.snapshot,
+    retiredSnapshot: src.retiredSnapshot,
+    pendingStage: src.pendingStage,
+    creationIssued: src.creationIssued,
+    stageSnapshotKnown: src.stageSnapshotKnown,
+    stageReconciled: src.stageReconciled,
+    attempted: src.attempted,
+    cachePresent: src.cachePresent,
+    opened: src.opened,
+    startupOpened: src.startupOpened,
+    serviceOpened: src.serviceOpened,
+    quarantined: src.quarantined,
+    serviceTrafficAttempted: src.serviceTrafficAttempted,
+    flowTrafficAttempted: src.flowTrafficAttempted,
+    flowRetirementAttempted: src.flowRetirementAttempted,
+    flowRetirementProven: src.flowRetirementProven,
+    tableRetirementAttempted: src.tableRetirementAttempted,
+    startupTrafficAttempted: src.startupTrafficAttempted,
+    startupRetirementAttempted: src.startupRetirementAttempted,
+    startupRetired: src.startupRetired,
+    startupPolicy: src.startupPolicy,
+    startupRelay: src.startupRelay,
+    startupRelayTtl: src.startupRelayTtl,
+    tunnel: src.tunnel,
+    policyRouting: clonePrivateRouting(src.policyRouting),
+    policySpecs: src.policySpecs,
+    policyRoutes: src.policyRoutes)
+
 static:doAssert sizeof(StartupFlowPolicy)==120
 
 proc startupRouterFlowsRaw(ns:cint; dev,ino:uint64; v4,v6:cstring;
@@ -11278,7 +11364,7 @@ proc routedFingerprintSelfTest():bool =
       not routedAdmissionMatches(opened,fixture,true) or routedAdmissionMatches(opened,fixture,false) or
       routedAdmissionMatches(duplicate,fixture,true) or routedAdmissionMatches(foreign,fixture,true):
     return false
-  var intercept=fixture
+  var intercept=cloneRoutedFirewallBatch(fixture)
   intercept.interceptOnly=true
   let interceptOpened=parseJson("""{"name":"admission","type":"iface_index","handle":3,"elem":[12]}""")
   let wrongInterface=parseJson("""{"name":"admission","type":"iface_index","handle":3,"elem":[7]}""")
@@ -11287,7 +11373,7 @@ proc routedFingerprintSelfTest():bool =
       routedAdmissionMatches(interceptOpened,intercept,false) or
       routedAdmissionMatches(opened,intercept,true) or
       routedAdmissionMatches(wrongInterface,intercept,true):return false
-  var startup=intercept
+  var startup=cloneRoutedFirewallBatch(intercept)
   startup.startupOnly=true
   let startupOpened=parseJson("""{"name":"startup_admission","type":"iface_index","handle":5,"elem":[1,7]}""")
   let startupClosed=parseJson("""{"name":"startup_admission","type":"iface_index","handle":5}""")
@@ -11919,11 +12005,10 @@ proc stagePrivateIngressNft(store:ActivationStore; transaction:string; ledger:va
     ipv4:ingress.applicationIpv4,ipv6:ingress.applicationIpv6,seed:seed)
   let specs=privateProxyPolicyRouteSpecs(plane,selected.dnsProtocols,
     selected.dnsAddress,ingress.ipv4Ready,ingress.ipv6Ready,selected.secondaryDns)
-  let routing=candidate.veth.routing
-  let intents=privateProxyPolicyRouteIntents(routing,specs)
+  let intents=privateProxyPolicyRouteIntents(candidate.veth.routing,specs)
   let base=privateIngressReceiptBatch(
     compilePrivateIngressBatch(candidate,selected,plane,ingress.lease,dispatch,projection),
-    ingress,router.generation)
+    cloneRoutedIngress(ingress),router.generation)
   for role in [parProxy,parProbe,parTproxy,parTunnel]:
     require(accounts[role].uid!=resourceOwner.uid,"private service identity collides with workload")
   let tableIntent=ResourceClaim(kind:ckNftTable,role:"workload-egress",tag:base.table)
@@ -11947,11 +12032,11 @@ proc stagePrivateIngressNft(store:ActivationStore; transaction:string; ledger:va
   instance=preparePrivateProxy(ledger,router.reservation,candidate,selected,transaction,
     resourceOwner,parent,router.network,accounts,plane,allocation,dispatch,projection,effectiveMtu,deadline)
   stagePrivateServiceLeaves(instance,store,ledger)
-  let batch=privateStartupBatch(candidate,selected,projection,base,budget,
+  var batch=privateStartupBatch(candidate,selected,projection,base,budget,
     accounts[parProxy].uid,accounts[parProbe].uid,accounts[parTproxy].uid,accounts[parTunnel].uid,
     privateNftScopes(instance),reservedHostSlot(ledger,router.reservation,resourceOwner,router.generation))
-  receipt=RoutedNftReceipt(batch:batch,router:router,appTag:appTag,uplinkTag:uplinkTag,
-    appPeer:appPeer,uplinkPeer:uplinkPeer,policyRouting:routing,policySpecs:specs)
+  receipt=RoutedNftReceipt(batch:move(batch),router:router,appTag:appTag,uplinkTag:uplinkTag,
+    appPeer:appPeer,uplinkPeer:uplinkPeer,policyRouting:clonePrivateRouting(candidate.veth.routing),policySpecs:specs)
   let status=reconcileRoutedNft(router.host.fd,router.network.fd,client,receipt,rnStage,deadline)
   if receipt.handle!=0:
     liveAdmissionReceipts(store,transaction,router.reservation,ledger,[
@@ -12736,7 +12821,7 @@ proc rebindCandidate(active:var CandidateGeneration; activeRevision:var Candidat
   closeCandidate(activeRevision)
   activeRevision=desiredRevision
   desiredRevision=default(CandidateRevision)
-  active=desired
+  active=cloneCandidateGeneration(desired)
 
 proc recordedActivation(store:ActivationStore):JsonNode =
   # The journal is durable intent/receipt state, not evidence that a
@@ -12778,7 +12863,7 @@ type
     hostFacts,appFacts:SteeringFacts
     hostPlan,appPlan:SteeringPlan
     tuning:LinkTuning
-  SharedPrivateInstance = ref object
+  SharedPrivateInstance {.acyclic.} = ref object
     id:ReservationId
     deferredOwnerId:ReservationId
     deferredOwnerJournaled:bool
@@ -12806,7 +12891,7 @@ type
     tunnelTag:string
     attachments:HashSet[ReservationId]
     ready,retiring,retired:bool
-  NativeWorkload = ref object
+  NativeWorkload {.acyclic.} = ref object
     peer:WorkloadPeer
     id:ReservationId
     owner:ResourceOwner
@@ -13408,25 +13493,30 @@ proc isolatedBudgetSelfTest():bool =
 
 type WorkloadPollRange = tuple[first,last:int]
 
-proc signaledWorkloads(polls:openArray[TPollfd]; ranges:openArray[WorkloadPollRange];
-                        failedAdmission = -1):seq[int] =
+proc fillSignaledWorkloads(polls:openArray[TPollfd]; ranges:openArray[WorkloadPollRange];
+                           dst:var seq[int]; failedAdmission = -1) =
   ## Snapshot the affected owners before any serial retirement mutates
   ## the live inventory. Descending indices allow exact later deletion.
   ## A failed preparation must revoke even when it has no lifetime FD.
   check(failedAdmission >= -1 and failedAdmission<ranges.len,
     "workload.supervision","invalid failed admission index")
+  dst.setLen(0)
   if ranges.len==0:return
   for i in countdown(ranges.high,0):
     let bounds=ranges[i]
     check(bounds.first>=0 and bounds.first<=bounds.last and bounds.last<=polls.len,
       "workload.supervision","invalid lifetime poll range")
     if i==failedAdmission:
-      result.add(i)
+      dst.add(i)
       continue
     for j in bounds.first..<bounds.last:
       if polls[j].revents!=0:
-        result.add(i)
+        dst.add(i)
         break
+
+proc signaledWorkloads(polls:openArray[TPollfd]; ranges:openArray[WorkloadPollRange];
+                        failedAdmission = -1):seq[int] =
+  fillSignaledWorkloads(polls,ranges,result,failedAdmission)
 
 proc signaledWorkloadsSelfTest():bool =
   var polls:array[6,TPollfd]
@@ -13758,8 +13848,7 @@ proc exclusiveHostDnsCurrent(state:NativeBootstrap; deadline:int64):bool =
   try:
     if state==nil or not state.released or state.quarantined or
         not state.retainedCandidates.hasKey(state.infrastructureGeneration):return false
-    let original=state.retainedCandidates[state.infrastructureGeneration]
-    for endpoint in hostStubEndpoints(state.graph,original,deadline):
+    for endpoint in hostStubEndpoints(state.graph,state.retainedCandidates[state.infrastructureGeneration],deadline):
       if endpoint.kind==epManagedDns and endpoint.ownerAuthorized:return true
   except CatchableError:discard
   false
@@ -13774,7 +13863,6 @@ proc revokeLostHostDns(state:NativeBootstrap; candidate:CandidateGeneration;
   if not revokeAffectedWorkloads(state,live,extra,
       deadlineAfter(candidate.transport.lifecycle.rollbackMs)):return false
   affected.add(extra)
-  affected.sort(SortOrder.Descending)
   true
 
 proc revokeInfrastructure(state:NativeBootstrap; live:openArray[NativeWorkload]; deadline:int64) =
@@ -14122,7 +14210,7 @@ proc prepareRoutedWorkload(store:ActivationStore; state:NativeBootstrap;
     # unique E-A veth pair and A-side nft fence.
     w.router = w.sharedInstance.router
     w.routerFacts = w.sharedInstance.routerFacts
-    w.routed = w.sharedInstance.routed
+    w.routed = cloneRoutedNftReceipt(w.sharedInstance.routed)
     w.forwardGate = w.sharedInstance.forwardGate
     w.directLink.hostIndex = w.sharedInstance.directLink.hostIndex
     w.directLink.peerIndex = w.sharedInstance.directLink.peerIndex
@@ -14288,8 +14376,8 @@ proc prepareRoutedWorkload(store:ActivationStore; state:NativeBootstrap;
     w.claims.add(privatePolicyRouteClaims(w.routed,w.peer.fd,deadline))
     # Independently recompile the already pinned graph and ensure that
     # its exact service leaves match the closed E policy.
-    let graphBase=privateIngressReceiptBatch(privateIngressBatch(w.privateProxy),
-      w.routed.batch.ingress,candidate.digest)
+    let graphBase=privateIngressReceiptBatch(cloneTproxyBatch(privateIngressBatch(w.privateProxy)),
+      cloneRoutedIngress(w.routed.batch.ingress),candidate.digest)
     let graphBatch=privateStartupBatch(candidate,w.selected,projection,graphBase,w.budget,
       inputs.privateAccounts[parProxy].uid,inputs.privateAccounts[parProbe].uid,
       inputs.privateAccounts[parTproxy].uid,inputs.privateAccounts[parTunnel].uid,
@@ -14504,27 +14592,30 @@ proc closePrivateStartupFences(w:NativeWorkload; deadline:int64):bool =
   hostClosed and routerClosed
 
 proc privateStartupEvidence(w:NativeWorkload):StartupQualificationEvidence =
-  let batch=w.routed.batch
-  check(batch.startupOnly and batch.startupProjection.isCompiled and
-    batch.startupProjection.cells.len in 1..4 and w.selected.proxyPort in 1..65535 and
+  check(w.routed.batch.startupOnly and w.routed.batch.startupProjection.isCompiled and
+    w.routed.batch.startupProjection.cells.len in 1..4 and w.selected.proxyPort in 1..65535 and
     verifyPrivateRouter(w.router) and w.routed.handle!=0,
     "workload.proxy","missing exact startup flow projection")
   result=StartupQualificationEvidence(egressInode:w.router.network.inode,
     egressDevice:w.router.network.device,tableHandle:w.routed.handle,
     controlPort:uint16(w.selected.proxyPort))
-  if batch.ingress.ipv4Ready:
-    result.router4= $batch.ingress.routerIpv4
+  if w.routed.batch.ingress.ipv4Ready:
+    result.router4= $w.routed.batch.ingress.routerIpv4
     result.nat4= $parseIpAddress(w.directLink.uplinkSource)
-  if batch.ingress.ipv6Ready:
-    result.router6= $batch.ingress.routerIpv6
+  if w.routed.batch.ingress.ipv6Ready:
+    result.router6= $w.routed.batch.ingress.routerIpv6
     if w.routed.policyRouting.ipv6Nat:result.nat6= $parseIpAddress(w.directLink.uplinkSource6)
-  for cell in batch.startupProjection.cells:
-    let v4=cell.remote.address.family==IpAddressFamily.IPv4
-    check(cell.remote.bits==(if v4:32 else:128) and cell.protocol in {schemaFirewall.fpTcp,schemaFirewall.fpUdp} and
-      cell.ports.len==1 and cell.ports[0].first==cell.ports[0].last and cell.ports[0].first in 1..65535,
+  for ci in 0 ..< w.routed.batch.startupProjection.cells.len:
+    let v4=w.routed.batch.startupProjection.cells[ci].remote.address.family==IpAddressFamily.IPv4
+    check(w.routed.batch.startupProjection.cells[ci].remote.bits==(if v4:32 else:128) and
+      w.routed.batch.startupProjection.cells[ci].protocol in {schemaFirewall.fpTcp,schemaFirewall.fpUdp} and
+      w.routed.batch.startupProjection.cells[ci].ports.len==1 and
+      w.routed.batch.startupProjection.cells[ci].ports[0].first==w.routed.batch.startupProjection.cells[ci].ports[0].last and
+      w.routed.batch.startupProjection.cells[ci].ports[0].first in 1..65535,
       "workload.proxy","nonexact startup flow tuple")
-    result.targets.add((address: $cell.remote.address,
-      protocol:(if cell.protocol==schemaFirewall.fpTcp:6'u8 else:17'u8),port:uint16(cell.ports[0].first)))
+    result.targets.add((address: $w.routed.batch.startupProjection.cells[ci].remote.address,
+      protocol:(if w.routed.batch.startupProjection.cells[ci].protocol==schemaFirewall.fpTcp:6'u8 else:17'u8),
+      port:uint16(w.routed.batch.startupProjection.cells[ci].ports[0].first)))
 
 proc startupRelayEvidence(row:ProbeRelayReceipt):StartupQualificationRelay =
   StartupQualificationRelay(clientCookie:row.clientCookie,relayCookie:row.relayCookie,
@@ -15000,7 +15091,7 @@ proc verifyWorkloadLinkTuning(state:NativeBootstrap; w:NativeWorkload; deadline:
       not state.retainedCandidates.hasKey(r.generation) or
       not namespaceReceiptMatches(w.directHost) or not namespaceReceiptMatches(w.application) or
       privateNamespaceRaw(w.directHost.fd,w.application.fd)!=1:return false
-  let original=state.retainedCandidates[r.generation]
+  template original: CandidateGeneration = state.retainedCandidates[r.generation]
   if original.digest!=r.generation or original.veth.link!=r.tuning:return false
   let routed=topology==tkApplicationEgressHost
   let endpoints=if routed:4 else:2
@@ -16453,7 +16544,7 @@ proc admitNativeWorkload(store:ActivationStore; state:NativeBootstrap;
     let plannedInbound=preflightInboundListeners(candidate,w.selected,inputs,inventory,w.directLink,
       w.peer.uid,w,live,deadline)
     inbound=plannedInbound
-    w.inboundProjection=inbound
+    w.inboundProjection=schemaFirewall.cloneInboundProjection(inbound)
     w.listenerBindings=schemaFirewall.effectiveListenerBindings(inbound)
     if w.selected.transport.profile.channels[channelIcmp].enabled:
       let control=schemaFirewall.compileGeneralIcmpProjection(candidate.firewall,w.selected.firewall,
@@ -16907,7 +16998,7 @@ proc admitNativeWorkload(store:ActivationStore; state:NativeBootstrap;
   if w.sharedInstance!=nil and w.sharedInstance.id==w.id:
     w.sharedInstance.router=w.router
     w.sharedInstance.routerFacts=w.routerFacts
-    w.sharedInstance.routed=w.routed
+    w.sharedInstance.routed=cloneRoutedNftReceipt(w.routed)
     w.sharedInstance.forwardGate=w.forwardGate
     w.sharedInstance.directLink=w.directLink
     w.sharedInstance.privateProxy=w.privateProxy
@@ -16988,6 +17079,7 @@ proc serveNativeWorkload(store:ActivationStore; peer:WorkloadPeer; selected:Effe
     if not revokeCancelledAdmission(state,candidate,inputs,live,routeWatch,affected):
       revokeInfrastructure(state,live,deadlineAfter(candidate.transport.lifecycle.rollbackMs))
       return false
+    affected.sort(SortOrder.Descending)
     for i in affected:
       if not retireWorkload(store,state,live[i],deadlineAfter(candidate.transport.lifecycle.rollbackMs)):
         revokeInfrastructure(state,live,deadlineAfter(candidate.transport.lifecycle.rollbackMs))
@@ -17503,7 +17595,7 @@ proc reloadNativeGeneration(store:ActivationStore; state:NativeBootstrap;
       quietActivationBoundary(nil,live,inputs,state,watch,committing),"retained activation boundary changed")
     require(commitNativeActivation(state,desired,revision,committing,replacePool,replaceDns),
       "native activation commit failed")
-    state.retainedCandidates[desired.digest]=desired
+    state.retainedCandidates[desired.digest]=cloneCandidateGeneration(desired)
     var unused:seq[string]
     for digest in state.retainedCandidates.keys:
       if digest notin generations:unused.add(digest)
@@ -18834,14 +18926,18 @@ proc runSchema2Broker():int =
     quietWorkloadBoundary(nil,live,inputs,state,watch,startupDeadline),
     "native infrastructure or IPC publication changed before admission")
   require(notifyProgressRaw(3)==0,"cannot acknowledge Schema-2 broker readiness")
+  let watchdogMs = watchdogIntervalMsRaw()
+  var nextWatchdogAt = if watchdogMs > 0: monotonicMillis() + watchdogMs else: 0'i64
   var resolverDirty=false
   var polls = newSeqOfCap[TPollfd](64)
+  var watchPolls = newSeqOfCap[TPollfd](8)
   var ranges = newSeqOfCap[WorkloadPollRange](16)
+  var affected = newSeqOfCap[int](16)
   while stoppingRaw()==0 and state!=nil and state.released:
-    if not verifyAdminListener(listener) or not verifyWorkloadListener(workListener) or
-        routeInvalidatedRaw()!=0:
+    if routeInvalidatedRaw()!=0:
       revokeInfrastructure(state,live,deadlineAfter(candidate.transport.lifecycle.rollbackMs))
       return 1
+    maybeNotifyWatchdog(watchdogMs, nextWatchdogAt)
     # Drain callbacks, but check route and child death before expensive
     # resolver verification. Preserve dirty state across interrupted polls.
     resolverDirty=consumeResolvedChanges(inputs.resolved) or resolverDirty
@@ -18868,6 +18964,8 @@ proc runSchema2Broker():int =
       polls.add(TPollfd(fd:query.peer.fd,events:cshort(POLLIN)))
       polls.add(TPollfd(fd:query.peer.pidfd,events:cshort(POLLIN)))
       if pollDeadline<0 or query.expires<pollDeadline:pollDeadline=query.expires
+    if watchdogMs>0 and (pollDeadline<0 or nextWatchdogAt<pollDeadline):
+      pollDeadline=nextWatchdogAt
     let timeout=if resolverDirty:0.cint elif pollDeadline<0: -1.cint
       else:cint(min(int64(high(cint)),remainingMillis(pollDeadline)))
     let ready=waitBrokerRaw(addr polls[0],csize_t(polls.len),timeout)
@@ -18875,6 +18973,7 @@ proc runSchema2Broker():int =
     if ready<0:
       if osLastError()==OSErrorCode(EINTR):continue
       return 1
+    maybeNotifyWatchdog(watchdogMs, nextWatchdogAt)
     # A topology change, service exit, socket replacement or notification
     # loss invalidates the active receipt. Revoke before further administration.
     if not verifyAdminListener(listener) or not verifyWorkloadListener(workListener):
@@ -18897,21 +18996,75 @@ proc runSchema2Broker():int =
     # Revoke all concurrently signalled owners before serial resource
     # retirement, and before potentially slow resolver requalification.
     # Unrelated live owners retain their exact gates.
-    var affected=signaledWorkloads(polls,ranges)
+    fillSignaledWorkloads(polls,ranges,affected)
     if routeEventSeen:
       # Coalesce non-invalidating route/link bursts under route_debounce_ms
       # and requalify under resume_timeout_ms without tearing down healthy owners.
+      watchPolls.setLen(0)
+      for wi in 1..<busIndex:
+        watchPolls.add(TPollfd(fd:polls[wi].fd,events:cshort(POLLIN)))
       let resumeDeadline=deadlineAfter(candidate.transport.lifecycle.resumeMs)
       let debounceUntil=min(resumeDeadline,deadlineAfter(candidate.transport.lifecycle.routeDebounceMs))
       while remainingMillis(debounceUntil)>0 and stoppingRaw()==0:
-        var rp=TPollfd(fd:watch,events:cshort(POLLIN))
-        let r=waitBrokerRaw(addr rp,1,cint(min(int64(high(cint)),remainingMillis(debounceUntil))))
-        if r<=0: break
-        if (rp.revents and (POLLERR or POLLHUP or POLLNVAL))!=0 or
-            routeEventDrainRaw(watch)!=0:
+        for wp in watchPolls.mitems: wp.revents=0
+        let r=waitBrokerRaw(addr watchPolls[0],csize_t(watchPolls.len),
+          cint(min(int64(high(cint)),remainingMillis(debounceUntil))))
+        if stoppingRaw()!=0: break
+        if r<0:
+          if osLastError()==OSErrorCode(EINTR): continue
           revokeInfrastructure(state,live,deadlineAfter(candidate.transport.lifecycle.rollbackMs))
           return 1
-      if not verifyNativeBootstrap(state,candidate,resumeDeadline,true):
+        if r==0: break
+        for wi in 1..<watchPolls.len:
+          if watchPolls[wi].revents!=0:
+            revokeInfrastructure(state,live,deadlineAfter(candidate.transport.lifecycle.rollbackMs))
+            return 1
+        if watchPolls[0].revents!=0:
+          if (watchPolls[0].revents and (POLLERR or POLLHUP or POLLNVAL))!=0 or
+              routeEventDrainRaw(watch)!=0:
+            revokeInfrastructure(state,live,deadlineAfter(candidate.transport.lifecycle.rollbackMs))
+            return 1
+      var bootstrapOk=verifyNativeBootstrap(state,candidate,resumeDeadline,true)
+      if not bootstrapOk and stoppingRaw()==0 and remainingMillis(resumeDeadline)>0:
+        let maxAttempts=candidate.transport.lifecycle.maxAttempts
+        var delayMs=max(1'i64,int64(candidate.transport.lifecycle.initialDelayMs))
+        let maxDelayMs=max(delayMs,int64(candidate.transport.lifecycle.maximumDelayMs))
+        var attempt=0
+        while not bootstrapOk and attempt<maxAttempts and stoppingRaw()==0 and
+            remainingMillis(resumeDeadline)>0:
+          inc attempt
+          maybeNotifyWatchdog(watchdogMs, nextWatchdogAt)
+          let waitSlice=min(delayMs,remainingMillis(resumeDeadline))
+          if waitSlice>0:
+            let stepUntil=min(resumeDeadline,deadlineAfter(waitSlice))
+            while remainingMillis(stepUntil)>0 and stoppingRaw()==0:
+              maybeNotifyWatchdog(watchdogMs, nextWatchdogAt)
+              var stepWait=remainingMillis(stepUntil)
+              if watchdogMs>0:
+                stepWait=min(stepWait,max(1'i64,remainingMillis(nextWatchdogAt)))
+              for wp in watchPolls.mitems: wp.revents=0
+              let wr=waitBrokerRaw(addr watchPolls[0],csize_t(watchPolls.len),
+                cint(min(int64(high(cint)),stepWait)))
+              if stoppingRaw()!=0: break
+              if wr<0:
+                if osLastError()==OSErrorCode(EINTR): continue
+                revokeInfrastructure(state,live,deadlineAfter(candidate.transport.lifecycle.rollbackMs))
+                return 1
+              if wr==0: continue
+              for wi in 1..<watchPolls.len:
+                if watchPolls[wi].revents!=0:
+                  revokeInfrastructure(state,live,deadlineAfter(candidate.transport.lifecycle.rollbackMs))
+                  return 1
+              if watchPolls[0].revents!=0:
+                if (watchPolls[0].revents and (POLLERR or POLLHUP or POLLNVAL))!=0 or
+                    routeEventDrainRaw(watch)!=0:
+                  revokeInfrastructure(state,live,deadlineAfter(candidate.transport.lifecycle.rollbackMs))
+                  return 1
+          if stoppingRaw()!=0 or remainingMillis(resumeDeadline)<=0: break
+          maybeNotifyWatchdog(watchdogMs, nextWatchdogAt)
+          bootstrapOk=verifyNativeBootstrap(state,candidate,resumeDeadline,true)
+          delayMs=min(delayMs*2,maxDelayMs)
+      if not bootstrapOk:
         revokeInfrastructure(state,live,deadlineAfter(candidate.transport.lifecycle.rollbackMs))
         return 1
       # Fence and mark only workloads whose family/uplink is invalidated.
@@ -18929,7 +19082,6 @@ proc runSchema2Broker():int =
                    v6Now.gateway!=w.directLink.uplinkGateway6
         if v4Lost or v6Lost:
           affected.add(i)
-      affected.sort(SortOrder.Descending)
     let checkResolver=resolverDirty or bus.dirty or ready==0 or polls[busIndex].revents!=0 or
       (bus.deadline>=0 and remainingMillis(bus.deadline)<=0)
     # Even one signalled owner can leave an entire service/payload
@@ -18953,12 +19105,15 @@ proc runSchema2Broker():int =
     # with their existing exact gates/readback and per-owner deadline.
     affected.sort(SortOrder.Descending)
     for i in affected:
+      maybeNotifyWatchdog(watchdogMs, nextWatchdogAt)
       if not retireWorkload(store,state,live[i],deadlineAfter(candidate.transport.lifecycle.rollbackMs)):
         return 1
       live.delete(i)
     if (polls[0].revents and (POLLERR or POLLHUP or POLLNVAL))!=0 or
        (polls[workloadIndex].revents and (POLLERR or POLLHUP or POLLNVAL))!=0:return 1
-    var readable= -1
+    var readyQueries:array[4,int]
+    var readyQueryCount=0
+    var readyAdmit= -1
     if pending.len>0:
       let now=monotonicMillis()
       for i,query in pending.mpairs:
@@ -18967,46 +19122,57 @@ proc runSchema2Broker():int =
             (query.selected.generation.len!=0 and query.selected.generation!=candidate.digest) or
             (flags and (POLLERR or POLLHUP or POLLNVAL))!=0:
           closeWorkloadPeer(query.peer)
-        elif readable<0 and (flags and POLLIN)!=0:
-          readable=i
+        elif (flags and POLLIN)!=0:
+          if query.selected.generation.len==0:
+            if readyQueryCount<readyQueries.len:
+              readyQueries[readyQueryCount]=i
+              inc readyQueryCount
+          elif readyAdmit<0:
+            readyAdmit=i
     let administrative=(polls[0].revents and POLLIN)!=0
     var peer=WorkloadPeer(fd: -1,pidfd: -1)
     var selected:EffectiveCandidate
     var peerDeadline:int64
-    if not administrative and readable>=0:
-      if pending[readable].selected.generation.len==0:
+    if not administrative:
+      for qIdx in 0..<readyQueryCount:
+        if stoppingRaw()!=0 or routeInvalidatedRaw()!=0: break
+        let readable=readyQueries[qIdx]
         try:
-          let handoff=queryNativeWorkload(pending[readable].peer,candidate,
+          var handoff=queryNativeWorkload(pending[readable].peer,candidate,
             revision,inputs,state,live,watch,pending,pending[readable].expires)
           pending[readable].expires=min(pending[readable].deadline,deadlineAfter(requestDeadlineMs))
-          pending[readable].selected=handoff
+          pending[readable].selected=move(handoff)
         except CatchableError as exc:
           closeWorkloadPeer(pending[readable].peer)
           stderr.writeLine("managed-veth-broker: workload query denied: " & exc.msg)
-      else:
-        peer=move(pending[readable].peer)
-        selected=move(pending[readable].selected)
-        peerDeadline=pending[readable].deadline
-        pending[readable].peer.fd= -1
-        pending[readable].peer.pidfd= -1
+      if readyAdmit>=0 and stoppingRaw()==0 and routeInvalidatedRaw()==0:
+        peer=move(pending[readyAdmit].peer)
+        selected=move(pending[readyAdmit].selected)
+        peerDeadline=pending[readyAdmit].deadline
+        pending[readyAdmit].peer.fd= -1
+        pending[readyAdmit].peer.pidfd= -1
     if pending.len>0:
-      for i in countdown(pending.high,0):
-        if pending[i].peer.fd<3:pending.delete(i)
+      var keep=0
+      for i in 0..<pending.len:
+        if pending[i].peer.fd>=3:
+          if keep!=i:
+            pending[keep]=move(pending[i])
+          inc keep
+      pending.setLen(keep)
     if administrative:
       let oldListener=workListener
+      maybeNotifyWatchdog(watchdogMs, nextWatchdogAt)
       serveAdmin(store,listener,state,candidate,revision,inputs,workListener,live,
         watch,prepareWait,retireWait)
+      maybeNotifyWatchdog(watchdogMs, nextWatchdogAt)
       # A reload can replace every watched FD (including the workload
       # listener). Never apply readiness from the previous poll array.
       if workListener!=oldListener or state==nil or not state.released:
         for query in pending.mitems:closeWorkloadPeer(query.peer)
         pending.setLen(0)
       continue
-    if peer.fd>=3:
-      if not serveNativeWorkload(store,peer,selected,state,candidate,revision,inputs,live,
-          workloadExecutable,torrentExecutable,watch,peerDeadline):return 1
-      continue
-    if (polls[workloadIndex].revents and POLLIN)!=0 and stoppingRaw()==0:
+    if (polls[workloadIndex].revents and POLLIN)!=0 and stoppingRaw()==0 and
+        int64(pending.len)<pendingLimit:
       let accepted=monotonicMillis()
       let admissionDeadline=accepted+int64(candidate.transport.lifecycle.admissionMs)
       let expires=min(admissionDeadline,accepted+int64(requestDeadlineMs))
@@ -19019,6 +19185,12 @@ proc runSchema2Broker():int =
           pending.add((peer:move(incoming),expires:expires,deadline:admissionDeadline,
             selected:default(EffectiveCandidate)))
         else:closeWorkloadPeer(incoming)
+    if peer.fd>=3:
+      maybeNotifyWatchdog(watchdogMs, nextWatchdogAt)
+      if not serveNativeWorkload(store,peer,selected,state,candidate,revision,inputs,live,
+          workloadExecutable,torrentExecutable,watch,peerDeadline):return 1
+      maybeNotifyWatchdog(watchdogMs, nextWatchdogAt)
+      continue
   result = if stoppingRaw()!=0: 0 else: 1
 
 proc activationPreflight(): int =

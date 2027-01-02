@@ -70,7 +70,7 @@ type
     dual,privacy:bool
     privacyPort:int
     privacyDns6:string
-  DnsNftOwner* = ref object
+  DnsNftOwner* {.acyclic.} = ref object
     host:ServicePin
     resolverFencePin:ServicePin # borrowed from the retained DNS graph
     resolverFencePath:tuple[path:string,level:int]
@@ -91,7 +91,7 @@ type
     forwardOpened,forwardStartupOpened,forwardServiceOpened:HashSet[int]
     forwardLinks:Table[ReservationId,HostForwardLink]
     quarantined,retired,creationAttempted:bool
-  HostForwardNft* = ref object
+  HostForwardNft* {.acyclic.} = ref object
     boundary:DnsNftOwner
     generation,boundaryGeneration:string
     boundaryReservation:ReservationId
@@ -119,7 +119,7 @@ type
     inbound:InboundProjection
     attempted,staged,retired,flowRetirementAttempted:bool
     startupAttempted,startupSealed:bool
-  HostWorkloadNft* = ref object
+  HostWorkloadNft* {.acyclic.} = ref object
     boundary:DnsNftOwner
     hostLocal,applicationLocal,privateProxy:bool
 
@@ -1869,10 +1869,10 @@ proc prepareHostForwardNft*(boundary:DnsNftOwner; original,candidate:CandidateGe
   let privateProxy=selected.transport.needsPrivateProxy
   if selected.transport.topology.kind==tkApplicationEgressHost:
     let expected=if privateProxy:
-      let base=privateIngressReceiptBatch(compilePrivateIngressBatch(candidate,selected,
+      var base=privateIngressReceiptBatch(compilePrivateIngressBatch(candidate,selected,
         planCandidateDataPlane(candidate,selected,[]),reservation,privateDispatch,projection),
-        routed.ingress,candidate.digest)
-      privateStartupBatch(candidate,selected,projection,base,budget,
+        cloneRoutedIngress(routed.ingress),candidate.digest)
+      privateStartupBatch(candidate,selected,projection,move(base),budget,
         routed.startupProxyUid,routed.startupProbeUid,routed.liveTproxyUid,routed.liveTunnelUid,
         routed.privateScopes,link.slot)
     else:compileRoutedFirewall(candidate,selected,projection,routed.ingress,budget)
@@ -2487,7 +2487,7 @@ proc hostForwardNftSelfTest*():bool =
     TupleCell(remote:Cidr(address:parseIpAddress("192.0.2.1"),bits:32),
       protocol:fpTcp,ports: @[PortInterval(first:443,last:443)])])
   let lease=HostForwardNft(reservation:5,hostName:"veth0-app",link:link,
-    projection:projection,localProjection:OutboundProjection(compiled:true,cells: @[
+    projection:cloneOutboundProjection(projection),localProjection:OutboundProjection(compiled:true,cells: @[
       TupleCell(remote:Cidr(address:parseIpAddress("192.0.2.2"),bits:32),protocol:fpTcp,
         ports: @[PortInterval(first:8443,last:8443)])]),
     reservedPrefixes: @["10.203.0.0/29","10.204.0.0/29"],
@@ -2495,22 +2495,22 @@ proc hostForwardNftSelfTest*():bool =
     dnsProtocols:{fpTcp,fpUdp},dnsAddress:"10.0.2.3",
     dnsEndpoint:DnsEndpoint(address:"127.0.0.1",port:1054),dnsIndex:index,
     dnsSocketScope:socketScope("system.slice/fixture",2),dnsUid:1001)
-  let a=projection.cells[0]
-  let b=lease.localProjection.cells[0]
+  let a=cloneTupleCell(projection.cells[0])
+  let b=cloneTupleCell(lease.localProjection.cells[0])
   let c=TupleCell(remote:Cidr(address:parseIpAddress("2001:db8::1"),bits:128),
     protocol:fpUdp,ports: @[PortInterval(first:8443,last:8443)])
-  let service=OutboundProjection(compiled:true,cells: @[a,b,c])
-  let forwarded=OutboundProjection(compiled:true,cells: @[a,c])
-  let local=OutboundProjection(compiled:true,cells: @[b])
+  let service=OutboundProjection(compiled:true,cells: @[cloneTupleCell(a),cloneTupleCell(b),cloneTupleCell(c)])
+  let forwarded=OutboundProjection(compiled:true,cells: @[cloneTupleCell(a),cloneTupleCell(c)])
+  let local=OutboundProjection(compiled:true,cells: @[cloneTupleCell(b)])
   if not privateServiceProjectionMatches(service,forwarded,local) or
       privateServiceProjectionMatches(service,forwarded,OutboundProjection(compiled:true)) or
-      privateServiceProjectionMatches(service,forwarded,OutboundProjection(compiled:true,cells: @[a])) or
-      privateServiceProjectionMatches(service,OutboundProjection(compiled:true,cells: @[c,a]),local) or
-      privateServiceProjectionMatches(service,forwarded,OutboundProjection(cells: @[b])):return false
+      privateServiceProjectionMatches(service,forwarded,OutboundProjection(compiled:true,cells: @[cloneTupleCell(a)])) or
+      privateServiceProjectionMatches(service,OutboundProjection(compiled:true,cells: @[cloneTupleCell(c),cloneTupleCell(a)]),local) or
+      privateServiceProjectionMatches(service,forwarded,OutboundProjection(cells: @[cloneTupleCell(b)])):return false
   let base=copyForwardBatch(batch)
   var privateBatch=copyForwardBatch(base)
   let privateLease=HostForwardNft(reservation:5,hostName:lease.hostName,link:lease.link,
-    projection:lease.projection,localProjection:OutboundProjection(compiled:true),
+    projection:cloneOutboundProjection(lease.projection),localProjection:OutboundProjection(compiled:true),
     proxyProjection:OutboundProjection(compiled:true,cells: @[
       TupleCell(remote:Cidr(address:parseIpAddress("198.51.100.1"),bits:32),
         protocol:fpUdp,ports: @[PortInterval(first:8443,last:8443)])]),
@@ -2576,7 +2576,7 @@ proc hostForwardNftSelfTest*():bool =
   var dualBatch=copyForwardBatch(base)
   let dual=HostForwardNft(boundary:DnsNftOwner(ulaPrefix:parseUlaPrefix("fd123456789a\n")),
     reservation:lease.reservation,hostName:lease.hostName,link:lease.link,
-    projection:OutboundProjection(compiled:true,cells:projection.cells),
+    projection:cloneOutboundProjection(projection),
     localProjection:OutboundProjection(compiled:true),reservedPrefixes:lease.reservedPrefixes,
     quota:lease.quota,relatedErrors:true)
   dual.link.ipv6Ready=true
@@ -2769,24 +2769,25 @@ proc hostUdpListenerRules(batch:var DnsNftBatch; inbound:InboundProjection;
     # originate an outbound association from its listener port.
     batch.addRule("oa0","ct direction original " & ip & " saddr " &
       $binding.uplink.address & " " & proto & " sport " & $binding.port & " ","drop")
-  for cell in inbound.cells:
-    let binding=inbound.bindings[cell.binding]
-    let uplink=binding.uplink
-    check(binding.protocol in {fpTcp,fpUdp} and binding.port in 1..65535 and
-      uplink.ifindex in 1..int(high(int32)) and uplink.ifname.len in 1..15 and
-      uplink.ifname.allCharsInSet({'a'..'z','A'..'Z','0'..'9','_','-','.',':','@'}),
+  for ci in 0 ..< inbound.cells.len:
+    let bi=inbound.cells[ci].binding
+    check(inbound.bindings[bi].protocol in {fpTcp,fpUdp} and inbound.bindings[bi].port in 1..65535 and
+      inbound.bindings[bi].uplink.ifindex in 1..int(high(int32)) and inbound.bindings[bi].uplink.ifname.len in 1..15 and
+      inbound.bindings[bi].uplink.ifname.allCharsInSet({'a'..'z','A'..'Z','0'..'9','_','-','.',':','@'}),
       "network.host","unqualified listener binding")
-    let ip=if uplink.address.family==IpAddressFamily.IPv4:"ip" else:"ip6"
-    let proto=if binding.protocol==fpTcp:"tcp" else:"udp"
-    let peer= $cell.remote.address & "/" & $cell.remote.bits
-    let ports=nftPortIntervals(cell.remotePorts)
-    let device= $uplink.ifindex & " "
-    let name=" \"" & uplink.ifname & "\" "
-    let toListener=ip & " saddr " & peer & " " & ip & " daddr " & $uplink.address &
-      " " & proto & " sport " & ports & " " & proto & " dport " & $binding.port & " "
+    let ip=if inbound.bindings[bi].uplink.address.family==IpAddressFamily.IPv4:"ip" else:"ip6"
+    let proto=if inbound.bindings[bi].protocol==fpTcp:"tcp" else:"udp"
+    let peer= $inbound.cells[ci].remote.address & "/" & $inbound.cells[ci].remote.bits
+    let ports=nftPortIntervals(inbound.cells[ci].remotePorts)
+    let device= $inbound.bindings[bi].uplink.ifindex & " "
+    let name=" \"" & inbound.bindings[bi].uplink.ifname & "\" "
+    let addrStr= $inbound.bindings[bi].uplink.address
+    let portStr= $inbound.bindings[bi].port
+    let toListener=ip & " saddr " & peer & " " & ip & " daddr " & addrStr &
+      " " & proto & " sport " & ports & " " & proto & " dport " & portStr & " "
     let original="ct original protocol " & proto & " ct original " & ip & " saddr " & peer &
-      " ct original " & ip & " daddr " & $uplink.address & " ct original proto-src " &
-      ports & " ct original proto-dst " & $binding.port & " "
+      " ct original " & ip & " daddr " & addrStr & " ct original proto-src " &
+      ports & " ct original proto-dst " & portStr & " "
     let ingress="meta iif " & device & "iifname" & name & toListener & "socket wildcard 0 "
     batch.addRule(hostZoneHooks[1],ingress & scope,"jump","host_zone_output")
     # The outer input jump already pins the receiving cgroup and original
@@ -2794,8 +2795,8 @@ proc hostUdpListenerRules(batch:var DnsNftBatch; inbound:InboundProjection;
     # tuple, and only a successful shared quota verdict can leave this hook.
     batch.addRule("listener_in",ingress & original & "ct state { new, established } ",
       "jump","quota0",hostHandoff=true)
-    let reply=ip & " saddr " & $uplink.address & " " & ip & " daddr " & peer &
-      " " & proto & " sport " & $binding.port & " " & proto & " dport " & ports & " "
+    let reply=ip & " saddr " & addrStr & " " & ip & " daddr " & peer &
+      " " & proto & " sport " & portStr & " " & proto & " dport " & ports & " "
     batch.addRule("listener_out","meta oif " & device & "oifname" & name & reply & original &
       "ct state established ct status confirmed ","accept")
   for chain in ["listener_in","listener_out"]:batch.addRule(chain,"","drop")
@@ -3523,7 +3524,7 @@ proc directApplicationNftSelfTest*():bool =
   let errors=renderDirectApplication(candidate,repeat('a',32),5,"eth0",13,link,projection)
   if "meta iif 13 iifname \"eth0\" ip daddr 10.203.0.2 meta nfproto ipv4 ip protocol 1 @th,0,16 { 768-783, 2816-2817, 3072-3074 } accept" notin errors.stage or
       errors.chains["ia0"].len!=5 or "ct original" in errors.stage:return false
-  var dual=projection
+  var dual=cloneOutboundProjection(projection)
   dual.cells.add(TupleCell(zone:0,remote:Cidr(address:parseIpAddress("2001:db8::1"),bits:128),
     protocol:fpTcp,ports: @[PortInterval(first:443,last:443)]))
   try:
@@ -3645,7 +3646,7 @@ proc hostWorkloadNftSelfTest*():bool =
       listenerOnly.stage.count(hostAcceptStatement)!=2 or
       hostAcceptStatement & "jump quota0" notin listenerOnly.stage or
       incoming[4].verdict!="drop" or listenerOnly.chains["quota0"].len!=4:return false
-  var deniedInbound=inbound
+  var deniedInbound=cloneInboundProjection(inbound)
   deniedInbound.cells.setLen(0)
   let deniedListener=renderHostWorkload(repeat('a',32),7,1000,("system.slice/fixture",2),
     OutboundProjection(compiled:true),default(HostFlowQuota),0'u16,false,false,deniedInbound)

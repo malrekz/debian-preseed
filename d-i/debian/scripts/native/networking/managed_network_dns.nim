@@ -414,10 +414,9 @@ proc qualifiedDnsCatalog*(dns:DnsCatalog; projection:OutboundProjection):DnsCata
     let i=outboundCell(projection,address,fpTcp,server.endpoint.port)
     if i<0:continue
     check(dnsUpstreamFamilyAllowed(dns,address.family),"dns.owner","projection grants disabled upstream family")
-    let cell=projection.cells[i]
-    check(cell.endpoint==epConfiguredDnsUpstream and cell.remote.address==address and
-      cell.remote.bits==(if address.family==IpAddressFamily.IPv4:32 else:128) and
-      cell.ports == @[PortInterval(first:server.endpoint.port,last:server.endpoint.port)],
+    check(projection.cells[i].endpoint==epConfiguredDnsUpstream and projection.cells[i].remote.address==address and
+      projection.cells[i].remote.bits==(if address.family==IpAddressFamily.IPv4:32 else:128) and
+      projection.cells[i].ports == @[PortInterval(first:server.endpoint.port,last:server.endpoint.port)],
       "dns.owner","upstream grant is not the exact configured TLS tuple")
     result.servers.add(server)
   check(result.servers.len>0,"dns.owner","no policy-qualified TLS upstream")

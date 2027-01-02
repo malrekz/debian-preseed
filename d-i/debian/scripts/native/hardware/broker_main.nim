@@ -19,6 +19,23 @@ let environment= @["PATH=__INSTALLER_PATH_DIR_USR_SBIN__:__INSTALLER_PATH_DIR_US
 
 proc fail(message:string) {.noreturn.}=raise newException(TuningError,message)
 
+proc watchdogIntervalMs():int64 =
+  let raw=getEnv("WATCHDOG_USEC")
+  if raw.len==0 or raw.len>20: return 0
+  let pidEnv=getEnv("WATCHDOG_PID")
+  if pidEnv.len>0 and pidEnv != $getpid(): return 0
+  var usec=0'u64
+  for ch in raw:
+    if ch notin {'0'..'9'}: return 0
+    let d=uint64(ord(ch)-ord('0'))
+    if usec>(high(uint64)-d) div 10'u64: return 0
+    usec=usec*10'u64+d
+  if usec==0'u64: return 0
+  let halfMs=usec div 2000'u64
+  if halfMs<1000'u64: 1000'i64
+  elif halfMs>30000'u64: 30000'i64
+  else: int64(halfMs)
+
 proc onAc():bool =
   var observed,battery:bool
   var count=0
@@ -94,6 +111,7 @@ proc main():int =
     localSeat:seatEffect,onAc:acEffect)
   let broker=initBroker(config,effects)
   reactor=initReactor(broker,3)
+  let wdMs=watchdogIntervalMs()
   reactor.run(state.readState("controls.json",missing=true),
     proc():bool =
       result = false
@@ -101,7 +119,9 @@ proc main():int =
         cleanup=true
         return true
       result = false,
-    proc()=notifyService(notifyPath,"READY=1\nSTATUS=policy ownership reconciled"))
+    proc()=notifyService(notifyPath,"READY=1\nSTATUS=policy ownership reconciled"),
+    proc()=notifyService(notifyPath,"WATCHDOG=1"),
+    wdMs)
   if broker.runtime.unknownChild or broker.runtime.recovery!={}: return 1
   0
 

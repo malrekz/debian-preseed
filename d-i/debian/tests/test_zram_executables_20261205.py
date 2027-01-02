@@ -119,6 +119,7 @@ class NativeZramExecutables(unittest.TestCase):
             self.expect('zram-controller', 65, '--config', self.config, action)
 
     def test_native_setup_sizing_health_and_argument_admission(self):
+        self.assertNotIn('nanosleep(', (NATIVE / 'zram-setup-owner.nim').read_text(encoding='utf-8'))
         self.expect('zram-device-setup', 0, '--installer-self-test')
         for args in ((), ('start', 'extra'), ('stop', 'extra'),
                      ('provision',), ('provision', '--confirm=wrong')):

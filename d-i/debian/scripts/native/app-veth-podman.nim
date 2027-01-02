@@ -36,6 +36,8 @@ static int pv_init(void) {
     action.sa_handler=SIG_DFL;
     sigemptyset(&action.sa_mask);
     if(sigaction(SIGCHLD,&action,NULL)) return -1;
+    action.sa_handler=SIG_IGN;
+    if(sigaction(SIGPIPE,&action,NULL)) return -1;
     sigset_t mask;
     sigemptyset(&mask);
     sigaddset(&mask,SIGTERM);sigaddset(&mask,SIGINT);sigaddset(&mask,SIGHUP);
@@ -87,7 +89,9 @@ static int pv_wait(int exitfd,int watched,int timeout) {
     if(rc<0) return -1;
     if(f[0].revents) {
         struct signalfd_siginfo info;
-        if(read(pv_signal,&info,sizeof info)!=sizeof info) return -1;
+        ssize_t got;
+        do { got=read(pv_signal,&info,sizeof info); } while(got<0 && errno==EINTR);
+        if(got!=sizeof info) return -1;
         return 128+(int)info.ssi_signo;
     }
     if(f[1].revents&POLLNVAL || f[2].revents&POLLNVAL) return -1;
@@ -95,17 +99,13 @@ static int pv_wait(int exitfd,int watched,int timeout) {
     return f[2].revents?1:0;
 }
 static int pv_ready(int fd) {
-    /* Ignore SIGPIPE locally while sending the single readiness byte. */
-    struct sigaction action={0},old={0};
-    action.sa_handler=SIG_IGN;
-    if(sigaction(SIGPIPE,&action,&old)) return 0;
+    /* SIGPIPE is ignored once during pv_init(). */
     int flags=fcntl(fd,F_GETFL);
     ssize_t n=-1;
     if(flags>=0 && !fcntl(fd,F_SETFL,flags|O_NONBLOCK)) {
         do { n=write(fd,"1",1); } while(n<0 && errno==EINTR);
         if(fcntl(fd,F_SETFL,flags)) n=-1;
     }
-    sigaction(SIGPIPE,&old,NULL);
     return n==1;
 }
 static int pv_eof(int fd) {
@@ -148,25 +148,31 @@ static int pv_receive(int fd,char *out,size_t cap,int *lease) {
 }
 /* The worker is our direct child and remains unreaped until escalation.
  * Use pidfd_send_signal + poll on pidfd when available; never nanosleep. */
+static pid_t pv_waitpid_nohang(pid_t pid,int *status) {
+    pid_t r;
+    do { r=waitpid(pid,status,WNOHANG); } while(r<0 && errno==EINTR);
+    return r;
+}
 static int pv_cleanup_child(pid_t pid,int pidfd) {
     int status;
-    pid_t owned=waitpid(pid,&status,WNOHANG);
+    pid_t owned=pv_waitpid_nohang(pid,&status);
     if(owned==pid) return 0;
     if(owned!=0) return -1;
     if(pidfd>=0) {
         if(syscall(SYS_pidfd_send_signal,pidfd,SIGKILL,NULL,0U) && errno!=ESRCH) return -1;
         int64_t start=pv_now();
-        if(start<0) return waitpid(pid,&status,WNOHANG)==pid?0:-1;
+        if(start<0) return pv_waitpid_nohang(pid,&status)==pid?0:-1;
         int64_t deadline=start+2000;
         while(pv_now_timeout(deadline)>0) {
-            owned=waitpid(pid,&status,WNOHANG);
+            owned=pv_waitpid_nohang(pid,&status);
             if(owned==pid) return 0;
-            if(owned<0 && errno!=EINTR) return -1;
+            if(owned<0) return -1;
             int left=pv_now_timeout(deadline);
             struct pollfd f={pidfd,POLLIN,0};
-            if(poll(&f,1,left)<0 && errno!=EINTR) return -1;
+            int prc=poll(&f,1,left);
+            if((prc<0 && errno!=EINTR) || (prc>0 && (f.revents&(POLLERR|POLLNVAL)))) return -1;
         }
-        return waitpid(pid,&status,WNOHANG)==pid?0:-1;
+        return pv_waitpid_nohang(pid,&status)==pid?0:-1;
     }
     if(kill(pid,SIGKILL) && errno!=ESRCH) return -1;
     do {
@@ -184,6 +190,10 @@ static int pv_acquire(const char *worker,int ns,int exitfd,
         int n=fcntl(ns,F_DUPFD_CLOEXEC,5),c=fcntl(pair[1],F_DUPFD_CLOEXEC,5);
         if(n<0||c<0||dup2(n,3)<0||dup2(c,4)<0||
            syscall(SYS_close_range,5,~0U,0)) _exit(126);
+        struct sigaction dfl={0};
+        dfl.sa_handler=SIG_DFL;
+        sigemptyset(&dfl.sa_mask);
+        if(sigaction(SIGPIPE,&dfl,NULL)) _exit(126);
         sigset_t mask;sigemptyset(&mask);
         if(sigprocmask(SIG_SETMASK,&mask,NULL)) _exit(126);
         execl(worker,worker,(char*)NULL);
@@ -201,7 +211,7 @@ static int pv_acquire(const char *worker,int ns,int exitfd,
     if(bytes<0){result=-1;goto cleanup;}
     result=pv_wait(exitfd,pidfd,pv_now_timeout(deadline));
     if(result!=1) { if(result==0)result=-1;goto cleanup; }
-    if(waitpid(pid,&status,WNOHANG)!=pid){result=-1;goto cleanup;}
+    if(pv_waitpid_nohang(pid,&status)!=pid){result=-1;goto cleanup;}
     pid=-1;
     if(!WIFEXITED(status)||WEXITSTATUS(status)!=0){result=-1;goto cleanup;}
     result=pv_wait(exitfd,-1,0);

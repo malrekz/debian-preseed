@@ -52,7 +52,9 @@ def check_membership():
         require(re.search(r"\breturn\s*\{\s*schema\s*=\s*2\s*[,}]", text), name)
     evaluator = source(NETWORK / "managed_network_eval.c")
     contains(evaluator, "#define SCHEMA2_SNAPSHOT_LIMIT 8U",
-             "s->count==s->expected_count&&check_members(s)", "if(!allowed)return -1;")
+             "s->count==s->expected_count&&check_members(s)", "if(!allowed)return -1;",
+             "KEY_ARENA_LIMIT", "lua_rawget(", "lua_atpanic(", "budget->aborted")
+    excludes(evaluator, "lua_getfield(")
     opener = section(evaluator, "void *managed_network_snapshot_open_v2(", "\n}")
     contains(opener, "return snapshot_open(path, schema2_leaves, SCHEMA2_SNAPSHOT_LIMIT);")
     excludes(opener, "schema1", *LEGACY)
@@ -133,7 +135,8 @@ def check_publication():
     stage = source(SEED / "scripts/desktop/components/target-assets.sh")
     excludes(fresh + desktop + stage, "managed-network/applications.d", *LEGACY)
     unit = source(TARGET / "etc/systemd/desktop/system/app-veth.service")
-    contains(unit, "ExecStart=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-veth-broker")
+    contains(unit, "ExecStart=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-veth-broker",
+             "WatchdogSec=120s", "OOMPolicy=continue")
     verifier = source(NETWORK / "managed_network_validate.nim")
     control = source(NETWORK / "managed_network_ctl.nim")
     broker = source(NETWORK / "managed_veth_broker.nim")
@@ -144,7 +147,8 @@ def check_publication():
     contains(control, "requestAdmin(AdminRequest")
     contains(broker, '"--check-activation"', '"--installer-self-test"', "liveAdmissionAuthorize(",
              "releasePrivateServicePath(", "releasePrivatePayloadGates(", "liveRetirementComplete(",
-             "verifyPrivateProbeRelaySockets(")
+             "verifyPrivateProbeRelaySockets(", "mb_watchdog_interval_ms", "maybeNotifyWatchdog(",
+             "readyQueries:array[4,int]")
     proxy = source(NETWORK / "managed_network_proxy_owner.nim")
     contains(proxy, "generateCredentials(", "stagePrivateProxyConfig(", "stagePrivateHevConfig(",
              "stagePrivateHevServerConfig(", "stagePrivateHevServerAuth(", "srHevProxy",

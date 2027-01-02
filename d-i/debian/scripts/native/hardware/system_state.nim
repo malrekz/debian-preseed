@@ -10,9 +10,10 @@ type
     needFree:cint
   BusFailure* = object of TuningError
     busName*:string
-  Manager* = ref object
+  ManagerObj* = object
     bus:pointer
     deadline:int64
+  Manager* = ref ManagerObj
   PolicyUnit* = enum ppd, autostart
   UnitState* = object
     load*,active*,file*:string
@@ -51,6 +52,12 @@ proc sd_uid_is_on_seat(uid:Uid; active:cint; seat:cstring):cint
 {.pop.}
 proc cfree(value:pointer) {.importc:"free",header:"<stdlib.h>".}
 
+proc `=copy`*(dest: var ManagerObj; src: ManagerObj)
+  {.error: "systemd D-Bus managers are non-copyable".}
+proc `=destroy`*(m: ManagerObj) {.raises: [].} =
+  if m.bus != nil:
+    discard sd_bus_unref(m.bus)
+
 proc fail(message:string) {.noreturn.} = raise newException(TuningError,message)
 proc nowMs():int64 = getMonoTime().ticks div 1_000_000
 
@@ -61,7 +68,9 @@ proc openManager*(milliseconds=40_000):Manager =
   delEnv("DBUS_SYSTEM_BUS_ADDRESS")
   result=Manager(deadline:nowMs()+int64(milliseconds))
   if sd_bus_open_system(addr result.bus)<0 or result.bus==nil:
-    if result.bus!=nil: discard sd_bus_unref(result.bus)
+    if result.bus!=nil:
+      discard sd_bus_unref(result.bus)
+      result.bus=nil
     fail("system bus unavailable; no policy handover performed")
 
 when defined(hardwareRegression):
@@ -77,7 +86,9 @@ when defined(hardwareRegression):
     result=Manager(deadline:nowMs()+int64(milliseconds))
     try:
       if sd_bus_open_system(addr result.bus)<0 or result.bus==nil:
-        if result.bus!=nil: discard sd_bus_unref(result.bus)
+        if result.bus!=nil:
+          discard sd_bus_unref(result.bus)
+          result.bus=nil
         fail("private regression bus unavailable")
     finally: delEnv("DBUS_SYSTEM_BUS_ADDRESS")
 
@@ -215,6 +226,7 @@ proc job*(manager:Manager; action:JobAction; unit:PolicyUnit) =
   let path=manager.invokeMethod(member,unit,"ss","replace",expect="o")
   if not validJob(path): fail("invalid systemd job reply")
   let expires=min(manager.deadline-2000,nowMs()+20_000)
+  var backoff=10'i64
   try:
     while true:
       try:
@@ -227,8 +239,9 @@ proc job*(manager:Manager; action:JobAction; unit:PolicyUnit) =
             (action==stopUnit and actual in inactive): return
         fail("systemd job did not reach required state")
       if nowMs()>=expires: fail("systemd job timeout")
-      let delay=min(50'i64,max(0'i64,expires-nowMs()))
+      let delay=min(backoff,max(0'i64,expires-nowMs()))
       if delay>0:sleep(int(delay))
+      backoff=if backoff<20:20'i64 else:50'i64
   except CatchableError:
     let previous=manager.deadline
     manager.deadline=max(previous,nowMs()+1000)

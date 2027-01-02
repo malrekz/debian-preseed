@@ -33,8 +33,16 @@ proc close*(owner: var JournalOwner) =
   owner.lease.close()
   owner.tree.close()
 
-proc `=destroy`(owner: var JournalOwner) = close(owner)
-proc `=copy`(destination: var JournalOwner; source: JournalOwner)
+proc `=destroy`*(owner: JournalOwner) {.raises: [].} =
+  `=destroy`(owner.lease)
+  `=destroy`(owner.tree)
+  `=destroy`(owner.root)
+  `=destroy`((unsafeAddr owner.storeId)[])
+  `=destroy`(owner.binding)
+  `=destroy`((unsafeAddr owner.image)[])
+  `=destroy`(owner.raw)
+  `=destroy`(owner.marker)
+proc `=copy`*(destination: var JournalOwner; source: JournalOwner)
   {.error: "Calendar journal ownership is move-only".}
 
 proc markerBytes(id: OperationId; binding: string): string =

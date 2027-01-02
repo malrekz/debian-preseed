@@ -27,8 +27,10 @@ proc close*(store: var StateStore) =
     help_state_close(store.handle)
     store.handle = nil
 
-proc `=destroy`(store: var StateStore) = store.close()
-proc `=copy`(destination: var StateStore; source: StateStore) {.error: "state capability is move-only".}
+proc `=destroy`*(store: StateStore) {.raises: [].} =
+  if store.handle != nil:
+    help_state_close(store.handle)
+proc `=copy`*(destination: var StateStore; source: StateStore) {.error: "state capability is move-only".}
 
 proc openState*(home: string): StateStore =
   if home.len == 0 or home.len > 4096 or '\0' in home: return

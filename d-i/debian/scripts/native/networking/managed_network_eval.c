@@ -28,8 +28,12 @@
 #define TABLE_LIMIT 256U
 #define STRING_LIMIT 4096U
 #define DEPTH_LIMIT 20U
+#define KEY_ARENA_LIMIT 4096U
 #define ALLOCATION_LIMIT (8U * 1024U * 1024U)
 #define EVALUATION_DEADLINE_MS 250U
+
+typedef struct { size_t start, length; } source_key;
+typedef struct { const char *key; size_t length; } json_key;
 
 typedef struct {
     size_t used, limit;
@@ -39,6 +43,11 @@ typedef struct {
     int schema;
     char *output;
     size_t capacity, written;
+    source_key *source_keys;
+    size_t source_key_used;
+    json_key *json_keys;
+    size_t json_key_used;
+    int aborted;
 } evaluation;
 
 static uint64_t monotonic_millis(void) {
@@ -57,6 +66,10 @@ static evaluation *context(lua_State *state) {
 }
 static void reject(lua_State *state) {
     (void)luaL_error(state, "managed policy rejected");
+}
+static int panic_exit(lua_State *state) {
+    (void)state;
+    _exit(2);
 }
 
 /* Retain the actual requested allocation capacity even if Lua shrinks it.
@@ -77,6 +90,7 @@ static void *bounded_allocator(void *opaque, void *old, size_t old_size, size_t 
         return NULL;
     }
     if (block && new_size <= capacity) return old;
+    if (budget->aborted) return NULL;
     if (new_size > SIZE_MAX - sizeof(union mn_alloc_block)) return NULL;
     size_t overhead = block ? 0 : sizeof *block;
     if (overhead > budget->limit - budget->used ||
@@ -170,7 +184,6 @@ static void validate_value(lua_State *state, int index, unsigned depth) {
  * Schema 2 string values admit only escaped quote/backslash literals.
  * Arrays use implicit consecutive indexes; an empty table is disambiguated
  * by the typed category schema. Ordinary line comments are supported. */
-typedef struct { size_t start, length; } source_key;
 typedef struct { evaluation *e; size_t at; unsigned entries; } parser;
 static int identifier_start(unsigned char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
@@ -231,40 +244,48 @@ static int quoted(parser *p, source_key *key, int escaped_value) {
 static int literal(parser *p, unsigned depth);
 static int table_literal(parser *p, unsigned depth) {
     if (depth > DEPTH_LIMIT || !take(p,'{')) return 0;
-    source_key keys[TABLE_LIMIT];
-    unsigned count=0;
-    int mode=0;
-    if (take(p,'}')) return 1;
+    evaluation *e = p->e;
+    size_t key_base = e->source_key_used;
+    unsigned count = 0;
+    int mode = 0, ok = 0;
+    if (take(p,'}')) { ok = 1; goto done; }
     for (;;) {
-        if (++p->entries > 4096U || count >= TABLE_LIMIT || expired(p->e)) return 0;
+        if (++p->entries > 4096U || count >= TABLE_LIMIT || expired(e)) goto done;
         whitespace(p);
-        size_t start=p->at;
-        source_key key={0,0};
-        int keyed=0;
+        size_t start = p->at;
+        source_key key = {0,0};
+        int keyed = 0;
         if (take(p,'[')) {
-            if (!quoted(p,&key,0) || !take(p,']') || !take(p,'=')) return 0;
-            keyed=1;
+            if (!quoted(p,&key,0) || !take(p,']') || !take(p,'=')) goto done;
+            keyed = 1;
         } else if (identifier_start((unsigned char)peek(p))) {
-            key.start=p->at++;
+            key.start = p->at++;
             while (identifier_continue((unsigned char)peek(p))) ++p->at;
-            key.length=p->at-key.start;
-            if (take(p,'=')) keyed=1;
-            else p->at=start;
+            key.length = p->at - key.start;
+            if (take(p,'=')) keyed = 1;
+            else p->at = start;
         }
-        if (mode && mode != (keyed ? 1 : 2)) return 0;
-        mode=keyed ? 1 : 2;
+        if (mode && mode != (keyed ? 1 : 2)) goto done;
+        mode = keyed ? 1 : 2;
         if (keyed) {
-            if (!key.length || key.length>STRING_LIMIT) return 0;
-            for (unsigned i=0;i<count;++i)
-                if (keys[i].length==key.length && !memcmp(p->e->source+keys[i].start,p->e->source+key.start,key.length)) return 0;
-            keys[count]=key;
+            if (!key.length || key.length > STRING_LIMIT ||
+                e->source_key_used >= KEY_ARENA_LIMIT) goto done;
+            source_key *keys = e->source_keys + key_base;
+            for (unsigned i = 0; i < count; ++i)
+                if (keys[i].length == key.length &&
+                    !memcmp(e->source + keys[i].start, e->source + key.start, key.length)) goto done;
+            keys[count] = key;
+            ++e->source_key_used;
         }
         ++count;
-        if (!literal(p,depth+1)) return 0;
-        if (take(p,'}')) return 1;
-        if (!take(p,',') && !take(p,';')) return 0;
-        if (take(p,'}')) return 1;
+        if (!literal(p, depth + 1)) goto done;
+        if (take(p,'}')) { ok = 1; goto done; }
+        if (!take(p,',') && !take(p,';')) goto done;
+        if (take(p,'}')) { ok = 1; goto done; }
     }
+done:
+    e->source_key_used = key_base;
+    return ok;
 }
 static int literal(parser *p, unsigned depth) {
     whitespace(p);
@@ -300,11 +321,15 @@ static void instruction_guard(lua_State *state, lua_Debug *debug) {
     (void)debug;
     evaluation *e=context(state);
     e->instructions += 1000U;
-    if (e->instructions > INSTRUCTION_LIMIT || expired(e)) reject(state);
+    if (e->instructions > INSTRUCTION_LIMIT || expired(e)) {
+        e->aborted = 1;
+        reject(state);
+    }
 }
 
 static void require_schema(lua_State *state, int expected) {
-    lua_getfield(state, 1, "schema");
+    lua_pushlstring(state, "schema", 6);
+    lua_rawget(state, 1);
     long long schema = 0;
     if (!finite_integer(state, -1, &schema) || schema != expected) reject(state);
     lua_pop(state, 1);
@@ -354,7 +379,6 @@ static int json_string(char *out, size_t cap, size_t *used,
     return json_char(out, cap, used, '"');
 }
 
-typedef struct { const char *key; size_t length; } json_key;
 static int json_key_compare(const void *left, const void *right) {
     const json_key *a = (const json_key *)left, *b = (const json_key *)right;
     size_t common = a->length < b->length ? a->length : b->length;
@@ -367,53 +391,74 @@ static int write_value(lua_State *state, int index, char *out, size_t cap,
 
 static int write_table(lua_State *state, int index, char *out, size_t cap,
                        size_t *used, unsigned depth) {
-    if (depth > DEPTH_LIMIT || expired(context(state)) || !lua_checkstack(state,4)) return 0;
+    evaluation *e = context(state);
+    if (depth > DEPTH_LIMIT || expired(e) || e->aborted || !lua_checkstack(state, 4)) return 0;
+    size_t key_base = e->json_key_used;
+    int ok = 0;
     unsigned count = 0, numeric = 0, strings = 0, highest = 0;
-    json_key keys[TABLE_LIMIT];
     /* lua_next pops the last key. Keep the table index valid both during
      * iteration and when reading back its children for serialization. */
     int table = index < 0 ? lua_gettop(state) + index + 1 : index;
     lua_pushnil(state);
     while (lua_next(state, table)) {
-        if (++count > TABLE_LIMIT) return 0;
+        if (++count > TABLE_LIMIT) { lua_pop(state, 2); goto done; }
         if (lua_type(state, -2) == LUA_TNUMBER) {
             long long key = 0;
-            if (!finite_integer(state, -2, &key) || key < 1 || key > TABLE_LIMIT) return 0;
+            if (!finite_integer(state, -2, &key) || key < 1 || key > TABLE_LIMIT) {
+                lua_pop(state, 2); goto done;
+            }
             ++numeric;
             if ((unsigned)key > highest) highest = (unsigned)key;
         } else if (lua_type(state, -2) == LUA_TSTRING) {
             size_t length = 0;
             const char *key = lua_tolstring(state, -2, &length);
-            if (!key || !length || length > STRING_LIMIT) return 0;
-            keys[strings].key = key;
-            keys[strings++].length = length;
-        } else return 0;
+            if (!key || !length || length > STRING_LIMIT ||
+                e->json_key_used >= KEY_ARENA_LIMIT) {
+                lua_pop(state, 2); goto done;
+            }
+            e->json_keys[e->json_key_used].key = key;
+            e->json_keys[e->json_key_used].length = length;
+            ++e->json_key_used;
+            ++strings;
+        } else { lua_pop(state, 2); goto done; }
         lua_pop(state, 1);
     }
     /* Lua keys are unique and the numeric lane accepts only positive
      * integers. Count equal to the highest key proves a dense array. */
-    if (numeric && (strings || highest != numeric)) return 0;
+    if (numeric && (strings || highest != numeric)) goto done;
     if (!numeric) {
-        qsort(keys, strings, sizeof keys[0], json_key_compare);
-        if (!json_char(out, cap, used, '{')) return 0;
+        json_key *keys = e->json_keys + key_base;
+        if (strings > 1) qsort(keys, strings, sizeof keys[0], json_key_compare);
+        if (!json_char(out, cap, used, '{')) goto done;
         for (unsigned n = 0; n < strings; ++n) {
-            if (n && !json_char(out, cap, used, ',')) return 0;
+            if (n && !json_char(out, cap, used, ',')) goto done;
             if (!json_string(out, cap, used, (const unsigned char *)keys[n].key, keys[n].length) ||
-                !json_char(out, cap, used, ':')) return 0;
-            lua_getfield(state, table, keys[n].key);
-            if (!write_value(state, -1, out, cap, used, depth + 1)) return 0;
+                !json_char(out, cap, used, ':')) goto done;
+            lua_pushlstring(state, keys[n].key, keys[n].length);
+            lua_rawget(state, table);
+            if (!write_value(state, -1, out, cap, used, depth + 1)) {
+                lua_pop(state, 1);
+                goto done;
+            }
             lua_pop(state, 1);
         }
-        return json_char(out, cap, used, '}');
+        ok = json_char(out, cap, used, '}');
+        goto done;
     }
-    if (!json_char(out, cap, used, '[')) return 0;
+    if (!json_char(out, cap, used, '[')) goto done;
     for (unsigned n = 1; n <= highest; ++n) {
-        if (n > 1 && !json_char(out, cap, used, ',')) return 0;
+        if (n > 1 && !json_char(out, cap, used, ',')) goto done;
         lua_rawgeti(state, table, (int)n);
-        if (!write_value(state, -1, out, cap, used, depth + 1)) return 0;
+        if (!write_value(state, -1, out, cap, used, depth + 1)) {
+            lua_pop(state, 1);
+            goto done;
+        }
         lua_pop(state, 1);
     }
-    return json_char(out, cap, used, ']');
+    ok = json_char(out, cap, used, ']');
+done:
+    e->json_key_used = key_base;
+    return ok;
 }
 
 static int write_value(lua_State *state, int index, char *out, size_t cap,
@@ -448,8 +493,9 @@ static int evaluate_protected(lua_State *state) {
     lua_settop(state,0);
     lua_sethook(state,instruction_guard,LUA_MASKCOUNT,1000);
     if (evaluate_table(state,e->source,e->size,e->schema) ||
+        e->aborted ||
         !write_value(state,1,e->output,e->capacity,&e->written,0) ||
-        e->written>=e->capacity || expired(e)) return luaL_error(state,"managed policy rejected");
+        e->written>=e->capacity || e->aborted || expired(e)) return luaL_error(state,"managed policy rejected");
     e->output[e->written]='\0';
     return 0;
 }
@@ -459,15 +505,31 @@ static int evaluate_json_internal(const char *source, size_t size,
     if (!now || !source || !size || size>INPUT_LIMIT) return -2;
     evaluation e={.limit=ALLOCATION_LIMIT,.deadline=now+EVALUATION_DEADLINE_MS,
                    .source=source,.size=size,.schema=2,.output=out,.capacity=cap};
+    e.source_keys = malloc(KEY_ARENA_LIMIT * sizeof(source_key));
+    e.json_keys = malloc(KEY_ARENA_LIMIT * sizeof(json_key));
+    if (!e.source_keys || !e.json_keys) {
+        free(e.source_keys);
+        free(e.json_keys);
+        return -1;
+    }
     lua_State *state=lua_newstate(bounded_allocator,&e);
-    if (!state) return -1;
+    if (!state) {
+        free(e.source_keys);
+        free(e.json_keys);
+        return -1;
+    }
+    lua_atpanic(state, panic_exit);
     if (!luaJIT_setmode(state,0,LUAJIT_MODE_ENGINE|LUAJIT_MODE_OFF)) {
         lua_close(state);
+        free(e.source_keys);
+        free(e.json_keys);
         return -1;
     }
     int status=lua_cpcall(state,evaluate_protected,&e);
     lua_close(state);
-    return status==0 ? (int)e.written : -2;
+    free(e.source_keys);
+    free(e.json_keys);
+    return status==0 && !e.aborted ? (int)e.written : -2;
 }
 
 /* Strict Schema 2 evaluator: unconditionally requires integer schema = 2. */

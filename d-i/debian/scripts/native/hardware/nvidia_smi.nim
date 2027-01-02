@@ -28,14 +28,16 @@ static int ht_smi_path(const char *primary,const char *package,char *out) {
     if (!realpath(primary,resolved)) return 0;
     if (strcmp(resolved,primary) && strcmp(resolved,package)) return -1;
     if (!ht_smi_trusted(resolved,0)) return -1;
-    strcpy(parent,resolved);
+    size_t len=strnlen(resolved,sizeof parent);
+    if (len>=sizeof parent) return -1;
+    memcpy(parent,resolved,len+1);
     char *slash;
     while ((slash=strrchr(parent,'/')) && slash!=parent) {
         *slash=0;
         if (!ht_smi_trusted(parent,1)) return -1;
     }
     if (!ht_smi_trusted("/",1)) return -1;
-    strcpy(out,resolved);
+    memcpy(out,resolved,len+1);
     return 1;
 }
 """.}

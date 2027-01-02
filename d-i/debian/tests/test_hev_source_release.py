@@ -102,6 +102,8 @@ class HevSourceTests(unittest.TestCase):
             for role in ('base', 'medium', 'full'):
                 selected = packages(suite_root / suite / 'classes/class-select/role/desktop' / (role + '.cfg'))
                 self.assertTrue(role_required <= selected, (suite, role, role_required - selected))
+                if suite == 'forky':
+                    self.assertIn('llvm-21', selected, (suite, role))
 
     def test_exact_pinned_source(self):
         for engine, prefix in (

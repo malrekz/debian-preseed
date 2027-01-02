@@ -1237,6 +1237,11 @@ static void on_load_changed(WebKitWebView *view, WebKitLoadEvent ev, Engine *e)
                 e->showing_error_page = FALSE;
             } else if (!e->load_failed) {
                 title_status(e, NULL);
+                if (e->crash_count > 0 &&
+                    (g_get_monotonic_time() - e->crash_window_start_us) > 30 * G_USEC_PER_SEC) {
+                    e->crash_count = 0;
+                    e->crash_window_start_us = 0;
+                }
             }
         }
     }
@@ -1294,7 +1299,7 @@ static void on_process_terminated(WebKitWebView *view, WebKitWebProcessTerminati
         }
         e->crash_count++;
         if (e->crash_count <= 2) {
-            cancel_pending_consent(e, FALSE);
+            cancel_pending_consent(e, TRUE);
             e->load_failed = FALSE;
             e->showing_error_page = FALSE;
             title_status(e, "Recovering…");
@@ -1558,7 +1563,10 @@ static gboolean on_control_event(gint fd, GIOCondition cond, gpointer data)
     }
     buf[n] = '\0';
     char op[64] = {0};
-    if (!extract_json_str(buf, "op", op, sizeof op)) return G_SOURCE_CONTINUE;
+    if (!extract_json_str(buf, "op", op, sizeof op)) {
+        explicit_bzero(buf, (size_t)n);
+        return G_SOURCE_CONTINUE;
+    }
 
     if (g_strcmp0(op, "stop") == 0 || g_strcmp0(op, "revoke") == 0) {
         cancel_pending_consent(e, FALSE);
@@ -1634,6 +1642,7 @@ static gboolean on_control_event(gint fd, GIOCondition cond, gpointer data)
             cancel_pending_consent(e, FALSE);
         }
     }
+    explicit_bzero(buf, (size_t)n);
     return G_SOURCE_CONTINUE;
 }
 

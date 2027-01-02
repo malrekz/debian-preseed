@@ -38,7 +38,7 @@ type
   DavMultiStatus* = object
     rows*: seq[DavRow]
     syncToken*: Option[string]
-  Element = ref object
+  Element {.acyclic.} = ref object
     ns, name, text, componentName: string
     children: seq[Element]
 

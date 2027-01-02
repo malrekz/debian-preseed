@@ -24,7 +24,7 @@ type
     vendor*:Vendor
     profile*:Profile
     generation*:uint64
-  Broker* = ref object
+  Broker* {.acyclic.} = ref object
     config*:BrokerConfig
     runtime*:Runtime
     effects:Effects

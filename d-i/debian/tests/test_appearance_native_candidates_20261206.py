@@ -300,10 +300,10 @@ class NativeBuildAcceptance(unittest.TestCase):
         binary = directory / ('fixture-' + Path(source).stem)
         command = ['/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on', '--skipParentCfg:on',
                    '--skipProjCfg:on', '--noNimblePath', '--mm:arc', '--threads:off',
-                   '-d:release', '--opt:speed', '--checks:on', '--overflowChecks:on',
+                   '-d:release', '-d:useMalloc', '--opt:speed', '--checks:on', '--overflowChecks:on',
                    '--boundChecks:on', '--assertions:on', '--parallelBuild:1',
                    '--passC:-D_GNU_SOURCE', '--passC:-fstack-protector-strong',
-                   '--passC:-D_FORTIFY_SOURCE=2', '--passC:-fPIE',
+                   '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                    '--passC:-I' + str(directory), '--passL:-pie',
                    '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                    '--nimcache:' + str(directory / 'nimcache'), '--out:' + str(binary)]
@@ -485,10 +485,10 @@ class ExtensionSandbox(unittest.TestCase):
         cls.worker = cls.work / 'extension-worker'
         command = ['/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on', '--skipParentCfg:on',
                    '--skipProjCfg:on', '--noNimblePath', '--mm:arc', '--threads:off',
-                   '-d:release', '--opt:speed', '--checks:on', '--overflowChecks:on',
+                   '-d:release', '-d:useMalloc', '--opt:speed', '--checks:on', '--overflowChecks:on',
                    '--boundChecks:on', '--assertions:on', '--parallelBuild:1',
                    '--passC:-D_GNU_SOURCE', '--passC:-fstack-protector-strong',
-                   '--passC:-D_FORTIFY_SOURCE=2', '--passC:-fPIE',
+                   '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                    '--passC:-I' + str(cls.work), '--passL:-pie',
                    '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                    '--nimcache:' + str(cls.work / 'nimcache'), '--out:' + str(cls.worker)]
@@ -569,6 +569,19 @@ class ExtensionSandbox(unittest.TestCase):
                 result = self.invoke(self.probe, name)
                 self.assertEqual(result.returncode, -signal.SIGSYS)
                 self.assertEqual(result.stdout, b'')
+
+    def test_pass5_appearance_raii_pidfd_and_lua_stack_contracts(self):
+        safe_fs = (NATIVE / 'safe_fs.nim').read_text(encoding='utf-8')
+        self.assertIn('proc `=destroy`*(tree: Tree) {.raises: [].}', safe_fs)
+        self.assertIn('proc `=destroy`*(lease: Lease) {.raises: [].}', safe_fs)
+        self.assertNotIn(': var Tree)', safe_fs)
+        self.assertNotIn(': var Lease)', safe_fs)
+        transport = (NATIVE / 'bounded_transport.c').read_text(encoding='utf-8')
+        self.assertIn('SYS_pidfd_open', transport)
+        self.assertIn('terminate_and_reap(pid, &pidfd)', transport)
+        self.assertIn('ERANGE', transport)
+        sandbox = (NATIVE / 'extension_sandbox.c').read_text(encoding='utf-8')
+        self.assertIn('lua_checkstack(state, 16)', sandbox)
 
 
 if __name__ == '__main__':

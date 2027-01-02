@@ -10,9 +10,10 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define POLICY_MEMORY_LIMIT (4U * 1024U * 1024U)
-struct policy_memory { size_t used; };
+struct policy_memory { size_t used; int aborted; };
 struct policy_input {
     const char *text;
     size_t size;
@@ -37,6 +38,7 @@ static void *policy_alloc(void *ud, void *ptr, size_t old, size_t size) {
         return NULL;
     }
     if (block && size<=capacity) return ptr;
+    if (mem->aborted) return NULL;
     if (size > SIZE_MAX - sizeof(union policy_block)) return NULL;
     size_t overhead=block ? 0 : sizeof *block;
     if (overhead>POLICY_MEMORY_LIMIT-mem->used ||
@@ -48,8 +50,16 @@ static void *policy_alloc(void *ud, void *ptr, size_t old, size_t size) {
     return next+1;
 }
 
+static int policy_panic(lua_State *s) {
+    (void)s;
+    _exit(2);
+}
+
 static void budget(lua_State *s,lua_Debug *d) {
     (void)d;
+    void *ud=NULL;
+    (void)lua_getallocf(s,&ud);
+    if (ud) ((struct policy_memory *)ud)->aborted=1;
     luaL_error(s,"policy instruction budget exceeded");
 }
 
@@ -60,6 +70,7 @@ static int evaluate(lua_State *s) {
     static const int min[]={1,1,1,5,1,1},max[]={16,16,20,600,120,60};
     struct policy_input *input=lua_touserdata(s,1);
     lua_settop(s,0);
+    if (!lua_checkstack(s,8)) return 0;
     if (!luaJIT_setmode(s,0,LUAJIT_MODE_ENGINE|LUAJIT_MODE_OFF)) return 0;
     if (luaL_loadbufferx(s,input->text,input->size,"=download-policy","t")) return 0;
     lua_newtable(s);
@@ -93,9 +104,10 @@ int transfer_policy(const char *text,size_t size,int values[6]) {
     struct policy_input input={.text=text,.size=size};
     lua_State *s=lua_newstate(policy_alloc,&memory);
     if (!s) return -1;
+    lua_atpanic(s,policy_panic);
     int status=lua_cpcall(s,evaluate,&input);
     lua_close(s);
-    if (status || !input.accepted) return -1;
+    if (status || memory.aborted || !input.accepted) return -1;
     memcpy(values,input.values,sizeof input.values);
     return 0;
 }

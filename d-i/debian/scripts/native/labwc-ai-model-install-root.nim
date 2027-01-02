@@ -78,11 +78,11 @@ static int ai_verify(int fd,uint64_t size,const char *magic,const char *expected
     uint64_t offset=0;
     if(fstat(fd,&before)||!S_ISREG(before.st_mode)||before.st_size<4||
         (uint64_t)before.st_size!=size)goto done;
-    ctx=EVP_MD_CTX_new();buffer=malloc(1024*1024);
+    ctx=EVP_MD_CTX_new();buffer=malloc(128*1024);
     if(!ctx||!buffer||!EVP_DigestInit_ex(ctx,EVP_sha256(),NULL))goto done;
     while(offset<size) {
         if(ai_cancelled)goto done;
-        size_t requested=size-offset>1024*1024?1024*1024:(size_t)(size-offset);
+        size_t requested=size-offset>128*1024?128*1024:(size_t)(size-offset);
         ssize_t got=pread(fd,buffer,requested,(off_t)offset);
         if(got<0&&errno==EINTR)continue;
         if(got<=0||(!offset&&(got<4||memcmp(buffer,magic,4)))||
@@ -193,14 +193,16 @@ proc lock(path:string; gid:Gid; nonblocking=false):cint =
       raiseOSError(osLastError())
     fileContract(result,path,gid,Mode(0o600))
     let deadline=clockMs()+5000
+    var step=5'i64
     while flockRaw(result)!=0:
       if errno notin [EAGAIN,EWOULDBLOCK]:raiseOSError(osLastError())
       if nonblocking:
         closeFd(result)
         return
-      if cancelled() or clockMs()>=deadline:reject("model download busy")
-      let delay=min(50'i64,deadline-clockMs())
-      if delay>0:sleep(int(delay))
+      let left=deadline-clockMs()
+      if cancelled() or left<=0:reject("model download busy")
+      sleep(int(min(step,left)))
+      step=if step<10: 10'i64 elif step<25: 25'i64 else: 50'i64
   except CatchableError:
     closeFd(result)
     raise

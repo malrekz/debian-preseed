@@ -85,6 +85,22 @@ class NativeZramContract(unittest.TestCase):
         self.assertNotIn('zram-native.so', compiler)
         self.assertNotIn('zram_native_abi', compiler)
 
+    def test_zram_setup_event_first_and_controller_byte_buffer_contracts(self):
+        setup = (NATIVE / 'zram-setup-owner.nim').read_text(encoding='utf-8')
+        self.assertIn('signalfd(-1, &chld, SFD_CLOEXEC | SFD_NONBLOCK)', setup)
+        self.assertIn('sigprocmask(SIG_BLOCK, &chld, &oldmask)', setup)
+        self.assertIn('sigprocmask(SIG_SETMASK, &oldmask, NULL)', setup)
+        self.assertIn('inotify_init1(IN_CLOEXEC | IN_NONBLOCK)', setup)
+        self.assertIn('zs_wait_interruptible', setup)
+        self.assertNotIn('nanosleep(', setup)
+        write_fn = setup.split('proc setupWrite(', 1)[1].split('proc setupMustWrite(', 1)[0]
+        self.assertIn('while offset<data.len:', write_fn)
+        self.assertIn('OSErrorCode(EINTR)', write_fn)
+        controller = (NATIVE / 'zram-controller-owner.nim').read_text(encoding='utf-8')
+        self.assertNotIn('{.noinit.}', controller)
+        self.assertIn('var buffer: array[4097, byte]', controller)
+        self.assertIn('newStringOfCap(2048)', controller)
+
 
 @unittest.skipUnless(shutil.which('nim') == '/usr/bin/nim' and shutil.which('gcc'),
                      'packaged native compiler required in the isolated guest')

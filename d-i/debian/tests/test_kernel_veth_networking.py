@@ -4857,6 +4857,7 @@ class PodmanAdapterTests(unittest.TestCase):
             # Trust checks are independent; only exercise the input identity
             # here, using bytes in the fixture-owned private tree.
             with mock.patch.object(compiler, 'native_tuning', return_value=((), b'fixture')), \
+                    mock.patch.object(compiler, 'native_gcc_hardening', return_value=()), \
                     mock.patch.object(compiler, 'checked_file', side_effect=lambda path, _: path.read_bytes()):
                 first = compiler.input_fingerprint(root, 'podman-acquire', 'amd64')
                 (root / 'native_serialization.nim').write_bytes(b'changed leaf')
@@ -6812,12 +6813,32 @@ configure_target_rootless_podman
                 ))
             return header + bytes(strtab) + bytes(shdrs)
 
-        builder.validate_managed_network_bpf_elf(make_bpf_elf([b"", b".maps", b"license", b".shstrtab"]))
+        builder.validate_managed_network_bpf_elf(
+            make_bpf_elf([b"", b".maps", b".BTF", b"license", b".shstrtab"]),
+            stripped=False,
+        )
+        builder.validate_managed_network_bpf_elf(
+            make_bpf_elf([b"", b".maps", b".BTF", b"license", b".shstrtab"]),
+            stripped=True,
+        )
+        builder.validate_managed_network_bpf_elf(
+            make_bpf_elf([b"", b".maps", b".BTF", b".debug_info", b"license", b".shstrtab"]),
+            stripped=False,
+        )
+        with self.assertRaisesRegex(ValueError, "unstripped debug section"):
+            builder.validate_managed_network_bpf_elf(
+                make_bpf_elf([b"", b".maps", b".BTF", b".debug_info", b"license", b".shstrtab"]),
+                stripped=True,
+            )
         for forbidden in (b".rodata", b".rodata.cst16", b".rodata.str1.1", b".data", b".bss"):
             with self.subTest(section=forbidden), self.assertRaisesRegex(ValueError, "forbidden data section"):
-                builder.validate_managed_network_bpf_elf(make_bpf_elf([b"", b".maps", forbidden, b".shstrtab"]))
+                builder.validate_managed_network_bpf_elf(
+                    make_bpf_elf([b"", b".maps", b".BTF", forbidden, b".shstrtab"])
+                )
         with self.assertRaisesRegex(ValueError, "missing .maps"):
-            builder.validate_managed_network_bpf_elf(make_bpf_elf([b"", b"license", b".shstrtab"]))
+            builder.validate_managed_network_bpf_elf(make_bpf_elf([b"", b".BTF", b"license", b".shstrtab"]))
+        with self.assertRaisesRegex(ValueError, "missing .BTF"):
+            builder.validate_managed_network_bpf_elf(make_bpf_elf([b"", b".maps", b"license", b".shstrtab"]))
 
     def test_bpf_recvmsg_host_dns_decoupling_offline_fallback_and_apparmor_denials(self):
         # 1. BPF recvmsg4/recvmsg6 must satisfy kernel verifier [1, 1] range.

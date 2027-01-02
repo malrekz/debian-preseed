@@ -23618,7 +23618,6 @@
           "scripts/native/networking/managed_veth_broker.nim",
           "scripts/native/networking/resolver.nim",
           "scripts/native/session/dispatch.nim",
-          "scripts/native/whisper-record-server.nim",
           "scripts/native/zram-config.nim",
           "scripts/server/setup.py.tmpl"
         ]
@@ -33027,7 +33026,6 @@
           "scripts/native/web-apps/cli_main.nim",
           "scripts/native/web-apps/manager_model.nim",
           "scripts/native/whisper-audio.nim",
-          "scripts/native/whisper-record-server.nim",
           "scripts/native/whisper-record-timed.nim",
           "scripts/native/whisper-record-toggle.nim",
           "scripts/native/whisper-record-transcribe.nim",
@@ -110011,7 +110009,7 @@
     }
   ],
   "format": 2,
-  "source_fingerprint": "08bc77fd5af887eb8d9a6bb7f94d8e05f68d3a38a07adc454f1444539554ac4a",
+  "source_fingerprint": "b128a967ffe6d1c78c72c52ede4721f8a4cb7c084b43a9b30cf6dd6c85ab885f",
   "source_root": "d-i/debian",
   "token_grammar": "__[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*__ with exact closing delimiters",
   "version": "2026-11-17"

@@ -58,10 +58,17 @@ proc close*(lease: var Lease) =
     lease.parent = 0
   lease.leaf = ""
 
-proc `=destroy`(tree: var Tree) = close(tree)
-proc `=copy`(destination: var Tree; source: Tree) {.error: "Tree capabilities are move-only".}
-proc `=destroy`(lease: var Lease) = close(lease)
-proc `=copy`(destination: var Lease; source: Lease) {.error: "Lock leases are move-only".}
+proc `=destroy`*(tree: Tree) {.raises: [].} =
+  if tree.handle > 0:
+    discard posix.close(tree.handle - 1)
+proc `=copy`*(destination: var Tree; source: Tree) {.error: "Tree capabilities are move-only".}
+proc `=destroy`*(lease: Lease) {.raises: [].} =
+  if lease.held > 0:
+    discard posix.close(lease.held - 1)
+  if lease.parent > 0:
+    discard posix.close(lease.parent - 1)
+  `=destroy`(lease.leaf)
+proc `=copy`*(destination: var Lease; source: Lease) {.error: "Lock leases are move-only".}
 
 proc failure(code: cint; operation: string) {.noreturn.} =
   var error = newException(FsFailure, operation)

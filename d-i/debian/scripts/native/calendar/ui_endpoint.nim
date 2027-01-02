@@ -34,16 +34,18 @@ type
 proc close*(listener:var UiListener) =
   if listener.handle!=nil:lc_ui_listener_close(listener.handle)
   listener.handle=nil
-proc `=destroy`(listener:var UiListener) = listener.close()
-proc `=copy`(dest:var UiListener; source:UiListener)
-  {.error:"UI listeners are move-only".}
+proc `=destroy`*(listener: UiListener) {.raises: [].} =
+  if listener.handle != nil: lc_ui_listener_close(listener.handle)
+proc `=copy`*(dest: var UiListener; source: UiListener)
+  {.error: "UI listeners are move-only".}
 
 proc close*(connection:var UiConnection) =
   if connection.handle>0:discard posix.close(connection.handle-1)
   connection.handle=0
-proc `=destroy`(connection:var UiConnection) = connection.close()
-proc `=copy`(dest:var UiConnection; source:UiConnection)
-  {.error:"UI connections are move-only".}
+proc `=destroy`*(connection: UiConnection) {.raises: [].} =
+  if connection.handle > 0: discard posix.close(connection.handle - 1)
+proc `=copy`*(dest: var UiConnection; source: UiConnection)
+  {.error: "UI connections are move-only".}
 
 proc adoptUiListener*(fd:cint; verifiedRuntime:string; uid:uint32):UiListener =
   ## On failure ownership remains with the caller.

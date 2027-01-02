@@ -187,7 +187,7 @@ type
     active,degraded:string
     generation:BiggestInt
   JobKind = enum statusQuery,changeProfile,holdProfile
-  Job = ref object
+  Job {.acyclic.} = ref object
     kind:JobKind
     inv:ptr GDBusMethodInvocation
     sender,objectPath,profile,reason,application:string

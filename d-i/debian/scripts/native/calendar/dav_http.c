@@ -60,20 +60,36 @@ static int origin_ok(const char *origin) {
     return 1;
 }
 
+static unsigned dav_global_refs = 0;
+
+static int dav_curl_global_acquire(void) {
+    if (dav_global_refs == 0) {
+        if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return -1;
+    }
+    ++dav_global_refs;
+    return 0;
+}
+
+static void dav_curl_global_release(void) {
+    if (dav_global_refs > 0 && --dav_global_refs == 0) {
+        curl_global_cleanup();
+    }
+}
+
 void *lc_dav_open(const char *origin, const char *username, const char *password) {
     if (!origin_ok(origin) || !credentials_ok(username, 4096, 1) ||
         !credentials_ok(password, 4096, 0)) return NULL;
-    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return NULL;
+    if (dav_curl_global_acquire() != 0) return NULL;
     curl_version_info_data *version = curl_version_info(CURLVERSION_NOW);
     /* Without asynchronous DNS, NOSIGNAL can leave name resolution outside
      * the timeout. Production process watchdog/teardown remains mandatory. */
     if (!version || !(version->features & CURL_VERSION_ASYNCHDNS) ||
         !(version->features & CURL_VERSION_SSL)) {
-        curl_global_cleanup();
+        dav_curl_global_release();
         return NULL;
     }
     struct session *s = calloc(1, sizeof *s);
-    if (!s) { curl_global_cleanup(); return NULL; }
+    if (!s) { dav_curl_global_release(); return NULL; }
     s->origin = strdup(origin);
     s->username = strdup(username);
     s->password = strdup(password);
@@ -93,7 +109,7 @@ void lc_dav_close(void *handle) {
     wipe_free(s->username);
     wipe_free(s->password);
     free(s);
-    curl_global_cleanup();
+    dav_curl_global_release();
 }
 
 void lc_dav_clear(struct lc_dav_reply *reply) {

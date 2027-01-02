@@ -101,6 +101,22 @@ static size_t header_cb(char *ptr,size_t size,size_t count,void *opaque) {
     }
     return n;
 }
+static unsigned phone_global_refs = 0;
+
+static int phone_curl_global_acquire(void) {
+    if (phone_global_refs == 0) {
+        if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return -1;
+    }
+    ++phone_global_refs;
+    return 0;
+}
+
+static void phone_curl_global_release(void) {
+    if (phone_global_refs > 0 && --phone_global_refs == 0) {
+        curl_global_cleanup();
+    }
+}
+
 int lc_phone_post(const char *url,const char *auth,int provider,const char *body,
                   size_t len,long timeout_ms,struct lc_phone_reply *reply) {
     if (!reply) return 1;
@@ -108,7 +124,7 @@ int lc_phone_post(const char *url,const char *auth,int provider,const char *body
     if (!url || strncmp(url,"https://",8) || strlen(url)>4096 || !auth ||
         strlen(auth)>512 || !body || !len || len>65536 || timeout_ms<1 ||
         timeout_ms>120000 || (provider!=0 && provider!=1)) return 1;
-    if (curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK) return 1;
+    if (phone_curl_global_acquire()!=0) return 1;
     CURL *easy=NULL;struct curl_slist *headers=NULL,*next=NULL;
     char authorization[536]={0};
     struct transfer t={.r=reply};
@@ -123,14 +139,21 @@ int lc_phone_post(const char *url,const char *auth,int provider,const char *body
     ADD_HEADER("Expect:");
     if (provider==1) {
         if (!*auth || strpbrk(auth,"\r\n")) goto done;
-        snprintf(authorization,sizeof(authorization),"Authorization: Bearer %s",auth);
+        int an=snprintf(authorization,sizeof(authorization),"Authorization: Bearer %s",auth);
+        if (an<0 || (size_t)an>=sizeof(authorization)) goto done;
         ADD_HEADER(authorization);
     } else if (*auth) goto done;
     OPT(CURLOPT_URL,url);OPT(CURLOPT_PROTOCOLS_STR,"https");
+    OPT(CURLOPT_REDIR_PROTOCOLS_STR,"https");
     OPT(CURLOPT_FOLLOWLOCATION,0L);OPT(CURLOPT_MAXREDIRS,0L);
+    OPT(CURLOPT_UNRESTRICTED_AUTH,0L);OPT(CURLOPT_PATH_AS_IS,1L);
     OPT(CURLOPT_PROXY,"");OPT(CURLOPT_NOPROXY,"*");
     OPT(CURLOPT_NETRC,(long)CURL_NETRC_IGNORED);
+    OPT(CURLOPT_SSLVERSION,(long)CURL_SSLVERSION_TLSv1_2);
     OPT(CURLOPT_SSL_VERIFYPEER,1L);OPT(CURLOPT_SSL_VERIFYHOST,2L);
+    OPT(CURLOPT_ACCEPT_ENCODING,"identity");
+    OPT(CURLOPT_HTTP_CONTENT_DECODING,0L);
+    OPT(CURLOPT_MAXFILESIZE_LARGE,(curl_off_t)sizeof(reply->body));
     OPT(CURLOPT_NOSIGNAL,1L);OPT(CURLOPT_HTTP_VERSION,(long)CURL_HTTP_VERSION_1_1);
     OPT(CURLOPT_FRESH_CONNECT,1L);OPT(CURLOPT_FORBID_REUSE,1L);
     OPT(CURLOPT_TIMEOUT_MS,timeout_ms);OPT(CURLOPT_CONNECTTIMEOUT_MS,timeout_ms);
@@ -143,11 +166,15 @@ int lc_phone_post(const char *url,const char *auth,int provider,const char *body
     if (curl_easy_perform(easy)==CURLE_OK &&
         curl_easy_getinfo(easy,CURLINFO_RESPONSE_CODE,&reply->status)==CURLE_OK) result=0;
 done:
+    if (result!=0) {
+        explicit_bzero(reply->body,sizeof reply->body);
+        reply->body_len=0;
+    }
     if (easy) curl_easy_cleanup(easy);
     for (struct curl_slist *h=headers;h;h=h->next)
         if (h->data) explicit_bzero(h->data,strlen(h->data));
     curl_slist_free_all(headers);explicit_bzero(authorization,sizeof(authorization));
-    curl_global_cleanup();
+    phone_curl_global_release();
     return result;
 #undef ADD_HEADER
 #undef OPT

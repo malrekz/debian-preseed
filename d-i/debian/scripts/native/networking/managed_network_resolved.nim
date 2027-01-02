@@ -20,7 +20,7 @@ const
   runtimeLeaf* = "90-labwc-managed-network.conf"
 
 type
-  ResolvedOwner* = ref object
+  ResolvedOwnerObj* = object
     bus:pointer
     watchSlots:array[3,pointer]
     watchDirty:cint
@@ -40,6 +40,7 @@ type
     projection:string
     staged,qualified,restorePending:bool
     previous:seq[string]
+  ResolvedOwner* = ref ResolvedOwnerObj
 
 {.emit: """
 #include <errno.h>
@@ -130,9 +131,24 @@ static int mnr_process(int pidfd,uint32_t pid,uint32_t uid,const char *group,
        mnr_read(proc,"cgroup",raw,sizeof raw)!=n||memcmp(raw,expected,(size_t)n))goto done;
     if(mnr_read(proc,"status",raw,sizeof raw)<=0)goto done;
     const char *line=strstr(raw,"\nUid:\t");
-    unsigned a,b,c,d;
-    if(!line||sscanf(line,"\nUid:\t%u\t%u\t%u\t%u",&a,&b,&c,&d)!=4||
-       a!=uid||b!=uid||c!=uid||d!=uid)goto done;
+    if(!line)goto done;
+    const char *p=line+6;
+    uint32_t uids[4];
+    for(int i=0;i<4;++i) {
+        if(i>0) {
+            if(*p!='\t')goto done;
+            ++p;
+        }
+        if(*p<'0'||*p>'9')goto done;
+        uint64_t v=0;
+        while(*p>='0'&&*p<='9') {
+            v=v*10U+(uint64_t)(*p-'0');
+            if(v>UINT32_MAX)goto done;
+            ++p;
+        }
+        uids[i]=(uint32_t)v;
+    }
+    if(*p!='\n'||uids[0]!=uid||uids[1]!=uid||uids[2]!=uid||uids[3]!=uid)goto done;
     ok=mnr_alive(pidfd);
 done:if(exe>=0)close(exe);if(proc>=0)close(proc);return ok;
 }
@@ -271,6 +287,24 @@ proc sd_bus_message_unref(reply:pointer):pointer
 proc admissionScopedRaw():cint {.importc:"mnr_admission_scoped",nodecl.}
 proc admissionPollRaw(fd:cint; events:cshort; timeout:cint):cint
   {.importc:"mnr_poll_admission",nodecl.}
+
+proc `=copy`*(dest: var ResolvedOwnerObj; src: ResolvedOwnerObj)
+  {.error: "resolved owners are non-copyable".}
+proc `=destroy`*(o: ResolvedOwnerObj) {.raises: [].} =
+  # Close ONLY owned descriptors (pin, pidfd, directory); NEVER close the borrowed host pin!
+  for fd in [o.pin.fd, o.pidfd, o.directory]:
+    if fd >= 3:
+      discard posix.close(fd)
+  for slot in o.watchSlots:
+    if slot != nil:
+      discard sd_bus_slot_unref(slot)
+  if o.bus != nil:
+    discard sd_bus_unref(o.bus)
+  `=destroy`(o.unique)
+  `=destroy`(o.stubAddress)
+  `=destroy`(o.generation)
+  `=destroy`(o.projection)
+  `=destroy`(o.previous)
 
 proc closeResolvedOwner*(owner:ResolvedOwner) =
   ## The runtime drop-in belongs to the durable transaction. Closing

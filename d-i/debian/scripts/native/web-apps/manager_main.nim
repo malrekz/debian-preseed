@@ -45,6 +45,7 @@ type
 
 var
   gState: ptr SharedState
+  gDrainBatch = newSeqOfCap[ManagerReply](16)
 
 proc worker(arg: WorkerArg) {.thread.} =
   let state = arg.state
@@ -56,7 +57,19 @@ proc worker(arg: WorkerArg) {.thread.} =
       if state.shuttingDown: break
       job = state.jobQueue.popFirst()
     if job.operation == "quit": break
-    var reply = executeManager(job)
+    var reply: ManagerReply
+    try:
+      reply = executeManager(job)
+    except CatchableError as exc:
+      try:
+        stderr.writeLine("labwc-webapp-manager: worker error: " & redactLogLine(exc.msg))
+      except IOError:
+        discard
+      reply = ManagerReply(
+        generation: job.generation,
+        operation: job.operation,
+        jsonText: "{\"ok\":false,\"error\":\"internal worker error\"}",
+      )
     var queued = false
     withLock state.lock:
       while state.replyQueue.len >= maxPendingReplies and not state.shuttingDown:
@@ -65,7 +78,16 @@ proc worker(arg: WorkerArg) {.thread.} =
         state.replyQueue.addLast(ensureMove(reply))
         queued = true
     if not queued: break
-    if notifyRaw(arg.fd) != 0: return
+    if notifyRaw(arg.fd) != 0:
+      withLock state.lock:
+        state.shuttingDown = true
+        broadcast(state.jobsCond)
+        broadcast(state.repliesSpaceCond)
+      try:
+        stderr.writeLine("labwc-webapp-manager: worker wakeup notification failed")
+      except IOError:
+        discard
+      return
 
 proc submit(generation: int64; operation, payloadJson: cstring): cint {.cdecl, raises: [].} =
   if operation == nil or gState == nil: return 0
@@ -88,7 +110,12 @@ proc submit(generation: int64; operation, payloadJson: cstring): cint {.cdecl, r
 proc drain(gui: pointer) {.cdecl, raises: [].} =
   if gState == nil: return
   let state = gState
-  var batch: seq[ManagerReply]
+  var batch = move(gDrainBatch)
+  batch.setLen(0)
+  defer:
+    batch.setLen(0)
+    if gDrainBatch.len == 0:
+      gDrainBatch = move(batch)
   withLock state.lock:
     while state.replyQueue.len > 0:
       batch.add(state.replyQueue.popFirst())
@@ -208,7 +235,7 @@ proc main(): int =
   initCond(state.repliesSpaceCond)
   gState = addr state
   var thread: Thread[WorkerArg]
-  createThread(thread, worker, WorkerArg(fd: compFd, state: addr state))
+  var threadStarted = false
   defer:
     gState = nil
     withLock state.lock:
@@ -217,10 +244,13 @@ proc main(): int =
       state.replyQueue.clear()
       broadcast(state.jobsCond)
       broadcast(state.repliesSpaceCond)
-    joinThread(thread)
+    if threadStarted:
+      joinThread(thread)
     deinitCond(state.repliesSpaceCond)
     deinitCond(state.jobsCond)
     deinitLock(state.lock)
+  createThread(thread, worker, WorkerArg(fd: compFd, state: addr state))
+  threadStarted = true
 
   let regRoot = account.home & "/.config/labwc/web-apps"
   let instRoot = instancesDir(account.runtime)

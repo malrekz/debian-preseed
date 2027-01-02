@@ -63,6 +63,7 @@ proc gpuRelease(state:RecoveryState) =
   if targets.len==0:return
   let until=clockMs()+20000
   var clear=0
+  var backoff=50'i64
   while clockMs()<until:
     let remaining=int(until-clockMs())
     if remaining<=0:break
@@ -71,8 +72,9 @@ proc gpuRelease(state:RecoveryState) =
       if pid in targets:present=true
     if present:clear=0 else:inc clear
     if clear==2:return
-    let delay=min(250'i64,until-clockMs())
+    let delay=min(backoff,until-clockMs())
     if delay>0:sleep(int(delay))
+    backoff=if backoff<100:100'i64 else:250'i64
   fail("GPU contexts did not retire")
 
 proc availableRam():uint64 =
@@ -219,12 +221,14 @@ proc allowed(root:CoordinationRoot):bool =
 proc restoreWhisper() =
   discard systemctl(@["--no-block","start",Whisper])
   let until=clockMs()+130000
+  var backoff=100'i64
   while clockMs()<until:
     let status=whisperStatus()
     if status.active=="active" and status.pid>1:return
     if status.active=="failed":fail("Whisper recovery failed")
-    let delay=min(1000'i64,until-clockMs())
+    let delay=min(backoff,until-clockMs())
     if delay>0:sleep(int(delay))
+    backoff=if backoff<250:250'i64 elif backoff<500:500'i64 else:1000'i64
   fail("Whisper recovery deadline")
 
 proc watch(root:CoordinationRoot) =

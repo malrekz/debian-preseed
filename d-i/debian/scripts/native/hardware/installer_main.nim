@@ -70,9 +70,10 @@ static int ht_plan_stage(const char *path,const char *temporary) {
     return fd;
 }
 static int ht_plan_read(const char *path,const char *temporary,void *buffer,size_t size) {
-    if(path[0]!='/' || strlen(path)>=PATH_MAX) return -1;
+    size_t path_len=strnlen(path,PATH_MAX);
+    if(path[0]!='/' || path_len>=PATH_MAX) return -1;
     char parent[PATH_MAX];
-    strcpy(parent,path);
+    memcpy(parent,path,path_len+1);
     char *leaf=strrchr(parent,'/');
     if(!leaf || !ht_plan_component(leaf+1) || leaf==parent) return -1;
     *leaf++=0;

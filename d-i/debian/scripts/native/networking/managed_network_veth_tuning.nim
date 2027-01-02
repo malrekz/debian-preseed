@@ -708,6 +708,44 @@ type
     link*: LinkTuning
     stack*: PrivateStack
     routing*: PrivateRouting
+
+proc cloneDelegatedIpv6Prefix*(src: DelegatedIpv6Prefix): DelegatedIpv6Prefix =
+  DelegatedIpv6Prefix(
+    enabled: src.enabled,
+    prefix: src.prefix,
+    prefixLength: src.prefixLength,
+    uplinkInterface: src.uplinkInterface)
+
+proc clonePrivateRouting*(src: PrivateRouting): PrivateRouting =
+  PrivateRouting(
+    mask: src.mask,
+    marks: src.marks,
+    tables: src.tables,
+    priorities: src.priorities,
+    firstPort: src.firstPort,
+    lastPort: src.lastPort,
+    ipv6Nat: src.ipv6Nat,
+    delegatedIpv6: cloneDelegatedIpv6Prefix(src.delegatedIpv6))
+
+proc cloneVethCatalog*(src: VethCatalog): VethCatalog =
+  VethCatalog(
+    hostPool: src.hostPool,
+    transitPool: src.transitPool,
+    maxLeases: src.maxLeases,
+    mtuMaximum: src.mtuMaximum,
+    hostPrefix: src.hostPrefix,
+    hostSuffix: src.hostSuffix,
+    peerSuffix: src.peerSuffix,
+    applicationInterface: src.applicationInterface,
+    transitPrefix: src.transitPrefix,
+    containerInterface: src.containerInterface,
+    tunnelPrefix: src.tunnelPrefix,
+    adaptMtu: src.adaptMtu,
+    link: src.link,
+    stack: src.stack,
+    routing: clonePrivateRouting(src.routing))
+
+type
   TunnelAllocation* = object
     name*,ipv4*,ipv6*:string
     multiQueue*,tso*,uso*:bool
@@ -909,8 +947,8 @@ proc tunnelSlotSelfTest*():bool =
       first.ipv6.len!=0 or second.ipv4!="172.31.240.14" or
       second.ipv6!="fd12:3456:789a:8001::2" or
       transitIpv4Slot(catalog,1).application!="172.31.240.6":return false
-  var small=catalog
-  small.transitPool=parsePool("172.31.240.0/29","test")
+  let small = VethCatalog(transitPool: parsePool("172.31.240.0/29", "test"), maxLeases: 2,
+    transitPrefix: "mn", hostPrefix: "mv", peerSuffix: "e", tunnelPrefix: "mt")
   let only6=tunnelSlot(small,0,false,true,a)
   if only6.ipv4.len!=0 or only6.ipv6!="fd12:3456:789a:8000::2":return false
   var rejected=false

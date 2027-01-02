@@ -195,6 +195,7 @@ void ap_extension_run(void) {
     lua_State *state = luaL_newstate();
     if (!state) fail();
     lua_atpanic(state, panic_exit);
+    if (!lua_checkstack(state, 16)) fail();
     if (!luaJIT_setmode(state, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF) ||
         !prepare_error_path(state) || !restrict_syscalls()) fail();
     if (luaL_loadbufferx(state, source, length, "=appearance-extension", "t") != 0)

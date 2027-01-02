@@ -232,6 +232,7 @@ static uint32_t le32(const unsigned char *p) {
 }
 int tomat_config_run(int long_break) {
     if (long_break != 0 && long_break != 1) return 2;
+    if (geteuid() != getuid() || getegid() != getgid()) return 2;
     struct sigaction action = {0};
     sigset_t mask;
     action.sa_handler = SIG_DFL;
@@ -240,7 +241,7 @@ int tomat_config_run(int long_break) {
         sigprocmask(SIG_UNBLOCK, &mask, NULL)) return 2;
     alarm(3);
     unsigned char sizes[8], extra;
-    char first[INPUT_LIMIT], second[INPUT_LIMIT];
+    static char first[INPUT_LIMIT], second[INPUT_LIMIT];
     if (!read_exact(sizes, sizeof sizes)) return 1;
     uint32_t a = le32(sizes), b = le32(sizes + 4);
     if (!a || a > INPUT_LIMIT || !b || b > INPUT_LIMIT ||
@@ -258,6 +259,7 @@ int tomat_config_run(int long_break) {
     lua_State *s = luaL_newstate();
     if (!s) worker_failure();
     lua_atpanic(s, panic_exit);
+    if (!lua_checkstack(s, 16)) worker_failure();
     if (!luaJIT_setmode(s, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF) ||
         !prepare_error_path(s) || !restrict_syscalls()) worker_failure();
     unsigned char result[FRAME_SIZE] = {1}, other[130] = {0}, unused_title[129] = {0};

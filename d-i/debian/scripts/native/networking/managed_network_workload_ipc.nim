@@ -147,8 +147,9 @@ static int mw_listen(const char *parent,const char *path,uint64_t *dev,uint64_t 
        lstat(parent,&s)||!S_ISDIR(s.st_mode)||s.st_uid||s.st_gid||
        (s.st_mode&07777)!=0755||!lstat(path,&s)||errno!=ENOENT)return -1;
     struct sockaddr_un a={.sun_family=AF_UNIX};
-    if(strlen(path)>=sizeof a.sun_path)return -1;
-    strcpy(a.sun_path,path);
+    size_t len=strnlen(path,sizeof a.sun_path);
+    if(!len||len>=sizeof a.sun_path)return -1;
+    memcpy(a.sun_path,path,len+1);
     int fd=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK|SOCK_CLOEXEC,0),one=1;
     if(fd<3){if(fd>=0)close(fd);return -1;}
     if(setsockopt(fd,SOL_SOCKET,SO_PASSCRED,&one,sizeof one)){close(fd);return -1;}
@@ -220,13 +221,33 @@ static int mw_root_executable(const char *path,struct stat *s) {
       (s->st_mode&07022)||!(s->st_mode&0111)?-1:0;
     close(fd);return rc;
 }
+static int mw_parse_u32(const char **cursor,uint32_t *out) {
+    const char *p=*cursor;
+    if(*p<'0'||*p>'9')return 0;
+    uint64_t v=0;
+    while(*p>='0'&&*p<='9') {
+        v=v*10U+(uint64_t)(*p-'0');
+        if(v>UINT32_MAX)return 0;
+        ++p;
+    }
+    *out=(uint32_t)v;
+    *cursor=p;
+    return 1;
+}
 static int mw_creds_line(const char *status,const char *key,uint32_t expected) {
     const char *line=strstr(status,key);
     if(!line)return 0;
-    unsigned a,b,c,d;int consumed=0;
-    if(sscanf(line+strlen(key),"%u%u%u%u%n",&a,&b,&c,&d,&consumed)!=4||
-       line[strlen(key)+consumed]!='\n')return 0;
-    return a==expected&&b==expected&&c==expected&&d==expected;
+    const char *p=line+strlen(key);
+    uint32_t vals[4];
+    for(int i=0;i<4;++i) {
+        if(i>0) {
+            if(*p!='\t'&&*p!=' ')return 0;
+            while(*p=='\t'||*p==' ')++p;
+        }
+        if(!mw_parse_u32(&p,&vals[i]))return 0;
+    }
+    if(*p!='\n')return 0;
+    return vals[0]==expected&&vals[1]==expected&&vals[2]==expected&&vals[3]==expected;
 }
 static int mw_peer_facts(int pidfd,uint32_t pid,uint32_t uid,uint32_t gid,
                        const char *executable,char *label,size_t lcap,

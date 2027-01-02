@@ -130,9 +130,10 @@ class ManualNativeContract(unittest.TestCase):
         recipe = (SEED / plan.RECIPE).read_bytes()
         forky = set(nim_compile_test.dependencies(recipe, 'forky'))
         trixie = set(nim_compile_test.dependencies(recipe, 'trixie'))
-        self.assertEqual(forky - trixie, {'nim', 'clang-21', 'libwpewebkit-2.0-dev',
+        self.assertEqual(forky - trixie, {'nim', 'clang-21', 'llvm-21', 'libwpewebkit-2.0-dev',
                                           'libpng-dev', 'libjpeg62-turbo-dev', 'libwebp-dev'})
-        self.assertEqual(trixie - forky, {'nim/trixie-backports', 'clang-21/trixie-backports'})
+        self.assertEqual(trixie - forky, {'nim/trixie-backports', 'clang-21/trixie-backports',
+                                          'llvm-21/trixie-backports'})
         self.assertTrue({'build-essential', 'gcc', 'pkg-config', 'luajit',
                          'libluajit-5.1-dev', 'libgtk-4-dev',
                          'libgtk4-layer-shell-dev', 'libglib2.0-dev',
@@ -1181,6 +1182,41 @@ class ManualNativeContract(unittest.TestCase):
             self.assertEqual(summary['upstream_nim_codegen_warnings'], 1)
             self.assertIn('Authored note attribution:',
                           (root / 'report.txt').read_text(encoding='utf-8'))
+
+    def test_lua_validation_reporting_and_llvm_strip_plain_string_probe(self):
+        with tempfile.TemporaryDirectory(prefix='manual-lua-status-') as directory:
+            root = Path(directory)
+            skipped = {
+                'expected_owners': ['example'],
+                'results': [{'owner': 'example', 'status': 'passed',
+                             'diagnostic_counts': {'error': 0, 'warning': 0, 'hint': 0, 'note': 0},
+                             'diagnostics': []}],
+                'lua_requested': False,
+                'expected_lua_sources': [],
+                'lua_results': [],
+            }
+            nim_compile_test.publish_matrix_report(root, skipped, final=True)
+            self.assertEqual(skipped['lua_validation'], 'skipped (--lua not passed)')
+            self.assertIn('lua_validation: skipped (--lua not passed)',
+                          (root / 'report.txt').read_text(encoding='utf-8'))
+            executed = {
+                **skipped,
+                'lua_requested': True,
+                'expected_lua_sources': ['a.lua', 'b.lua'],
+                'lua_results': [
+                    {'source': 'a.lua', 'status': 'passed', 'diagnostics': [],
+                     'diagnostic_counts': {'error': 0, 'warning': 0, 'hint': 0, 'note': 0}},
+                    {'source': 'b.lua', 'status': 'passed', 'diagnostics': [],
+                     'diagnostic_counts': {'error': 0, 'warning': 0, 'hint': 0, 'note': 0}},
+                ],
+            }
+            nim_compile_test.publish_matrix_report(root, executed, final=True)
+            self.assertEqual(executed['lua_validation'], '2/2 passed')
+            self.assertIn('lua_validation: 2/2 passed',
+                          (root / 'report.txt').read_text(encoding='utf-8'))
+        # Ensure llvm-strip-21 is appended as a plain tool name string (not a tuple).
+        source = (Path(__file__).resolve().parents[1] / 'nim_compile_test.py').read_text(encoding='utf-8')
+        self.assertIn("if Path('/usr/bin/llvm-strip-21').is_file():\n            toolchain_tools.append('llvm-strip-21')", source)
 
 
 if __name__ == '__main__':

@@ -9,6 +9,7 @@ StartLimitBurst=3
 [Service]
 Type=notify
 NotifyAccess=main
+WatchdogSec=120s
 ExecStart=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/hardware-tuningd
 ExecStopPost=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/hardware-tuning-worker recover-all
 ExecStopPost=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/hardware-tuning-policy recover

@@ -255,10 +255,12 @@ int webapp_policy_read(const char *root, char *defaults, char *policy, size_t ca
                        size_t *defaults_len, size_t *policy_len) {
     /* Both leaves must be the same root-owned, non-symlink snapshot. Read
      * them twice under one pinned directory; a changing pair is unavailable. */
-    if (!cap || cap > 65537U) return -1;
+    if (!root || !defaults || !policy || !defaults_len || !policy_len ||
+        !cap || cap > 65537U) return -1;
     int fd = root_directory(root);
     if (fd < 0) return -1;
-    char verify[65537];
+    char *verify = malloc(cap);
+    if (!verify) { close(fd); return -1; }
     struct stat first, second, observed;
     int result = -1;
     int a = read_owned(fd, "defaults.lua", 0, 0644, defaults, cap, &first);
@@ -276,6 +278,7 @@ int webapp_policy_read(const char *root, char *defaults, char *policy, size_t ca
     if (!stable) goto done;
     *defaults_len = (size_t)a; *policy_len = (size_t)b; result = 0;
 done:
+    free(verify);
     close(fd);
     return result;
 }
@@ -400,10 +403,13 @@ static int rename_flags(int parent, const char *old, const char *next, unsigned 
 }
 static int matches(int parent, const char *leaf, uint32_t uid, int mode,
                    const char *expected, size_t len, struct stat *identity) {
-    char verify[WA_LIMIT + 1U];
-    int n = read_owned(parent, leaf, uid, mode, verify, sizeof verify, identity);
-    if (!len) return n == WA_MISSING;
-    return n >= 0 && (size_t)n == len && !memcmp(verify, expected, len);
+    char *verify = malloc(WA_LIMIT + 1U);
+    if (!verify) return 0;
+    int n = read_owned(parent, leaf, uid, mode, verify, WA_LIMIT + 1U, identity);
+    int ok = !len ? (n == WA_MISSING) :
+        (n >= 0 && (size_t)n == len && !memcmp(verify, expected, len));
+    free(verify);
+    return ok;
 }
 int webapp_replace(int parent, const char *leaf, uint32_t uid, int mode,
                    const char *expected, size_t old_len, const char *data, size_t len) {

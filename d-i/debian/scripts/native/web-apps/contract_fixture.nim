@@ -123,8 +123,10 @@ proc webappSelfTest*(): bool =
     return false
   except ValueError: discard
   if revision("fixture", "a", "bc") == revision("fixture", "ab", "c"): return false
+  if revision("fixture", "", "").len != 64: return false
   let fakePng = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" & repeat('\0', 70000)
   if revisionBytes("labwc-webapp-icon", "mail", fakePng).len != 64: return false
+  if revisionBytes("labwc-webapp-icon", "mail", "").len != 64: return false
   try:
     discard decodeLiteral("return {['a']='x',['a']='y'}")
     return false

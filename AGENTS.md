@@ -1,78 +1,60 @@
-# Repository source development
+# Repository Source Development
 
-## Task and completion
+## Authority and task completion
 
-- Implement accepted scope through actual owner, consumer, configuration, policy, lifecycle, publication and regression source. Preserve existing work and unrelated behavior. No stubs or disconnected settings; retire old runtime only after integrated replacement.
-- **The codebase is authoritative; tests and fixtures ALWAYS align to work with the codebase, NEVER vice versa.** Never weaken, revert, or distort production code, APT policy, security guards, or native contracts to make stale tests pass. After every task or work package that changes production behavior, APT policy, Native Nim interfaces, or storage/cache contracts, audit and update all affected tests and fixtures under `d-i/debian/tests/` and `tools/tests/` in the same task before publication.
-- Complete source scope or report a concrete blocker. Publish coherent source despite deferred operator acceptance; distinguish source gaps from unchecked behavior.
-- Read current source and applicable ancestor AGENTS.md, adjacent scopes only for changed interfaces. Narrow scopes refine, never bypass root; all clients, agents, delegates, goals and helpers obey it.
+- Implement accepted scope end-to-end across actual owner, consumer, configuration, policy, lifecycle, publication, and regression sources. Preserve existing work and unrelated behavior. Do not add stubs or disconnected settings; retire old runtimes only after integrated replacement.
+- **The codebase is authoritative; tests and fixtures ALWAYS align to the codebase, NEVER vice versa.** Never weaken, revert, or distort production code, APT policy, security guards, or native contracts to make stale tests pass. After every task that changes production behavior, APT policy, Native Nim/C/LuaJIT interfaces, or storage/cache contracts, audit and update all affected tests and fixtures under `d-i/debian/tests/` and `tools/tests/` in the same task.
+- Read current source and applicable ancestor `AGENTS.md` files before editing; consult adjacent scopes only for changed interfaces. Subdirectory `AGENTS.md` files refine—never bypass or weaken—this root policy.
+- Complete accepted source scope or report a concrete blocker. Distinguish real source gaps from deferred operator validation.
 
-## Git workflow
+## Repository architecture and ownership map
 
-Use an authorized repository-root checkout with configured Git authentication and prepared Linux semantics (WSL where appropriate). Never assume client-specific paths, tools or permissions. The repository's configured Git workflow owns local synchronization and checkpointing.
+Read known paths directly; for an unknown owner, use bounded targeted literal searches and read full changed definitions and callers. Treat `README.md` as operator overview.
 
-Initialize the repository's configured Git workflow once per source task when the checkout has not already been prepared. Reuse its session setup for each shell used for source work. Publish coherent increments regularly and before completion using that same configured workflow. If preparation or publication is unavailable, preserve the worktree and report the concrete blocker.
+| Domain | Authoritative paths | Local guidance |
+|---|---|---|
+| Suite classes, fragments, suite APT hooks & release products | `d-i/forky/`, `d-i/trixie/` | `d-i/AGENTS.md` |
+| Shared roots, runtime/installer env & canonical renderer | `d-i/debian/repo.env`, `d-i/debian/hosts/installer/runtime.env`, `d-i/debian/hooks/installer/di.env`, `d-i/debian/scripts/common/render.pl`, `d-i/debian/scripts/common/modules/target-publication.sh` | `d-i/debian/AGENTS.md` |
+| Signed archive, LLVM closure & APT pin policy | `d-i/debian/apt/llvm-closure.tsv`, `d-i/{forky,trixie}/hooks/target/etc/apt/`, `d-i/{forky,trixie}/fragments/apt.cfg`, `d-i/debian/scripts/common/apt-sources.sh` | `d-i/debian/apt/AGENTS.md` |
+| Installer phase hooks & USB artifacts/snapshot restore | `d-i/debian/hooks/installer/`, `d-i/debian/scripts/common/lifecycle.sh`, `d-i/debian/scripts/common/modules/usb-artifacts.sh` | `d-i/debian/hooks/installer/AGENTS.md` |
+| Selected disk, partman, Btrfs/F2FS, crypto, swap & ZRAM | `d-i/debian/scripts/partman/`, `d-i/debian/hooks/installer/partman/`, `d-i/debian/hosts/installer/{btrfs,f2fs,layout,zram}.env`, `d-i/debian/scripts/native/zram-*.nim` | `d-i/debian/scripts/partman/AGENTS.md` |
+| Physical host & role profiles | `d-i/debian/hosts/profiles/`, `d-i/debian/hosts/installer/` | `d-i/debian/hosts/profiles/AGENTS.md` |
+| Theme data, schema & field mappings | `d-i/debian/hosts/themes/`, `d-i/debian/hooks/target/usr/local/share/desktop/labwc-appearance/fields.json.tmpl`, `d-i/debian/scripts/desktop/appearance_setup/` | `d-i/debian/hosts/themes/AGENTS.md` |
+| Authored target assets, systemd units & Waybar/Labwc templates | `d-i/debian/hooks/target/` | `d-i/debian/hooks/target/AGENTS.md` |
+| AppArmor confinement profiles | `d-i/debian/hooks/target/etc/apparmor.d/` | `d-i/debian/hooks/target/etc/apparmor.d/AGENTS.md` |
+| Desktop rendering, Labwc, Waybar, Crystal-Dock & Fuzzel | `d-i/debian/scripts/desktop/` | `d-i/debian/scripts/desktop/AGENTS.md` |
+| Native Nim/C/C++/eBPF/LuaJIT build & all 122 owners | `d-i/debian/scripts/native/`, `d-i/debian/scripts/native/build-waybar-run.py` | `d-i/debian/scripts/native/AGENTS.md` |
+| Managed applications policy, admission & sandbox supervisors | `d-i/debian/hooks/target/etc/labwc/managed-apps/`, `d-i/debian/scripts/native/application/` | `d-i/debian/hooks/target/etc/labwc/managed-apps/AGENTS.md`, `d-i/debian/scripts/native/application/AGENTS.md` |
+| Schema 2 managed-network policy, veth broker, eBPF & proxies | `d-i/debian/hooks/target/etc/labwc/managed-network/`, `d-i/debian/scripts/native/networking/` | `d-i/debian/hooks/target/etc/labwc/managed-network/AGENTS.md`, `d-i/debian/scripts/native/networking/AGENTS.md` |
+| Forky WPE Web Apps (policy, registry, CLI, runtime & manager) | `d-i/debian/hooks/target/etc/labwc/web-apps/`, `d-i/debian/scripts/native/web-apps/` | `d-i/debian/hooks/target/etc/labwc/web-apps/AGENTS.md`, `d-i/debian/scripts/native/web-apps/AGENTS.md` |
+| Regression test suites & fixtures (authored source only) | `d-i/debian/tests/`, `tools/tests/` | `d-i/debian/tests/AGENTS.md` |
+| Operator build, check & validation tooling | `tools/`, `Makefile` | `tools/AGENTS.md` |
 
-- Resume local work from live origin/work; never sync existing remote work from main. A verified remote deletion ends the cycle: initialize a new clean cycle from origin/mcr/main, retain unique cached history locally and never republish it. Keep original task base and last verified work SHA across continuations. Init fills each absent/empty local author field independently; retain valid local values and never modify global/system Git identity.
-- Prepared disposable-checkout startup uses the [fresh helper and matching pinned policy bootstrap](docs/agent-development.md) with `init --recover-cache`. Never run stale cached initialization first. Clean cache recovery retains stale unique tips under local `auto-recovery-*` refs; ordinary local-ahead work is preserved and published only when history is safe.
-- No reset, rebase, force-push, stash, delete/recreate existing work, automatic baseline merge or merge into main. User performs final merge. Read-only tasks must not mutate branches or identity configuration.
-- Stage/publish only intended Git-visible authored changes; keep unrelated staged/unstaged work, private inputs and generated outputs out. Use documented explicit-file checkpoint only to separate independent changes. Successful published SHA dirty=0 confirms publication. Stop on failure, retain commits/edits, reconcile before retry; push an already committed clean checkpoint after resolution. Never bypass hooks/filters.
-- For an authorized remote Git connector without a checkout, use its guarded Git workflow and coherent remote commits; do not claim local init/publish execution. Only initialize new ref after confirmed absence under the same branch-cycle policy.
+## Suite and role boundaries
 
-## Execution and protected sources
+- **Debian Trixie is strictly server-only** and never installs desktop roles. Leave `d-i/trixie/` desktop files untouched unless explicitly instructed, and keep server/shared native owners compatible with Trixie's GCC 14 + backported Nim 2.4 toolchain.
+- **Debian Forky targets both servers and all desktop roles (`desktop/{base,medium,full}`).** All Native Nim desktop components, Labwc, Waybar, Crystal-Dock, `labwc-appearance`, `labwc-help`, `calendar`, `managed-network` desktop enforcement, `managed-apps`, and `web-apps` target **Forky desktop exclusively**; keep server-only paths clean and never leak desktop assets onto server roles.
+- **Preserve reviewed cross-suite APT selectors** (`trixie`, `trixie-backports`, vendor Debian 13 archives, `d-i/debian/apt/llvm-closure.tsv`, and package-scoped Experimental pins) in Forky classes/fragments where packages are absent from Forky.
 
-**Allowed:** source navigation/editing, ordinary Git operations, optional explicitly scoped syntax-only parsing, linting and formatting of authored files as data with prepared safe tools. Do not load project imports or executable plugins. Optional checks are not a phase or publication gate; do not run all-catalog or whole-tree checks as an agent.
+## Execution boundaries and protected artifacts
 
-**Never run:** builds, compilers or semantic compiler checks (including Nim check), tests/self-tests, benchmarks, regression/integration suites, generators/renderers, package solvers, dependency installation, installers, deployments, application/runtime code, full acceptance or existing scripts under tools/. No indirect execution, dry runs, isolated guests, wrappers, copied tool workaround or delegated exception. Author fixtures, CI and build inputs without executing them.
+- **Allowed:** source navigation and editing, ordinary non-destructive Git inspection/operations, and optional explicitly scoped syntax-only checks of modified authored files as data using prepared system tools (`python3 -m py_compile <file.py>`, `sh -n <file.sh>`, `shellcheck <file.sh>`, `python3 -m json.tool <file.json>`). Do not load project imports, execute plugins, or run whole-tree checks.
+- **Never run:** builds, compilers, or semantic compiler checks (`nim`, `nim check`, `gcc`, `clang`, `luajit`), tests/self-tests (`unittest`, `pytest`), benchmarks, regression/integration suites, generators/renderers (`make *`, `render.pl`), package solvers (`apt-get`/`apt-cache`), dependency installation, installers, deployments, runtime/application code, or any script under `tools/`. No indirect execution, dry runs, isolated guests, wrappers, copied-tool workarounds, or delegated exceptions. Author fixtures, CI, and build inputs without executing them.
+- **Generated products are operator-owned:** Preserve the six generated release files per suite (`d-i/{forky,trixie}/{preseed.cfg,source.sh,payload.tar.gz,payload.manifest,receipt.json,support-matrix.json}`), compiled catalogs, and `d-i/debian/catalog/placeholder-registry.{json,tsv}` byte-for-byte. Identify stale products only when actual inputs changed; never forge checksums or hand-edit rendered outputs.
+- **Host, secret, and CI boundaries:** Do not inspect or mutate host services, devices, mounts, packages, networking, credentials, or private inputs (`preseed.env`, SSH keys). Never disclose or commit secrets or alter sandbox/trust boundaries. CI (`.gitlab-ci.yml`) is strictly operator-only and manual via web pipeline; preserve web-only manual rules and never trigger, play, retry, or poll CI.
 
-- Preserve generated preseeds, payloads, manifests, receipts, compiled catalogs, placeholder registries and offline products byte-for-byte; operator owns refresh/generation/acceptance. Identify stale products only when actual inputs changed. No forged checksums or rendered guesses.
-- No host service, device, mount, package, networking, credentials or private-input inspection/mutation. Never disclose or publish credentials; do not alter sandbox, approval, trust or tool permissions. Use configured authentication; stop if hooks/filters or other delegates would execute prohibited work, never bypass safeguards.
-- Git init/session setup creates only ignored `.build/validation/bin` (prepared tools) and private `.build/validation/tmp` (scratch). The operator supplies a disk-backed checkout and approved tools. Export TMPDIR, TEMP and TMP to the absolute `tmp` path in the current shell; no system temporary directories, tmpfs, tool installation or other scratch/runtime provisioning during source work. Never publish or reuse an unsafe or linked directory.
-- CI is operator-only: preserve web-only pipeline creation and explicitly manual optional jobs. No automatic pipeline/job execution on push, MR, merge, schedule, API, trigger or other event; agents never create/play/retry/wait/poll CI.
+## Engineering, security, and lifecycle invariants
 
-## Source navigation and skill selection
+- **Single ownership and strict separation:** One owner per state, configuration, and lifecycle. Separate repository/installer/target, suite/role, admin/user, privileged/unprivileged, and workload/host authority. Match actual ABI, FFI widths, typed IPC contracts, and modes; no guessed APIs or flags.
+- **Fail closed and least privilege:** Fail closed on incomplete admission, authorization, or verification. Preserve exact peer/FD/process identities, AppArmor, Bubblewrap, seccomp, Landlock, eBPF, DNS/firewall authority, artifact authentication, and credential secrecy (`explicit_bzero`, redacted diagnostics). Never grant ambient fallback or weaken protections.
+- **Event-first readiness and bounded recovery:** Use real event notifiers (`poll`, `signalfd`, `pidfd`, `inotify`, `GMainContext`), bounded absolute deadlines, bounded memory/queues, explicit cancellation, transactional ownership, rollback, and crash recovery. Healthy idle waits for events; avoid gratuitous polling, scans, or blind retries on unknown mutation outcomes.
+- **Native toolchain and staging integrity:** Preserve `--mm:arc -d:useMalloc`, narrow C ABI, and bounded LuaJIT evaluators. Never add `-Wno-*`/`-w` warning suppression hacks or mutate system libraries. Whenever native module inputs change, synchronize `d-i/debian/scripts/native/build-waybar-run.py`, `d-i/debian/scripts/common/modules/target-publication.sh`, `d-i/debian/scripts/desktop/components/target-assets.sh`, and affected test fixtures together.
+- **Template and batched-staging rules:** Never write literal `__INSTALLER_` or `__THEME_` fragments inside `.tmpl` files (including `grep`, regexes, or comments); split literal pattern checks (e.g., `[_][_]INSTALLER_` / `[_][_]THEME_`). Batched `stage_target_asset` and `desktop_stage_role_asset` writes are not on disk until `installer_asset_batch_flush`.
+- **Minimal, cohesive diffs:** Avoid speculative abstractions, compatibility wrappers, global rewrites, and unrelated format sweeps. Never claim unverified runtime or performance improvements.
 
-Known path: read directly. For an unknown owner, use the repository's configured source-navigation workflow and owner map. Use one primary skill by actual owner and requested change, then open only the necessary reference section and a secondary skill for a changed interface. Do not preload unrelated guidance.
+## Git discipline and delivery
 
-| Scope | Primary skill |
-|---|---|
-| Git initialization/checkpoint/recovery | [git-work-task](git-work-task/SKILL.md) |
-| Discovery, optional data checks, development/operator tool source | [preseed-tools](preseed-tools/SKILL.md) |
-| App preferences, launchers, admission and adapters | [preseed-apps](preseed-apps/SKILL.md) |
-| Classes, packages, archive and APT | [preseed-apt](preseed-apt/SKILL.md) |
-| d-i phases, paths, placeholders, target publication | [preseed-installer](preseed-installer/SKILL.md) |
-| Cross-desktop orchestration, renderer/staging | [preseed-desktop](preseed-desktop/SKILL.md) |
-| Cross-language native ABI, IPC, lifecycle and publication | [preseed-native](preseed-native/SKILL.md) |
-| Network profiles, DNS, IPv4/IPv6, proxies, enforcement | [preseed-network](preseed-network/SKILL.md) |
-| AppArmor, authorization, credentials and recovery trust | [preseed-security](preseed-security/SKILL.md) |
-| Partitioning, Btrfs, offline recovery, boot, swap/ZRAM | [preseed-storage](preseed-storage/SKILL.md) |
-| Labwc compositor/session, topology, workspace/DPMS | [preseed-labwc](preseed-labwc/SKILL.md) |
-| Waybar modules, native GTK3 menus, geometry/status | [preseed-waybar](preseed-waybar/SKILL.md) |
-| Crystal-Dock launcher view, panel/output lifecycle | [preseed-crystal-dock](preseed-crystal-dock/SKILL.md) |
-| Fuzzel picker/dmenu/native catalog/navigation | [preseed-fuzzel](preseed-fuzzel/SKILL.md) |
-| Ordinary GTK4 windows, signals/models/async UI | [preseed-gtk4](preseed-gtk4/SKILL.md) |
-| GTK4 layer-shell popup/overlay/OSD | [preseed-gtk4-layer-shell](preseed-gtk4-layer-shell/SKILL.md) |
-| Nim procedure, FFI and resource/build ownership | [preseed-nim](preseed-nim/SKILL.md) |
-| Calendar domain, appointments/tasks/reminders/DAV | [preseed-calendar](preseed-calendar/SKILL.md) |
-| Theme/field schema, revision/preview/apply | [preseed-appearance](preseed-appearance/SKILL.md) |
-| Intel/NVIDIA power/tuning and hardware leases | [preseed-hardware](preseed-hardware/SKILL.md) |
-| Web-app registry, CLI, Lua policy split, icons and staging | [preseed-web-apps](preseed-web-apps/SKILL.md) |
-| WPE WebKit runtime, webapp supervisor, MN2 and confinement | [preseed-web-apps-runtime](preseed-web-apps-runtime/SKILL.md) |
-| Web Apps Manager GTK4 layer-shell overlay, toggle and consent | [preseed-web-apps-manager](preseed-web-apps-manager/SKILL.md) |
-
-Use bounded targeted literal searches; read full changed definitions and contracts. Maps are candidates, not proof of installed behavior or absence. Expand for concrete dependencies, reuse immutable evidence; no routine whole-tree surveys, repeat inventory/diffs or historical startup READMEs. [Reference index](docs/development-reference-index.md) locates deeper optional owner topics. Root README is operator overview.
-
-## Engineering and integration
-
-- One owner per state, configuration and lifecycle. Separate repository/installer/target, suite/role, admin/user, privileged/unprivileged and workload/host authority. **Debian Trixie is strictly server-only** (never installs desktop roles); **Debian Forky targets both servers and all desktop roles (`desktop/{base,medium,full}`)** — all Native Nim desktop components, Labwc, Waybar, `labwc-appearance`, `managed-network` desktop enforcement, `managed-apps`, and `web-apps` target **Forky desktop exclusively** (keep server-only paths clean and leave Trixie desktop untouched). **Preserve all reviewed cross-suite APT selectors (`trixie`, `trixie-backports`, vendor Debian 13 archives, package-scoped Experimental pins) in Forky roles/fragments** where packages are absent from Forky. Match actual ABI, typed inputs/messages and modes; no guessed APIs or flags. Research version-sensitive facts through public authoritative sources without disclosing private source.
-- Fail closed on incomplete admission/authorization. Preserve least privilege, exact identities, AppArmor, DNS/firewall authority, artifact authentication and credential secrecy. Never grant ambient fallback or weaken protections to pass.
-- Implement event-first readiness with actual notifiers, bounded absolute deadlines/queues/resources, cancellation, ownership, rollback and crash recovery. Healthy idle waits for events; no gratuitous scans, polling, processes/restarts/rewrites. Preserve necessary schedules, loss recovery, security and durability; the event-first contract supplies concrete patterns. Compare effective state, reject stale replies, handle unknown mutation outcomes without blind retries or foreign cleanup.
-- Preserve established native/toolchain and actual consumer contracts. Avoid gratuitous abstractions, compatibility layers, wrappers, global rewrites and unrelated format sweeps. **Production code is authoritative; align tests and fixtures to the codebase (never adapt production code to satisfy stale tests)** while keeping regression coverage of relevant success/failure/identity/cancellation/recovery without weakening security or invariant assertions. No claims of measured improvement without evidence.
-- Review intended changed source/integration before incremental publication. Never write literal `__INSTALLER_` or `__THEME_` fragments inside `.tmpl` files (including `grep`, regexes, or comments); split literal pattern checks (e.g., `[_][_]INSTALLER_` / `[_][_]THEME_`). Run `preseed-tools/scripts/source_check.py <changed-files>` on every modified template, script, or stylesheet before checkpointing (plus `source_format.py` and `skill_check.py SKILL` as applicable); [commands](preseed-tools/references/development-commands.md) explains flags and unchecked results. Missing coverage/tool is not success; do not install dependencies.
-
-## Continuation and delivery
-
-- Work directly by default. Delegate only independent scoped read-only mapping/research/review or disjoint edits; no recursion, overlapping writes or delegate publication. Primary integrates/publishes.
-- Retain accepted scope/base, branch, initialized state, confirmed head, completed increments/current edits, next concrete source action, constraints, actual checks and deferred operator verification. Reconcile only mutable state after compaction; no reinit or repeated audit. Preserve explicit goal state; no unrelated goals or continuation past completion/blocker.
-- Client-specific configuration belongs outside repository policy. Preserve the selected model, effort, context and permissions; do not assume any provider feature. optional role guidance applies only to explicitly authorized delegation.
-- Review: actionable path/symbol evidence, confirmed defects vs risks. Report published changes/SHA, scope, source blockers, failed/deferred checks and stale products; source publication is not proof of merge/install readiness.
+- Preserve unrelated local staged/unstaged edits. Never reset, rebase, force-push, stash, delete/recreate existing branches, or merge into main; the operator performs final merges. Read-only tasks must not mutate branches, commits, or Git identity configuration.
+- Stage/commit only intended Git-visible authored files when publishing; keep unrelated edits, private inputs, and generated products out. Never bypass Git hooks or filters.
+- Work directly by default. Delegate only independent scoped read-only analysis or disjoint-file edits; the primary agent integrates changes and reports results.
+- Report exact modified paths, static syntax checks executed (with outcomes), any stale generated products requiring operator refresh, concrete blockers if any, and the exact operator validation commands (`Makefile` targets and/or `tools/nim_compile_test.py`). Source changes are never proof of merge or install readiness.

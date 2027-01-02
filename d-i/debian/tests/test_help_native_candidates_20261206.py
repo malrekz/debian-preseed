@@ -190,10 +190,10 @@ class HelpNativeAcceptance(unittest.TestCase):
         command = ['/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on', '--skipParentCfg:on',
                    '--skipProjCfg:on', '--noNimblePath', '--mm:arc',
                    '--threads:on' if threads else '--threads:off',
-                   '-d:release', '-d:noSignalHandler', '--opt:speed', '--checks:on',
+                   '-d:release', '-d:noSignalHandler', '-d:useMalloc', '--opt:speed', '--checks:on',
                    '--overflowChecks:on', '--boundChecks:on', '--assertions:on', '--parallelBuild:1',
                    '--passC:-D_GNU_SOURCE', '--passC:-fstack-protector-strong',
-                   '--passC:-D_FORTIFY_SOURCE=2', '--passC:-fPIE', '--passC:-I' + str(self.work),
+                   '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE', '--passC:-I' + str(self.work),
                    '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                    '--passL:-Wl,--as-needed',
                    '--nimcache:' + str(self.work / ('cache-' + Path(source).stem)),
@@ -415,7 +415,7 @@ class HelpNativeAcceptance(unittest.TestCase):
         binary = self.work / 'fixture-private-state'
         source = SEED / 'tests/fixtures/help-native-state.c'
         subprocess.run(['/usr/bin/gcc', '-std=c11', '-O2', '-Wall', '-Wextra',
-                        '-fstack-protector-strong', '-D_FORTIFY_SOURCE=2',
+                        '-fstack-protector-strong', '-D_FORTIFY_SOURCE=3',
                         '-I' + str(self.work), str(source),
                         str(self.work / 'private_state.c'), str(self.work / 'safe_fs.c'),
                         '-Wl,--wrap=getpwuid_r,--wrap=fsync,-z,relro,-z,now,-z,noexecstack',
@@ -469,7 +469,7 @@ int main(void) {
 ''', encoding='ascii')
         child = self.work / 'capture-child'
         subprocess.run(['/usr/bin/gcc', '-std=gnu11', '-O2', '-Wall', '-Wextra',
-                        '-fstack-protector-strong', '-D_FORTIFY_SOURCE=2',
+                        '-fstack-protector-strong', '-D_FORTIFY_SOURCE=3',
                         '-Wl,-z,relro,-z,now,-z,noexecstack', str(child_source), '-o', str(child)],
                        cwd=self.work, env=self.env, timeout=30, check=True)
         source = (SEED / 'scripts/native/application-log-supervisor.nim').read_text(encoding='utf-8')
@@ -538,3 +538,15 @@ int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout) {
         exercise(ordinary, 'labwc-help', forward=True, status=0, expect_drain=True)
         exercise(fault, 'labwc-help', status=1, expect_drain=True)
         exercise(fault, 'fixture-app', status=1, expect_drain=False)
+
+    def test_help_value_destroy_and_worker_lane_stop_contracts(self):
+        store = (NATIVE / 'state_store.nim').read_text(encoding='utf-8')
+        self.assertIn('proc `=destroy`*(store: StateStore) {.raises: [].}', store)
+        self.assertNotIn(': var StateStore)', store)
+        app = (NATIVE / 'application.nim').read_text(encoding='utf-8')
+        self.assertIn('u.stateLane.stop()', app)
+        self.assertIn('u.contentLane.stop()', app)
+        log_sup = (SEED / 'scripts/native/application-log-supervisor.nim').read_text(encoding='utf-8')
+        self.assertIn('frames: array[2, seq[byte]]', log_sup)
+        self.assertIn('var data: array[8192, byte]', log_sup)
+        self.assertNotIn('{.noinit.}', log_sup)

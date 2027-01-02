@@ -865,6 +865,7 @@ type
 
 const maxPrefCacheEntries = 32
 var prefCache {.threadvar.}: seq[PrefCacheEntry]
+var prefCacheNext {.threadvar.}: int
 
 proc statFileKey(path: string): PrefFileKey =
   var dev, ino: uint64
@@ -884,9 +885,11 @@ proc storePrefCache(k: PrefCacheKey; val: ApplicationPreferences) =
     if prefCache[i].key == k:
       prefCache[i].value = val
       return
-  if prefCache.len >= maxPrefCacheEntries:
-    prefCache.delete(0)
-  prefCache.add(PrefCacheEntry(key: k, value: val))
+  if prefCache.len < maxPrefCacheEntries:
+    prefCache.add(PrefCacheEntry(key: k, value: val))
+  else:
+    prefCache[prefCacheNext] = PrefCacheEntry(key: k, value: val)
+    prefCacheNext = (prefCacheNext + 1) mod maxPrefCacheEntries
 
 proc readPreferences(anchor, root, id: string; scope: PreferenceScope;
                      publication: bool): ApplicationPreferences =

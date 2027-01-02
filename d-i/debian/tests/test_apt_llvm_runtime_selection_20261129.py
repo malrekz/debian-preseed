@@ -97,7 +97,7 @@ class LLVMRuntimeSelectionTests(unittest.TestCase):
                 base_tokens.update(line.split()[3:])
         for pkg in (
             "clang-21", "libllvm21", "libclang1-21",
-            "libclang-common-21-dev", "libclang-cpp21", "llvm-21-linker-tools",
+            "libclang-common-21-dev", "libclang-cpp21", "llvm-21-linker-tools", "llvm-21",
         ):
             self.assertIn(pkg, base_tokens)
 

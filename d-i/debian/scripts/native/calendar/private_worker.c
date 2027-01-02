@@ -308,7 +308,8 @@ int lc_worker_read_step(void *handle, size_t limit, int64_t deadline,
         }
         if (count > budget) count = budget;
         ssize_t n = recv(w->fd,target,count,MSG_DONTWAIT);
-        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
             return 1;
         if (n < 0) return -1;
         if (!n) return -4;

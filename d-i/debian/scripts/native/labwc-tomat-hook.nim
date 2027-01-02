@@ -509,14 +509,16 @@ proc acquireLock(dir:cint):cint =
   result=openLock(dir)
   require(result>=0,"unsafe controller lock")
   let deadline=monoUs()+300000
+  var backoff=5'i64
   while true:
     let status=tryLock(result)
     if status==1: return
     if status<0 or monoUs()>=deadline:
       result.closeFd()
       invalid("another Tomat break operation is still in progress")
-    let delay=min(25'i64,(deadline-monoUs()) div 1000)
+    let delay=min(backoff,(deadline-monoUs()) div 1000)
     if delay>0:sleep(int(delay))
+    backoff=if backoff<10:10'i64 else:25'i64
 
 proc run(args:seq[string]):int =
   if args.len==2 and args[0] in ["media-start","media-end"]:

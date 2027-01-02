@@ -12,6 +12,8 @@ StartLimitBurst=5
 [Service]
 Type=notify
 NotifyAccess=main
+WatchdogSec=120s
+OOMPolicy=continue
 ExecStart=__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/managed-veth-broker
 AppArmorProfile=app-veth-native
 Delegate=cpu cpuset memory pids

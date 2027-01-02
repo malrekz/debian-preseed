@@ -952,10 +952,19 @@ static int native_absolute_mount(const char *path,unsigned int uid,
 /* Database account storage is provisioned by tmpfiles/DevOps. Only the
    application-owned leaf and four XDG directories may be created here. */
 static int native_database_group(gid_t *out) {
-    char buffer[65536];
+    char sbuf[16384];
     struct group entry,*found=NULL;
-    if(getgrnam_r("devops",&entry,buffer,sizeof buffer,&found)||!found)return -1;
+    char *heap=NULL; char *buffer=sbuf; size_t cap=sizeof sbuf;
+    int rc=getgrnam_r("devops",&entry,buffer,cap,&found);
+    if(rc==ERANGE) {
+        cap=65536; heap=malloc(cap);
+        if(!heap)return -1;
+        buffer=heap;
+        rc=getgrnam_r("devops",&entry,buffer,cap,&found);
+    }
+    if(rc||!found){free(heap);return -1;}
     gid_t gid=found->gr_gid;
+    free(heap);
     if(getgid()==gid){*out=gid;return 0;}
     int count=getgroups(0,NULL);
     if(count<=0||count>65536)return -1;
@@ -1209,15 +1218,24 @@ static int native_ipc_socket_metadata(const struct stat *s,unsigned uid,
 static int native_podman_endpoint(const char *config,const char *directory) {
     struct stat s;
     if(stat(config,&s))return errno==ENOENT?0:-1;
-    struct passwd entry,*account=NULL;char buffer[32768];
-    int rc=getpwnam_r("devops",&entry,buffer,sizeof buffer,&account);
-    if(rc)return -1;
-    if(!account)return 0;
-    int fd=native_ipc_directory(directory,entry.pw_uid,0710);
+    struct passwd entry,*account=NULL;char sbuf[16384];
+    char *heap=NULL; char *buffer=sbuf; size_t cap=sizeof sbuf;
+    int rc=getpwnam_r("devops",&entry,buffer,cap,&account);
+    if(rc==ERANGE) {
+        cap=65536; heap=malloc(cap);
+        if(!heap)return -1;
+        buffer=heap;
+        rc=getpwnam_r("devops",&entry,buffer,cap,&account);
+    }
+    if(rc){free(heap);return -1;}
+    if(!account){free(heap);return 0;}
+    uid_t puid=entry.pw_uid; gid_t pgid=entry.pw_gid;
+    free(heap);
+    int fd=native_ipc_directory(directory,puid,0710);
     if(fd==-2)return 0;
     if(fd<0)return -1;
     if(fstatat(fd,"podman.sock",&s,AT_SYMLINK_NOFOLLOW))rc=errno==ENOENT?0:-1;
-    else rc=native_ipc_socket_metadata(&s,entry.pw_uid,entry.pw_gid,0)?1:-1;
+    else rc=native_ipc_socket_metadata(&s,puid,pgid,0)?1:-1;
     close(fd);return rc;
 }
 /* The backend symlink may refer to a socket inside one private daemon
@@ -1246,8 +1264,11 @@ static int native_codex_endpoint(int root,const char *directory,const char *name
     if(daemon<0)return -1;
     int rc=-1;
     if(fstatat(daemon,slash+1,&s,AT_SYMLINK_NOFOLLOW))rc=errno==ENOENT?0:-1;
-    else if(native_ipc_socket_metadata(&s,uid,0,1)&&strlen(resolved)<cap){
-        strcpy(output,resolved);rc=2;
+    else {
+        size_t rlen=strnlen(resolved,cap);
+        if(native_ipc_socket_metadata(&s,uid,0,1)&&rlen<cap){
+            memcpy(output,resolved,rlen+1);rc=2;
+        }
     }
     close(daemon);return rc;
 }

@@ -212,10 +212,19 @@ done:
                 if(got<0&&errno!=EINTR)break;
                 int64_t current=filen_bootstrap_now();
                 if(end<0||current<0||current>=end)break;
-                struct pollfd p={pidfd,POLLIN,0};
-                int delay=(int)(end-current);
-                if(delay>20)delay=20;
-                poll(&p,1,delay);
+                int64_t remaining=end-current;
+                int delay=remaining>1000 ? 1000 : (int)remaining;
+                if(pidfd>=0) {
+                    struct pollfd p={pidfd,POLLIN,0};
+                    int prc=poll(&p,1,delay);
+                    if((prc<0&&errno!=EINTR)||(prc>0&&(p.revents&(POLLERR|POLLNVAL)))) {
+                        close(pidfd);
+                        pidfd=-1;
+                    }
+                } else {
+                    if(delay>20)delay=20;
+                    (void)poll(NULL,0,delay);
+                }
             }
         }
     }

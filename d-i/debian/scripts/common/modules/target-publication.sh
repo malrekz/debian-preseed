@@ -1294,7 +1294,7 @@ EOF
         installer_target_ownership_forget "$native_stage/$native_module" || native_status=1
       done
     fi
-    if [ "$native_kind" = whisper-record-server ] || [ "$native_kind" = whisper-record-timed ] || [ "$native_kind" = whisper-record-transcribe ] || [ "$native_kind" = whisper-record-toggle ] || [ "$native_kind" = microphone-privacy ]; then
+    if [ "$native_kind" = whisper-record-timed ] || [ "$native_kind" = whisper-record-transcribe ] || [ "$native_kind" = whisper-record-toggle ] || [ "$native_kind" = microphone-privacy ]; then
       installer_target_ownership_forget "$native_stage/child_runner.nim" || native_status=1
     fi
     if [ "$native_kind" = ai-action ]; then
@@ -1755,7 +1755,7 @@ EOF
     installer_asset_batch_add plain scripts/native/labwc-appearance/bounded_json.nim "$native_stage/bounded_json.nim" 0600 || exit $?
     installer_asset_batch_add plain scripts/native/session/account.nim "$native_stage/native_session_account.nim" 0600 || exit $?
   fi
-  if [ "$native_kind" = whisper-record-server ] || [ "$native_kind" = whisper-record-timed ] || [ "$native_kind" = whisper-record-transcribe ] || [ "$native_kind" = whisper-record-toggle ] || [ "$native_kind" = microphone-privacy ]; then
+  if [ "$native_kind" = whisper-record-timed ] || [ "$native_kind" = whisper-record-transcribe ] || [ "$native_kind" = whisper-record-toggle ] || [ "$native_kind" = microphone-privacy ]; then
     installer_asset_batch_add plain scripts/native/hardware/child_runner.nim "$native_stage/child_runner.nim" 0600 || exit $?
   fi
   if [ "$native_kind" = ai-action ]; then

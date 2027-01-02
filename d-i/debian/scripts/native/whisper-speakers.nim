@@ -89,6 +89,7 @@ proc selectSpeakers*(account:DesktopAccount) =
     for card in speakerProfiles(cards.output):
       change(account,@["set-card-profile",card.name,card.selection])
   let deadline=clockMs()+10000
+  var backoff=50'i64
   while clockMs()<deadline:
     let remaining=deadline-clockMs()
     if remaining<=0:break
@@ -101,8 +102,9 @@ proc selectSpeakers*(account:DesktopAccount) =
         change(account,@["set-default-sink",sink.name])
         stderr.writeLine("labwc audio: selected internal speakers for this login")
         return
-    let delay=min(500'i64,deadline-clockMs())
+    let delay=min(backoff,deadline-clockMs())
     if delay>0:sleep(int(delay))
+    backoff=if backoff<100:100'i64 elif backoff<250:250'i64 else:500'i64
   stderr.writeLine("labwc audio: no available internal speaker; retained available output")
 
 proc speakersSelfTest*():bool =

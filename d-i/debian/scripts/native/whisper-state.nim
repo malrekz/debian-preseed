@@ -94,13 +94,15 @@ proc closeFd*(fd:var cint) =
 proc acquire*(account:DesktopAccount; recording:bool; timeout=0):cint =
   let leaf=if recording:"whisper-record-toggle.recording" else:"whisper-record-toggle.lock"
   let deadline=clockMs()+int64(timeout)
+  var backoff=5'i64
   while true:
     result=lockRaw(account.runtime.cstring,leaf.cstring)
     if result>=0:return
     if result != -2:fail("unsafe recording lock")
     let remaining=deadline-clockMs()
     if remaining<=0:return -1
-    sleep(int(min(remaining,25'i64)))
+    sleep(int(min(remaining,backoff)))
+    backoff=if backoff<10:10'i64 elif backoff<25:25'i64 else:50'i64
 
 proc validStem*(stem:string):bool =
   if stem.len!=19:return false

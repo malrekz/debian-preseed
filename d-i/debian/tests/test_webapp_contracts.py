@@ -952,6 +952,66 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('matchesConfinementBase(tmpLbl, "labwc-app")', temp_prep)
         self.assertNotIn('isUnconfinedOrAbsent(tmpLbl)', temp_prep)
 
+    def test_pass5_webapp_c_memory_secret_wiping_and_raii_contracts(self):
+        rfs = (WEBAPPS / 'registry_fs.c').read_text(encoding='utf-8')
+        self.assertNotIn('char verify[65537]', rfs)
+        self.assertNotIn('char verify[WA_LIMIT + 1U]', rfs)
+        self.assertIn('char *verify = malloc(cap);', rfs)
+        matches_fn = rfs.split('static int matches(', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('char *verify = malloc(WA_LIMIT + 1U);', matches_fn)
+        self.assertIn('if (!verify) return 0;', matches_fn)
+
+        icon = (WEBAPPS / 'icon_store.c').read_text(encoding='utf-8')
+        self.assertIn('png_silent_error', icon)
+        self.assertIn('png_silent_warn', icon)
+        self.assertIn('const double scale_x =', icon)
+        self.assertIn('const double inv255 = 1.0 / 255.0;', icon)
+
+        mgtk = (WEBAPPS / 'manager_gtk.c').read_text(encoding='utf-8')
+        self.assertNotIn('sscanf(', mgtk)
+        self.assertIn('parse_hex4(', mgtk)
+        self.assertIn('g_string_append_unichar(', mgtk)
+        self.assertIn('g_string_sized_new(1024)', mgtk)
+        self.assertIn('explicit_bzero(reply->str, reply->allocated_len)', mgtk)
+
+        eng = (WEBAPPS / 'engine_wpe.c').read_text(encoding='utf-8')
+        self.assertIn('explicit_bzero(buf, (size_t)n)', eng)
+        term_fn = eng.split('static void on_process_terminated(WebKitWebView *view, WebKitWebProcessTerminationReason reason, Engine *e)\n', 1)[1].split('static void on_view_resized', 1)[0]
+        self.assertIn('cancel_pending_consent(e, TRUE);', term_fn)
+        self.assertIn('e->crash_count = 0;', eng.split('WEBKIT_LOAD_FINISHED', 1)[1].split('on_load_failed(', 1)[0])
+
+        id_c = (WEBAPPS / 'identity_glib.c').read_text(encoding='utf-8')
+        self.assertIn('!canonical || !origin || !canonical_cap || !origin_cap', id_c)
+        self.assertIn('if (alen > 0)', id_c)
+
+        reg = (WEBAPPS / 'registry.nim').read_text(encoding='utf-8')
+        self.assertIn('RegistryObj* = object', reg)
+        self.assertIn('proc `=destroy`*(reg: RegistryObj) {.raises: [].}', reg)
+
+        mmain = (WEBAPPS / 'manager_main.nim').read_text(encoding='utf-8')
+        self.assertIn('gDrainBatch = newSeqOfCap[ManagerReply](16)', mmain)
+        self.assertIn('var threadStarted = false', mmain)
+        self.assertIn('reply = executeManager(job)', mmain)
+
+        cipc = (WEBAPPS / 'control_ipc.nim').read_text(encoding='utf-8')
+        self.assertIn('header: "<string.h>"', cipc)
+        self.assertIn('wipeBytes', cipc)
+        self.assertIn('wipeString', cipc)
+        self.assertIn('wipeJsonField', cipc)
+
+        wsup = (NATIVE / 'application/webapp_supervisor.nim').read_text(encoding='utf-8')
+        self.assertIn('wipeJsonField(reply, "password")', wsup)
+        self.assertIn('wipeJsonField(outFrame, "password")', wsup)
+        self.assertIn('wipeString(p)', wsup)
+
+        prefs = (NATIVE / 'application/preferences.nim').read_text(encoding='utf-8')
+        self.assertIn('prefCacheNext', prefs)
+        peval = (NATIVE / 'application/preferences_eval.c').read_text(encoding='utf-8')
+        self.assertNotIn('lua_getfield(', peval)
+        self.assertIn('lua_rawget(', peval)
+        self.assertIn('lua_atpanic(', peval)
+        self.assertIn('lua_checkstack(', peval)
+
 
 if __name__ == '__main__':
     unittest.main()

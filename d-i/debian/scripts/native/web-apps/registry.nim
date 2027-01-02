@@ -27,9 +27,10 @@ const
   iconPath = [".local", "share", "icons", "hicolor", "128x128", "apps"]
 
 type
-  Registry* = ref object
+  RegistryObj* = object
     account*: DesktopAccount
     home, config, records, state, receipts, desktops, icons, lock: cint
+  Registry* = ref RegistryObj
   RegistryRow* = object
     record*: WebRecord
     error*: string
@@ -109,6 +110,15 @@ proc release(fd: var cint) =
   if fd >= 0:
     discard posix.close(fd)
     fd = -1
+
+proc `=copy`*(dest: var RegistryObj; src: RegistryObj)
+  {.error: "web-app registries are non-copyable".}
+proc `=destroy`*(reg: RegistryObj) {.raises: [].} =
+  for fd in [reg.lock, reg.icons, reg.desktops, reg.receipts,
+             reg.state, reg.records, reg.config, reg.home]:
+    if fd >= 3:
+      discard posix.close(fd)
+  `=destroy`((unsafeAddr reg.account)[])
 
 proc close*(r: Registry) =
   if r == nil: return

@@ -182,10 +182,21 @@ static void png_mem_read_cb(png_structp png_ptr, png_bytep dst, png_size_t count
     r->pos += count;
 }
 
+static void png_silent_error(png_structp png_ptr, png_const_charp msg) {
+    (void)msg;
+    longjmp(png_jmpbuf(png_ptr), 1);
+}
+
+static void png_silent_warn(png_structp png_ptr, png_const_charp msg) {
+    (void)png_ptr;
+    (void)msg;
+}
+
 static int decode_png_rgba(const uint8_t *in, size_t in_len,
                            uint8_t **out_rgba, uint32_t *out_w, uint32_t *out_h) {
     if (in_len < 8 || png_sig_cmp((png_const_bytep)in, 0, 8) != 0) return -1;
-    png_structp png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    png_structp png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL,
+                                                 png_silent_error, png_silent_warn);
     if (!png_ptr) return -1;
     png_infop info_ptr = png_create_info_struct(png_ptr);
     if (!info_ptr) {
@@ -403,15 +414,18 @@ static void scale_to_128_rgba(const uint8_t *src, uint32_t sw, uint32_t sh, uint
     uint32_t oy = (ICON_OUT_DIM - th) / 2U;
 
     int downscale = (sw > tw || sh > th);
+    const double scale_x = (double)sw / (double)tw;
+    const double scale_y = (double)sh / (double)th;
+    const double inv255 = 1.0 / 255.0;
     for (uint32_t y = 0; y < th; ++y) {
         for (uint32_t x = 0; x < tw; ++x) {
             double pr = 0.0, pg = 0.0, pb = 0.0, pa = 0.0;
             if (downscale) {
                 /* Area/box filter over source footprint for alias-free downscaling. */
-                double x0 = (double)x * (double)sw / (double)tw;
-                double x1 = (double)(x + 1U) * (double)sw / (double)tw;
-                double y0 = (double)y * (double)sh / (double)th;
-                double y1 = (double)(y + 1U) * (double)sh / (double)th;
+                double x0 = (double)x * scale_x;
+                double x1 = (double)(x + 1U) * scale_x;
+                double y0 = (double)y * scale_y;
+                double y1 = (double)(y + 1U) * scale_y;
                 uint32_t ix0 = (uint32_t)floor(x0);
                 uint32_t ix1 = (uint32_t)ceil(x1);
                 uint32_t iy0 = (uint32_t)floor(y0);
@@ -427,7 +441,7 @@ static void scale_to_128_rgba(const uint8_t *src, uint32_t sw, uint32_t sh, uint
                         if (wx <= 0.0) continue;
                         double wt = wx * wy;
                         const uint8_t *p = src + ((size_t)sy * (size_t)sw + (size_t)sx) * 4U;
-                        double a = (double)p[3] / 255.0;
+                        double a = (double)p[3] * inv255;
                         pr += (double)p[0] * a * wt;
                         pg += (double)p[1] * a * wt;
                         pb += (double)p[2] * a * wt;
@@ -440,8 +454,8 @@ static void scale_to_128_rgba(const uint8_t *src, uint32_t sw, uint32_t sh, uint
                 }
             } else {
                 /* Premultiplied bilinear filter for upscale or 1:1 copy. */
-                double fx = ((double)x + 0.5) * (double)sw / (double)tw - 0.5;
-                double fy = ((double)y + 0.5) * (double)sh / (double)th - 0.5;
+                double fx = ((double)x + 0.5) * scale_x - 0.5;
+                double fy = ((double)y + 0.5) * scale_y - 0.5;
                 if (fx < 0.0) fx = 0.0;
                 if (fy < 0.0) fy = 0.0;
                 uint32_t x0 = (uint32_t)floor(fx);
@@ -458,7 +472,7 @@ static void scale_to_128_rgba(const uint8_t *src, uint32_t sw, uint32_t sh, uint
                     for (int i = 0; i < 2; ++i) {
                         double wt = wxs[i] * wys[j];
                         const uint8_t *p = src + ((size_t)ys[j] * (size_t)sw + (size_t)xs[i]) * 4U;
-                        double a = (double)p[3] / 255.0;
+                        double a = (double)p[3] * inv255;
                         pr += (double)p[0] * a * wt;
                         pg += (double)p[1] * a * wt;
                         pb += (double)p[2] * a * wt;
@@ -497,7 +511,8 @@ static void png_mem_flush_cb(png_structp png_ptr) {
 
 static int encode_png_128(const uint8_t rgba[ICON_OUT_DIM * ICON_OUT_DIM * 4U],
                           uint8_t *out, size_t out_cap, size_t *out_len) {
-    png_structp png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    png_structp png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL,
+                                                  png_silent_error, png_silent_warn);
     if (!png_ptr) return -1;
     png_infop info_ptr = png_create_info_struct(png_ptr);
     if (!info_ptr) {

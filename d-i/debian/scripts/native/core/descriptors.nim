@@ -101,9 +101,11 @@ proc readSealed(fd: cint; maximum: int; inherited: bool): string =
     raise newException(ValueError, "invalid sealed descriptor request")
   let length = sealedSizeRaw(fd,csize_t(maximum),(if inherited: 1.cint else: 0.cint))
   if length <= 0: raise newException(ValueError, "invalid sealed sandbox data")
-  result = newString(int(length))
-  if readSealedRaw(fd,addr result[0],csize_t(result.len),(if inherited: 1.cint else: 0.cint)) != length:
+  var bytes = newSeq[byte](int(length))
+  if readSealedRaw(fd,addr bytes[0],csize_t(bytes.len),(if inherited: 1.cint else: 0.cint)) != length:
     raise newException(ValueError, "invalid sealed sandbox data")
+  result = newString(bytes.len)
+  for i in 0..<bytes.len: result[i] = char(bytes[i])
 
 proc readSealedArguments*(fd: cint; maximum = maxSandboxArgumentBytes): string =
   readSealed(fd,maximum,true)
@@ -122,19 +124,21 @@ proc createSealedData*(data: string; maximum: int; allowEmpty = false): cint =
   if maximum notin 1..maxSandboxArgumentBytes or data.len > maximum or
       (data.len == 0 and not allowEmpty):
     raise newException(ValueError, "invalid sealed data size")
-  let source = if data.len == 0: nil else: cast[pointer](unsafeAddr data[0])
-  result = createSealedRaw(source,csize_t(data.len),0)
+  var bytes = newSeq[byte](data.len)
+  for i in 0..<data.len: bytes[i] = byte(data[i])
+  let source = if bytes.len == 0: nil else: cast[pointer](addr bytes[0])
+  result = createSealedRaw(source,csize_t(bytes.len),0)
   if result < 3: raise newException(IOError, "cannot seal sandbox data")
 
 proc createSealedArguments*(argv: openArray[string]): cint =
   if argv.len == 0 or argv.len > 8192:
     raise newException(ValueError, "invalid sandbox argument count")
-  var data = newStringOfCap(4096)
+  var data = newSeqOfCap[byte](4096)
   for argument in argv:
     if '\0' in argument or argument.len > 131071 or
         data.len + argument.len + 1 > maxSandboxArgumentBytes:
       raise newException(ValueError, "invalid sandbox argument size")
-    data.add(argument)
-    data.add('\0')
+    for ch in argument: data.add(byte(ch))
+    data.add(0'u8)
   result = createSealedRaw(addr data[0], csize_t(data.len),1)
   if result < 3: raise newException(IOError, "cannot seal sandbox argument block")

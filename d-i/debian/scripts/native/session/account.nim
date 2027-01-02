@@ -22,19 +22,30 @@ type DesktopAccount* = object
 #include <sys/stat.h>
 #include <unistd.h>
 static int native_account(uint32_t uid,char *name,size_t ncap,char *home,size_t hcap) {
-    char buffer[65536],resolved[PATH_MAX];
+    char sbuf[16384],resolved[PATH_MAX];
     struct passwd entry,*found=NULL;
     struct stat s;
-    if(getpwuid_r(uid,&entry,buffer,sizeof buffer,&found)||!found||
-       entry.pw_uid!=uid||!entry.pw_name||!entry.pw_dir)return -1;
+    char *heap=NULL; char *buffer=sbuf; size_t cap=sizeof sbuf;
+    int rc=getpwuid_r(uid,&entry,buffer,cap,&found);
+    if(rc==ERANGE) {
+        cap=65536; heap=malloc(cap);
+        if(!heap)return -1;
+        buffer=heap;
+        rc=getpwuid_r(uid,&entry,buffer,cap,&found);
+    }
+    int result=-1;
+    if(rc||!found||entry.pw_uid!=uid||!entry.pw_name||!entry.pw_dir)goto done;
     size_t namesize=strlen(entry.pw_name),homesize=strlen(entry.pw_dir);
     if(!namesize||namesize>=ncap||homesize<2||homesize>=hcap||
        entry.pw_dir[0]!='/'||!realpath(entry.pw_dir,resolved)||
        strcmp(entry.pw_dir,resolved)||lstat(entry.pw_dir,&s)||
-       !S_ISDIR(s.st_mode)||s.st_uid!=uid)return -1;
+       !S_ISDIR(s.st_mode)||s.st_uid!=uid)goto done;
     memcpy(name,entry.pw_name,namesize+1);
     memcpy(home,entry.pw_dir,homesize+1);
-    return 0;
+    result=0;
+done:
+    free(heap);
+    return result;
 }
 static int native_runtime(const char *path,uint32_t uid) {
     struct stat s;

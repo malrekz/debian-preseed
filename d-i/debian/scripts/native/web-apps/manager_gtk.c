@@ -124,6 +124,21 @@ static const char *j_find_value(const char *json, const char *key) {
     return NULL;
 }
 
+static int parse_hex4(const char *p, uint32_t *out) {
+    uint32_t v = 0;
+    for (int i = 0; i < 4; ++i) {
+        unsigned char c = (unsigned char)p[i];
+        uint32_t d;
+        if (c >= '0' && c <= '9') d = (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (uint32_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = (uint32_t)(c - 'A' + 10);
+        else return 0;
+        v = (v << 4) | d;
+    }
+    *out = v;
+    return 1;
+}
+
 static char *j_read_string(const char *val) {
     if (!val) return g_strdup("");
     val = j_skip_ws(val);
@@ -137,10 +152,26 @@ static char *j_read_string(const char *val) {
             else if (*val == 'r') g_string_append_c(out, '\r');
             else if (*val == 't') g_string_append_c(out, '\t');
             else if (*val == 'u' && val[1] && val[2] && val[3] && val[4]) {
-                unsigned code = 0;
-                if (sscanf(val + 1, "%4x", &code) == 1 && code >= 32 && code < 127)
-                    g_string_append_c(out, (char)code);
-                val += 4;
+                uint32_t cp = 0;
+                if (parse_hex4(val + 1, &cp)) {
+                    val += 4;
+                    if (cp >= 0xD800U && cp <= 0xDBFFU) {
+                        if (val[1] == '\\' && val[2] == 'u' &&
+                            val[3] && val[4] && val[5] && val[6]) {
+                            uint32_t lo = 0;
+                            if (parse_hex4(val + 3, &lo) && lo >= 0xDC00U && lo <= 0xDFFFU) {
+                                cp = 0x10000U + (((cp - 0xD800U) << 10) | (lo - 0xDC00U));
+                                val += 6;
+                                g_string_append_unichar(out, (gunichar)cp);
+                            }
+                        }
+                    } else if (cp < 0xDC00U || cp > 0xDFFFU) {
+                        if (!(cp < 0x20U || cp == 0x7FU || (cp >= 0x80U && cp <= 0x9FU)))
+                            g_string_append_unichar(out, (gunichar)cp);
+                    }
+                } else {
+                    val += 4;
+                }
             } else g_string_append_c(out, *val);
             ++val;
         } else {
@@ -2897,7 +2928,8 @@ int webapp_manager_run_consent(int fd, uint32_t uid) {
     if (ctx.c_term) { g_source_remove(ctx.c_term); ctx.c_term = 0; }
     if (ctx.c_int) { g_source_remove(ctx.c_int); ctx.c_int = 0; }
 
-    GString *reply = g_string_new("{\"v\":1,\"nonce\":");
+    GString *reply = g_string_sized_new(1024);
+    g_string_append(reply, "{\"v\":1,\"nonce\":");
     j_append_escaped(reply, ctx.nonce);
     g_string_append(reply, ",\"decision\":");
     j_append_escaped(reply, ctx.decision ? ctx.decision : "deny");
@@ -2914,8 +2946,11 @@ int webapp_manager_run_consent(int fd, uint32_t uid) {
     ssize_t sent;
     do { sent = send(fd, reply->str, reply->len, MSG_DONTWAIT | MSG_NOSIGNAL); } while (sent < 0 && errno == EINTR);
     (void)sent;
-    explicit_bzero(reply->str, reply->len);
+    if (reply->str && reply->allocated_len > 0)
+        explicit_bzero(reply->str, reply->allocated_len);
     g_string_free(reply, TRUE);
+    if (ctx.is_http_auth && ctx.pass_entry)
+        gtk_editable_set_text(GTK_EDITABLE(ctx.pass_entry), "");
 
     gtk_window_destroy(win);
     g_object_unref(app);

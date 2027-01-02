@@ -162,8 +162,9 @@ static int configured_executable(const char *path,uid_t owner) {
     struct stat s;
     if(!realpath(path,real)||strcmp(real,path)||lstat(path,&s)||
        !S_ISREG(s.st_mode)||s.st_uid!=owner||(s.st_mode&0022)||access(path,X_OK)) return 0;
-    if(strlen(path)>=sizeof parent) return 0;
-    strcpy(parent,path);
+    size_t len=strnlen(path,sizeof parent);
+    if(len>=sizeof parent) return 0;
+    memcpy(parent,path,len+1);
     for(char *slash=strrchr(parent,'/');slash;slash=strrchr(parent,'/')) {
         if(slash==parent) {
             if(lstat("/",&s)||!S_ISDIR(s.st_mode)||s.st_uid!=owner||(s.st_mode&0022))return 0;

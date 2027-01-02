@@ -207,8 +207,9 @@ static int sandbox(int stage,int input,int network) {
          * Directory enumeration is allowed, but other file contents are not. */
         char descriptor[64],path[PATH_MAX];
         int n=snprintf(descriptor,sizeof descriptor,"/proc/self/fd/%d",input);
-        ssize_t size=n>0?readlink(descriptor,path,sizeof path-1):-1;
-        if (size<=0) goto done;
+        if (n<=0||(size_t)n>=sizeof descriptor) goto done;
+        ssize_t size=readlink(descriptor,path,sizeof path-1);
+        if (size<=0||(size_t)size>=sizeof path-1) goto done;
         path[size]=0; char *slash=strrchr(path,'/');
         if (!slash) goto done;
         if (slash==path) slash[1]=0; else *slash=0;
@@ -228,6 +229,54 @@ static int sandbox(int stage,int input,int network) {
     rc=0;
 done:
     close(rs); return rc;
+}
+static int write_all(int fd,const void *buf,size_t len) {
+    const unsigned char *p=(const unsigned char *)buf;
+    while (len) {
+        ssize_t n=write(fd,p,len);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) return -1;
+        p+=(size_t)n;
+        len-=(size_t)n;
+    }
+    return 0;
+}
+static int read_passphrase(const char *prompt,char *out,size_t cap) {
+    if (!out || cap<2) return -1;
+    out[0]=0;
+    int tty=open("/dev/tty",O_RDWR|O_NOCTTY|O_CLOEXEC);
+    int fd=tty>=0?tty:STDIN_FILENO;
+    struct termios saved,noecho;
+    int has_tty=(tcgetattr(fd,&saved)==0);
+    if (has_tty) {
+        noecho=saved;
+        noecho.c_lflag&=~(tcflag_t)ECHO;
+        if (tcsetattr(fd,TCSAFLUSH,&noecho)) {
+            if (tty>=0) close(tty);
+            return -1;
+        }
+        if (prompt && *prompt) (void)write_all(fd,prompt,strlen(prompt));
+    }
+    size_t used=0;
+    int rc=-1;
+    for (;;) {
+        char ch=0;
+        ssize_t n=read(fd,&ch,1);
+        if (n<0 && errno==EINTR) continue;
+        if (n<0) goto done;
+        if (n==0 || ch=='\n' || ch=='\r') { rc=0; break; }
+        if (used+1>=cap) { rc=-2; break; }
+        out[used++]=ch;
+    }
+    out[used]=0;
+done:
+    if (has_tty) {
+        (void)tcsetattr(fd,TCSAFLUSH,&saved);
+        (void)write_all(fd,"\n",1);
+    }
+    if (tty>=0) close(tty);
+    if (rc!=0) explicit_bzero(out,cap);
+    return rc;
 }
 /* No archive codec may open network sockets (including a host agent). */
 static int no_network(void) {
@@ -362,22 +411,23 @@ int transfer_run(int stage,int input,int network,int password,char *const argv[]
     if (stat(argv[0],&st) || !S_ISREG(st.st_mode)||st.st_uid!=0||(st.st_mode&0022)||!(st.st_mode&0111)) return deny();
     int secret_pipe[2]={-1,-1};
     if (password) {
-        char *secret=getpass("OpenPGP passphrase: ");
-        if (!secret) return -1;
+        char secret[1025];
+        int prc=read_passphrase("OpenPGP passphrase: ",secret,sizeof secret);
+        if (prc==-2) return deny();
+        if (prc!=0) return -1;
         size_t length=strlen(secret);
-        if (!length||length>1024) { explicit_bzero(secret,length); return deny(); }
+        if (!length||length>1024) { explicit_bzero(secret,sizeof secret); return deny(); }
         if (password==2) {
-            char first[1025]; memcpy(first,secret,length+1);
-            explicit_bzero(secret,length);
-            secret=getpass("Repeat passphrase: ");
-            int match=secret&&strlen(secret)==length&&!memcmp(first,secret,length);
-            explicit_bzero(first,sizeof first);
-            if (!match) { if (secret) explicit_bzero(secret,strlen(secret)); return deny(); }
+            char repeat[1025];
+            prc=read_passphrase("Repeat passphrase: ",repeat,sizeof repeat);
+            int match=prc==0&&strlen(repeat)==length&&!memcmp(secret,repeat,length);
+            explicit_bzero(repeat,sizeof repeat);
+            if (!match) { explicit_bzero(secret,sizeof secret); return deny(); }
         }
-        if (pipe2(secret_pipe,O_CLOEXEC)) { explicit_bzero(secret,length); return -1; }
-        ssize_t written=write(secret_pipe[1],secret,length);
-        explicit_bzero(secret,length);
-        if (written!=(ssize_t)length||write(secret_pipe[1],"\n",1)!=1) {
+        if (pipe2(secret_pipe,O_CLOEXEC)) { explicit_bzero(secret,sizeof secret); return -1; }
+        int wrc=write_all(secret_pipe[1],secret,length) || write_all(secret_pipe[1],"\n",1);
+        explicit_bzero(secret,sizeof secret);
+        if (wrc) {
             close(secret_pipe[0]); close(secret_pipe[1]); return -1;
         }
         close(secret_pipe[1]); secret_pipe[1]=-1;
@@ -413,7 +463,8 @@ int transfer_run(int stage,int input,int network,int password,char *const argv[]
         if (sigprocmask(SIG_SETMASK,&childmask,NULL)) _exit(125);
         umask(077);
         if (secret_pipe[0]>=0 && dup2(secret_pipe[0],STDIN_FILENO)<0) _exit(125);
-        if (prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=parent||fchdir(stage)||
+        if ((password && prctl(PR_SET_DUMPABLE,0,0,0,0)) ||
+            prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=parent||fchdir(stage)||
             limit(RLIMIT_CORE,0)||limit(RLIMIT_NOFILE,4096)||limit(RLIMIT_FSIZE,512ULL*1024*1024*1024)||
             (!network&&limit(RLIMIT_AS,8ULL*1024*1024*1024))||sandbox(stage,input,network)||(!network&&no_network())) {
             perror("transfer: mandatory sandbox admission"); _exit(125);
@@ -551,7 +602,7 @@ int transfer_dht(int stage) {
     if (getrandom(header+24,20,0)!=20) return -1;
     int fd=openat(stage,".aria2-dht",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if (fd<0) return -1;
-    ssize_t n=write(fd,header,sizeof header); int rc=close(fd);
-    return n==(ssize_t)sizeof header?rc:-1;
+    int wrc=write_all(fd,header,sizeof header); int rc=close(fd);
+    return !wrc?rc:-1;
 }
 int transfer_kernel(void) { return (int)syscall(SYS_landlock_create_ruleset,NULL,0,LANDLOCK_CREATE_RULESET_VERSION); }

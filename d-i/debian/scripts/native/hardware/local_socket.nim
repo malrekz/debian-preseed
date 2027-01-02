@@ -1,6 +1,6 @@
 ## Linux local stream transport. The systemd activation descriptor and peer
 ## credentials are kernel-derived. No socket path or UID comes from a request.
-import std/[monotimes,posix,strutils]
+import std/[monotimes,posix]
 import transaction
 
 type
@@ -140,7 +140,7 @@ proc waitSocket*(fd:cint; events:cshort; expires:int64; cancelFd:cint= -1) =
     if rows[1].revents!=0: raise newException(IOError,"hardware socket wait cancelled")
     if (rows[0].revents and (events or errorEvents))!=0: return
 
-proc sendFrame*(fd:cint; data:string; expires:int64; cancelFd:cint= -1) =
+proc sendFrame*(fd:cint; data:openArray[byte]; expires:int64; cancelFd:cint= -1) =
   var offset=0
   while offset<data.len:
     waitSocket(fd,writable,expires,cancelFd)
@@ -149,21 +149,34 @@ proc sendFrame*(fd:cint; data:string; expires:int64; cancelFd:cint= -1) =
     if n<=0: raise newException(IOError,"hardware request send failed")
     offset+=int(n)
 
+proc sendFrame*(fd:cint; data:string; expires:int64; cancelFd:cint= -1) =
+  if data.len==0: return
+  var bytes=newSeq[byte](data.len)
+  for i in 0..<data.len: bytes[i]=byte(data[i])
+  sendFrame(fd,bytes,expires,cancelFd)
+
 proc readFrame*(fd:cint; maximum:int; expires:int64; cancelFd:cint= -1):string =
   if maximum notin 2..4*1024*1024: raise newException(TuningError,"invalid frame limit")
-  var buffer:array[16384,char]
+  var buffer: array[16384, byte]
+  var raw=newSeqOfCap[byte](min(maximum,4096))
   while true:
     waitSocket(fd,readable,expires,cancelFd)
-    let n=receive(fd,addr buffer[0],csize_t(min(buffer.len,maximum+1-result.len)))
+    let n=receive(fd,addr buffer[0],csize_t(min(buffer.len,maximum+1-raw.len)))
     if n == -2: continue
     if n<=0: raise newException(IOError,"broker disconnected without complete response")
-    let previous=result.len
-    result.setLen(previous+int(n))
-    copyMem(addr result[previous],addr buffer[0],int(n))
-    if result.len>maximum: raise newException(TuningError,"hardware response exceeds limit")
-    let newline=result.find('\n',previous)
+    let previous=raw.len
+    raw.setLen(previous+int(n))
+    copyMem(addr raw[previous],addr buffer[0],int(n))
+    if raw.len>maximum: raise newException(TuningError,"hardware response exceeds limit")
+    var newline= -1
+    for i in previous..<raw.len:
+      if raw[i]==byte('\n'):
+        newline=i
+        break
     if newline>=0:
-      if newline!=result.len-1: raise newException(TuningError,"trailing hardware response data")
+      if newline!=raw.len-1: raise newException(TuningError,"trailing hardware response data")
+      result=newString(raw.len)
+      for i in 0..<raw.len: result[i]=char(raw[i])
       return
 
 proc notifyService*(path,message:string) =

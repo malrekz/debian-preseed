@@ -53,7 +53,11 @@ def check(seed: Path = SHARED) -> dict[str, int]:
     for family in ('desktop', 'server'):
         for relative in ('etc/apparmor.d/hardware-tuning',
                          'etc/systemd/system/hardware-tuning.service'):
-            target_source(seed, relative, family)
+            path = target_source(seed, relative, family)
+            if relative.endswith('hardware-tuning.service'):
+                unit = path.read_text(encoding='utf-8')
+                if 'WatchdogSec=120s' not in unit.splitlines():
+                    raise ValueError('hardware-tuning.service missing WatchdogSec=120s')
     return {'native_sources': len(modules), 'native_owners': len(owners),
             'profile_declarations': len(profiles), 'native_checks_executed': 0}
 

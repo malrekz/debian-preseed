@@ -42,8 +42,12 @@ proc close*(session: var DavSession) =
     lc_dav_close(session.handle)
     session.handle = nil
 
-proc `=destroy`(session: var DavSession) = close(session)
-proc `=copy`(dest: var DavSession; source: DavSession)
+proc `=destroy`*(session: DavSession) {.raises: [].} =
+  if session.handle != nil:
+    lc_dav_close(session.handle)
+  `=destroy`((unsafeAddr session.origin)[])
+  `=destroy`((unsafeAddr session.account)[])
+proc `=copy`*(dest: var DavSession; source: DavSession)
   {.error: "CalDAV sessions are move-only".}
 
 proc validSecret(value: string) =

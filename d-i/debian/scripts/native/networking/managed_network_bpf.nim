@@ -52,7 +52,7 @@ type
   BpfOwnerPin* = object
     fd*:cint
     device*,id*:uint64
-  BpfOwnerReceipt* = ref object
+  BpfOwnerReceiptObj* = object
     pin:BpfOwnerPin
     policy:BpfOwnerValue
     index:BpfTupleIndex
@@ -67,7 +67,8 @@ type
     generation:string
     reservationId:uint64
     charge:ResourceBudget
-  BpfPool* = ref object
+  BpfOwnerReceipt* = ref BpfOwnerReceiptObj
+  BpfPoolObj* = object
     handle:pointer
     reservationId:ReservationId
     config:uint32
@@ -77,6 +78,7 @@ type
     retiringMaps:array[maxBpfMaps,uint32]
     retiringPrograms:array[maxKernelHooks,uint32]
     owners:Table[uint64,BpfOwnerReceipt]
+  BpfPool* = ref BpfPoolObj
   BpfObjectKind* = enum boMap,boLink,boProgram
   BpfPoolInventory* = object
     reservation*:ReservationId
@@ -152,6 +154,28 @@ proc objectPresenceRaw(kind:cuint; id:uint32):cint {.importc:"mn_bpf_object_pres
 proc recoveryGateRaw(cg:cint; device,id:uint64; hook,linkId,programId:cuint;
                      maps:ptr uint32; retire:cint; deadline:int64):cint {.importc:"mn_bpf_recovery_gate".}
 {.pop.}
+
+proc `=copy`*(dest: var BpfOwnerReceiptObj; src: BpfOwnerReceiptObj)
+  {.error: "BPF owner receipts are non-copyable".}
+proc `=destroy`*(o: BpfOwnerReceiptObj) {.raises: [].} =
+  # Close local FDs ONLY for aborted half-constructed receipts; NEVER detach live or quarantined kernel BPF links!
+  if not o.prepared and not o.quarantined and not o.ownerInserted:
+    for fd in o.links:
+      if fd >= 3:
+        discard posix.close(fd)
+    if o.pin.fd >= 3:
+      discard posix.close(o.pin.fd)
+  `=destroy`((unsafeAddr o.index)[])
+  `=destroy`(o.dnsProjection)
+  `=destroy`(o.generation)
+
+proc `=copy`*(dest: var BpfPoolObj; src: BpfPoolObj)
+  {.error: "BPF pools are non-copyable".}
+proc `=destroy`*(p: BpfPoolObj) {.raises: [].} =
+  # NEVER close a BPF pool behind active kernel owners.
+  if p.handle != nil and p.owners.len == 0:
+    closeRaw(p.handle)
+  `=destroy`((unsafeAddr p.owners)[])
 
 proc revokeRecoveredBpfGate*(pin:BpfOwnerPin; hook:int; linkId,programId:uint64;
                              maps:array[maxBpfMaps,uint32]; deadline:int64):cint =
@@ -594,7 +618,7 @@ proc privateServiceBpfSpec(role:uint8; channels:set[ChannelKind]; projection:Out
   check(projection.isCompiled and port in 1..65535 and controlPort in 1..65535 and
     nofile in 8..65536 and (ingress.ipv4Ready or ingress.ipv6Ready),
     "firewall.bpf","private service scope unavailable")
-  result.projection=projection
+  result.projection=cloneOutboundProjection(projection)
   # The local SOCKS plane remains IPv4 loopback even for IPv6-only egress.
   result.value=outboundValue(projection,true,role!=privateProbeRole and ingress.ipv6Ready)
   let allowMappedRole=role in [privateProxyRole,privateTproxyRole,privateTunnelRole]
@@ -1712,6 +1736,7 @@ proc retireClientBpf*(pool:BpfPool; id:uint64; deadline:int64):bool =
   if not awaitSocketDrain(pool,owner,deadline) or not retainedPoolAccountingMatches(pool):return false
   let needs=retainedOwnerMapUse(owner)
   if posix.close(owner.pin.fd)!=0:return false
+  owner.pin.fd= -1
   for i in 0..<maxBpfMaps:pool.used[i]-=needs[i]
   pool.owners.del(id)
   true

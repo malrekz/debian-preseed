@@ -23,6 +23,7 @@ let childEnvironment = @["PATH=__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_
 #include <grp.h>
 #include <pwd.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -31,9 +32,10 @@ let childEnvironment = @["PATH=__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_
  * are meaningful for drop-in admission; only ENOENT on the final leaf
  * returns the optional-file sentinel. */
 static int ni_read(const char *path, char *out, size_t cap) {
-    if (!path || path[0]!='/' || strlen(path)>=4096) return -1;
+    size_t plen = path ? strnlen(path, 4096) : 4096;
+    if (!path || path[0]!='/' || plen>=4096) return -1;
     char copy[4096];
-    strcpy(copy,path+1);
+    memcpy(copy,path+1,plen);
     int dir=open("/",O_PATH|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(dir<0)return -1;
     int fd=-1, result=-1;
@@ -100,35 +102,62 @@ static int ni_directory(const char *path) {
 /* Reentrant, bounded NSS records; never enumerate all group providers.
  * The service has a hard start deadline even when a local NSS provider
  * fails to answer. */
+static int ni_grow_buf(char **buf, char **heap, size_t *cap) {
+    if (*cap >= 65536) return 0;
+    char *next = malloc(65536);
+    if (!next) return 0;
+    free(*heap);
+    *heap = next;
+    *buf = next;
+    *cap = 65536;
+    return 1;
+}
 static int ni_account(const char *name,const char *home,uint32_t uid,
                       uint32_t gid,const char *group,uint32_t shared) {
     struct passwd account, reverse, anon, *pw=NULL;
     struct group managed, canonical, nobody, *gr=NULL;
-    char buf[65536], gb[65536];
+    char sbuf[16384];
+    char *heap=NULL; char *buf=sbuf; size_t cap=sizeof sbuf;
+    int ok=0, rc=0;
     if(!uid||!gid||!shared||uid==65534||shared==65534)return 0;
-    if(getpwnam_r(name,&account,buf,sizeof buf,&pw)||!pw||
-       account.pw_uid!=uid||account.pw_gid!=gid||
-       strcmp(account.pw_name,name)||strcmp(account.pw_dir,home))return 0;
-    if(getpwuid_r(uid,&reverse,buf,sizeof buf,&pw)||!pw||
-       strcmp(reverse.pw_name,name))return 0;
-    if(getgrnam_r(group,&managed,gb,sizeof gb,&gr)||!gr||
-       managed.gr_gid!=shared||strcmp(managed.gr_name,group))return 0;
+    while((rc=getpwnam_r(name,&account,buf,cap,&pw))==ERANGE) {
+        if(!ni_grow_buf(&buf,&heap,&cap))goto done;
+    }
+    if(rc||!pw||account.pw_uid!=uid||account.pw_gid!=gid||
+       strcmp(account.pw_name,name)||strcmp(account.pw_dir,home))goto done;
+    while((rc=getpwuid_r(uid,&reverse,buf,cap,&pw))==ERANGE) {
+        if(!ni_grow_buf(&buf,&heap,&cap))goto done;
+    }
+    if(rc||!pw||strcmp(reverse.pw_name,name))goto done;
+    while((rc=getgrnam_r(group,&managed,buf,cap,&gr))==ERANGE) {
+        if(!ni_grow_buf(&buf,&heap,&cap))goto done;
+    }
+    if(rc||!gr||managed.gr_gid!=shared||strcmp(managed.gr_name,group))goto done;
     int member=gid==shared;
     size_t count=0;
-    if(!managed.gr_mem)return 0;
+    if(!managed.gr_mem)goto done;
     for(char **m=managed.gr_mem;*m;m++) {
-        if(++count>4096||!strcmp(*m,"nobody"))return 0;
+        if(++count>4096||!strcmp(*m,"nobody"))goto done;
         if(!strcmp(*m,name))member=1;
     }
-    if(!member)return 0;
-    if(getgrgid_r(shared,&canonical,gb,sizeof gb,&gr)||!gr||
-       canonical.gr_gid!=shared||strcmp(canonical.gr_name,group))return 0;
-    if(getpwnam_r("nobody",&anon,buf,sizeof buf,&pw)||!pw||
-       anon.pw_uid!=65534||anon.pw_gid!=65534||
-       strcmp(anon.pw_name,"nobody"))return 0;
-    if(getgrnam_r("nogroup",&nobody,gb,sizeof gb,&gr)||!gr||
-       nobody.gr_gid!=65534)return 0;
-    return 1;
+    if(!member)goto done;
+    while((rc=getgrgid_r(shared,&canonical,buf,cap,&gr))==ERANGE) {
+        if(!ni_grow_buf(&buf,&heap,&cap))goto done;
+    }
+    if(rc||!gr||canonical.gr_gid!=shared||strcmp(canonical.gr_name,group))goto done;
+    while((rc=getpwnam_r("nobody",&anon,buf,cap,&pw))==ERANGE) {
+        if(!ni_grow_buf(&buf,&heap,&cap))goto done;
+    }
+    if(rc||!pw||anon.pw_uid!=65534||anon.pw_gid!=65534||
+       strcmp(anon.pw_name,"nobody"))goto done;
+    while((rc=getgrnam_r("nogroup",&nobody,buf,cap,&gr))==ERANGE) {
+        if(!ni_grow_buf(&buf,&heap,&cap))goto done;
+    }
+    if(rc||!gr||nobody.gr_gid!=65534)goto done;
+    ok=1;
+done:
+    free(heap);
+    return ok;
 }
 """.}
 proc readRaw(path:cstring; output:pointer; cap:csize_t):cint {.importc:"ni_read",nodecl.}

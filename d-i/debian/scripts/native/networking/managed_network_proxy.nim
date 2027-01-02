@@ -56,11 +56,12 @@ type
   CredentialBytes {.bycopy.} = object
     username: array[33, char]
     password: array[65, char]
-  CredentialPair* = ref object
+  CredentialPairObj* = object
     secret:ptr CredentialBytes
     generation,transaction:string
     reservation:uint64
     ready,retired,probeCopy:bool
+  CredentialPair* = ref CredentialPairObj
   SecretSink* = proc(data: pointer; length: int): bool {.closure, raises: [CatchableError].}
   AuthFragment* = enum afProxy, afHev, afHevServerAuth
   AuthProbeKind* = enum apkCorrect, apkWrongPassword, apkNoAuth
@@ -91,6 +92,41 @@ const
     "dns_seconds", "chain_seconds", "connect_seconds", "connectback_seconds"]
   socksMethodRequest* = [5'u8, 1'u8, 2'u8]
   socksNoAuthRequest* = [5'u8, 1'u8, 0'u8]
+
+proc cloneExternalProxyEndpoint*(src: ExternalProxyEndpoint): ExternalProxyEndpoint =
+  ExternalProxyEndpoint(
+    enabled: src.enabled,
+    address: src.address,
+    port: src.port,
+    transport: src.transport,
+    credentialRef: src.credentialRef)
+
+proc cloneProxyService*(src: ProxyService): ProxyService =
+  ProxyService(
+    enabled: src.enabled,
+    protocol: src.protocol,
+    port: src.port,
+    external: cloneExternalProxyEndpoint(src.external))
+
+proc cloneProxyTestTargets*(src: openArray[ProxyTestTarget]): seq[ProxyTestTarget] =
+  result = newSeqOfCap[ProxyTestTarget](src.len)
+  for t in src:
+    result.add(ProxyTestTarget(address: t.address, port: t.port, channel: t.channel))
+
+proc cloneProxyCatalog*(src: ProxyCatalog): ProxyCatalog =
+  result = ProxyCatalog(
+    driver: src.driver,
+    hevServer: src.hevServer,
+    selected: src.selected,
+    services: initTable[string, ProxyService](src.services.len),
+    timeouts: src.timeouts,
+    connectionSummaries: src.connectionSummaries,
+    qualificationTargets: cloneProxyTestTargets(src.qualificationTargets),
+    qualificationTargetsByPolicy: initTable[string, seq[ProxyTestTarget]](src.qualificationTargetsByPolicy.len))
+  for k in src.services.keys:
+    result.services[k] = cloneProxyService(src.services[k])
+  for k in src.qualificationTargetsByPolicy.keys:
+    result.qualificationTargetsByPolicy[k] = cloneProxyTestTargets(src.qualificationTargetsByPolicy[k])
 
 proc validQualificationAddress(address:IpAddress):bool =
   ## A qualification lane is an actual routable unicast endpoint, never
@@ -208,7 +244,7 @@ proc parseProxyCatalog*(node: JsonNode; bounds: ParserBounds): ProxyCatalog =
       enabled: boolean(row, "enabled", where),
       protocol: (if protocol == "socks5": ppSocks5 else: ppHttp),
       port: integer(row["listen"], "port", where & ".listen", 1, 65535),
-      external: ext)
+      external: move(ext))
   check(result.services.hasKey(result.selected), path & ".service", "unknown service")
   check(result.services[result.selected].protocol == ppSocks5, path & ".service",
     "selected service must be SOCKS5")
@@ -224,9 +260,9 @@ proc parseProxyCatalog*(node: JsonNode; bounds: ParserBounds): ProxyCatalog =
     let policies=node["qualification_targets_by_policy"]
     registry(policies,where,bounds.maxProfiles)
     for policy,targets in policies:
-      let lanes=parseQualificationTargets(targets,where & "." & policy)
+      var lanes=parseQualificationTargets(targets,where & "." & policy)
       check(lanes.len>0,where & "." & policy,"missing qualification lanes")
-      result.qualificationTargetsByPolicy[policy]=lanes
+      result.qualificationTargetsByPolicy[policy]=move(lanes)
 
 proc qualificationTargetsForPolicy*(catalog:ProxyCatalog; policy:string):seq[ProxyTestTarget] =
   ## A scoped registry is authoritative: a missing policy has no targets.
@@ -612,6 +648,14 @@ proc secretPageRaw(probeCopy:cint):ptr CredentialBytes {.importc:"mn_secret_page
 proc secretProbeAdoptRaw(secret:ptr CredentialBytes):cint {.importc:"mn_secret_probe_adopt",nodecl.}
 proc secretReleaseRaw(secret:ptr CredentialBytes):cint {.importc:"mn_secret_release",nodecl.}
 proc secretHexRaw(data:pointer; length:csize_t):cint {.importc:"mn_secret_hex",nodecl.}
+
+proc `=copy`*(dest: var CredentialPairObj; src: CredentialPairObj)
+  {.error: "credential pairs are non-copyable".}
+proc `=destroy`*(pair: CredentialPairObj) {.raises: [].} =
+  if pair.secret != nil:
+    discard secretReleaseRaw(pair.secret)
+  `=destroy`(pair.generation)
+  `=destroy`(pair.transaction)
 
 proc retire*(pair: CredentialPair) =
   if pair == nil: return

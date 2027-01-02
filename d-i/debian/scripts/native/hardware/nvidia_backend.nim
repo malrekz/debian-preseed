@@ -7,10 +7,11 @@ import capability, transaction, nvidia_smi
 type
   NvmlUnavailable = object of UnsupportedControl
   Handle = pointer
-  Nvml* = ref object
+  NvmlObj* = object
     library:LibHandle
     ready:bool
     verifyPolicy:OwnershipCheck
+  Nvml* = ref NvmlObj
   NvidiaInventory* = object
     api*:Nvml
     controls*:Inventory
@@ -21,7 +22,7 @@ type
   Device = object
     handle:Handle
     uuid:string
-  InitFn = proc():cint {.cdecl.}
+  InitFn = proc():cint {.cdecl, raises: [].}
   CountFn = proc(value:ptr cuint):cint {.cdecl.}
   HandleFn = proc(index:cuint; value:ptr Handle):cint {.cdecl.}
   TextFn = proc(handle:Handle; value:cstring; size:cuint):cint {.cdecl.}
@@ -52,6 +53,17 @@ proc checked(status:cint; name:string; rejectedPair=false) =
   if status==2 and rejectedPair:
     unsupported(name & ": NVML rejected advertised capability")
   fail(name & ": NVML failure " & $status)
+
+proc `=copy`*(dest: var NvmlObj; src: NvmlObj)
+  {.error: "NVML sessions are non-copyable".}
+proc `=destroy`*(api: NvmlObj) {.raises: [].} =
+  if api.library != nil:
+    if api.ready:
+      let fn = symAddr(api.library, "nvmlShutdown")
+      if fn != nil:
+        discard cast[InitFn](fn)()
+    unloadLib(api.library)
+  `=destroy`((unsafeAddr api.verifyPolicy)[])
 
 proc has(api:Nvml; name:string):bool =
   api.library!=nil and symAddr(api.library,name.cstring)!=nil

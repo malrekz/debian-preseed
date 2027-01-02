@@ -831,6 +831,7 @@ proc beginState(u: var Ui) =
   u.stateDeadline = help_timeout(StateAdmissionDeadlineMs, stateAdmissionTick, addr u)
   if u.stateDeadline == 0:
     cancel(u.stateSource)
+    u.stateLane.stop()
     u.readOnly("Private preferences could not be scheduled; using temporary settings.")
     return
   try:
@@ -1166,6 +1167,7 @@ proc ensureShell(u: var Ui) =
   u.metadataDeadline = help_timeout(MetadataDeadlineMs, metadataAdmissionTick, addr u)
   if u.metadataDeadline == 0:
     cancel(u.contentSource)
+    u.contentLane.stop()
     u.contentFailed()
     return
   try:

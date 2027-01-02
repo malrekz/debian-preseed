@@ -122,6 +122,14 @@ static int bounded_text(const char *s, size_t max, int empty) {
     return len <= max && (empty || len);
 }
 
+static int bounded_copy(const char *src, size_t max, int empty, char *dst) {
+    if (!src || !dst) return 0;
+    size_t len = strnlen(src, max + 1);
+    if (len > max || (!empty && !len)) return 0;
+    memcpy(dst, src, len + 1);
+    return 1;
+}
+
 static int errors_in_tree(icalcomponent *comp, unsigned depth) {
     if (depth > MAX_DEPTH || icalcomponent_count_errors(comp) != 0) return 1;
     for (icalcomponent *child = icalcomponent_get_first_component(comp, ICAL_ANY_COMPONENT);
@@ -153,14 +161,12 @@ static int check_singletons(icalcomponent *comp) {
 
 static int recurrence_key(icalproperty *recurrence, char value[129], char zone[129]) {
     const char *raw = icalproperty_get_value_as_string(recurrence);
-    if (!bounded_text(raw, 128, 0)) return LC_ICAL_INVALID;
-    strcpy(value, raw);
+    if (!bounded_copy(raw, 128, 0, value)) return LC_ICAL_INVALID;
     icalparameter *tz = icalproperty_get_first_parameter(recurrence, ICAL_TZID_PARAMETER);
     zone[0] = 0;
     if (tz) {
         const char *id = icalparameter_get_tzid(tz);
-        if (!bounded_text(id, 128, 0)) return LC_ICAL_INVALID;
-        strcpy(zone, id);
+        if (!bounded_copy(id, 128, 0, zone)) return LC_ICAL_INVALID;
         if (icalproperty_get_next_parameter(recurrence, ICAL_TZID_PARAMETER))
             return LC_ICAL_INVALID;
     }
@@ -186,9 +192,11 @@ static int validate_resource(struct document *doc) {
             return LC_ICAL_INVALID;
         icalproperty *id = property(part, ICAL_UID_PROPERTY);
         const char *current = id ? icalproperty_get_uid(id) : NULL;
-        if (!bounded_text(current, MAX_UID, 0)) return LC_ICAL_INVALID;
-        if (!uid[0]) strcpy(uid, current);
-        else if (strcmp(uid, current)) return LC_ICAL_INVALID;
+        if (!uid[0]) {
+            if (!bounded_copy(current, MAX_UID, 0, uid)) return LC_ICAL_INVALID;
+        } else {
+            if (!bounded_text(current, MAX_UID, 0) || strcmp(uid, current)) return LC_ICAL_INVALID;
+        }
         icalproperty *rid = property(part, ICAL_RECURRENCEID_PROPERTY);
         if (!rid) {
             if (++masters != 1) return LC_ICAL_UNSUPPORTED;

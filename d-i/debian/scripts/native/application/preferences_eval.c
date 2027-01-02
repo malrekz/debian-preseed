@@ -1055,11 +1055,17 @@ static void parse_group_table(lua_State *state, int table_idx, pref_state *st,
     }
 }
 
+static void raw_field(lua_State *state, int index, const char *key) {
+    int table = index < 0 ? lua_gettop(state) + index + 1 : index;
+    lua_pushlstring(state, key, strlen(key));
+    lua_rawget(state, table);
+}
+
 static void defaults_file(lua_State *state, const char *source, size_t size,
                           pref_state *st, const char *scope_name) {
     static const char *const scopes[4] = { "common", "named", "generic", "service" };
     evaluate_table(state, source, size, 1);
-    lua_getfield(state, 1, "schema");
+    raw_field(state, 1, "schema");
     if (bounded_integer(state, 2, 2) != 2U) fail();
     lua_pop(state, 1);
 
@@ -1086,14 +1092,14 @@ static void defaults_file(lua_State *state, const char *source, size_t size,
         lua_pop(state, 1);
     }
 
-    lua_getfield(state, 1, "common");
+    raw_field(state, 1, "common");
     if (!lua_isnil(state, -1)) {
         require_table(state);
         parse_group_table(state, lua_gettop(state), st, 0, 0);
     }
     lua_pop(state, 1);
 
-    lua_getfield(state, 1, scope_name);
+    raw_field(state, 1, scope_name);
     if (!lua_isnil(state, -1)) {
         require_table(state);
         parse_group_table(state, lua_gettop(state), st, 0, 0);
@@ -1104,7 +1110,7 @@ static void defaults_file(lua_State *state, const char *source, size_t size,
 static void overlay_file(lua_State *state, const char *source, size_t size,
                          pref_state *st) {
     evaluate_table(state, source, size, 1);
-    lua_getfield(state, 1, "schema");
+    raw_field(state, 1, "schema");
     if (bounded_integer(state, 2, 2) != 2U) fail();
     lua_pop(state, 1);
     parse_group_table(state, 1, st, 1, 1);
@@ -1195,7 +1201,7 @@ static int valid_desktop(const char *id, size_t size) {
 
 static int admitted_map(lua_State *state, const char *source, size_t size) {
     evaluate_table(state, source, size, 1);
-    lua_getfield(state, 1, "schema");
+    raw_field(state, 1, "schema");
     if (bounded_integer(state, 2, 2) != 2U) fail();
     lua_pop(state, 1);
 
@@ -1214,7 +1220,7 @@ static int admitted_map(lua_State *state, const char *source, size_t size) {
     }
     if (!entries_seen) fail();
 
-    lua_getfield(state, 1, "desktop_entries");
+    raw_field(state, 1, "desktop_entries");
     int table = lua_gettop(state);
     unsigned count = 0;
     lua_pushnil(state);
@@ -1351,6 +1357,7 @@ static void worker(pid_t parent, int output, int mapping,
     lua_State *state = luaL_newstate();
     if (!state) worker_failure();
     lua_atpanic(state, panic_exit);
+    if (!lua_checkstack(state, 16)) worker_failure();
     if (!luaJIT_setmode(state, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF) ||
         !prepare_error_path(state) || !restrict_syscalls()) worker_failure();
     static unsigned char result[PREF_FRAME_SIZE];
@@ -1457,8 +1464,13 @@ int managed_preferences_evaluate(int mapping, const char *first, size_t first_si
     if (!reaped) {
         (void)syscall(SYS_pidfd_send_signal, pidfd, SIGKILL, NULL, 0U);
         int64_t now = monotonic_ms();
-        if (now >= 0 && wait_ready(pidfd, now + REAP_TIMEOUT_MS))
-            (void)reap_child(child, &status);
+        if (now >= 0) {
+            int64_t reap_deadline = now + REAP_TIMEOUT_MS;
+            while (!reaped && wait_ready(pidfd, reap_deadline)) {
+                reaped = reap_child(child, &status);
+            }
+            if (!reaped) (void)reap_child(child, &status);
+        }
     }
     close(pidfd);
     if (!reaped || !WIFEXITED(status) || !eof) return -1;
@@ -1578,6 +1590,7 @@ static void web_literal_text(lua_State *s, web_literal *w, int index, size_t max
 static void web_literal_value(lua_State *s, web_literal *w, int index, unsigned depth) {
     if (depth > SCAN_DEPTH_LIMIT || monotonic_ms() >= w->deadline)
         luaL_error(s, "literal depth or deadline");
+    if (!lua_checkstack(s, 4)) luaL_error(s, "literal stack");
     if (index < 0) index = lua_gettop(s) + 1 + index;
     switch (lua_type(s, index)) {
     case LUA_TSTRING:
@@ -1667,6 +1680,7 @@ int managed_webapp_literal(const char *source, size_t size, unsigned char *outpu
                       .output = output, .deadline = started + 1000 };
     lua_State *s = lua_newstate(web_literal_alloc, &w);
     if (!s) return -1;
+    lua_atpanic(s, panic_exit);
     if (!luaJIT_setmode(s, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF)) {
         lua_close(s);
         return -1;

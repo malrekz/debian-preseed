@@ -12,13 +12,13 @@ type
     fd*:cint
     device*,inode*:uint64
   ServiceCgroupState* = enum scgAbsent,scgPinned,scgUncertain
-  ServiceCgroup* = ref object
+  ServiceCgroup* {.acyclic.} = ref object
     parent:ServicePin
     pin*:ServicePin
     tag*:string
     events*:cint
     state*:ServiceCgroupState
-  ServiceProcess* = ref object
+  ServiceProcess* {.acyclic.} = ref object
     pidfd*,events*,execStatus*:cint
     cgroup:cint
     cgroupDevice,cgroupId:uint64
@@ -30,7 +30,7 @@ type
     allocation:ServiceAllocation
     reaped,execConfirmed,killIssued,retired:bool
     probeWorker,probePassed:bool
-  WorkloadLaunch* = ref object
+  WorkloadLaunch* {.acyclic.} = ref object
     pidfd*,events*,execStatus*:cint
     channel*:cint
     cgroup:cint
@@ -360,6 +360,7 @@ static int ms_cpuset_value(int cg,const char *leaf,const char *expected,int appl
         int rc=close(fd);
         if(got!=(ssize_t)n||rc)return -1;
     }
+    if(n==SIZE_MAX)return -1;
     char *actual=malloc(n+1);if(!actual)return -1;
     int fd=ms_control(cg,leaf,O_RDONLY),rc=-1;
     if(fd>=0) {
@@ -1621,7 +1622,9 @@ static int ms_recover_namespace(int cg,uint64_t dev,uint64_t ino,
 done:free(ids);return result;
 }
 static int ms_read_thread_ids(int cg,uint32_t *ids,unsigned expected,int64_t deadline) {
+    if(!expected||expected>65535U||!ids)return -1;
     size_t cap=(size_t)expected*11U+1U,used=0;
+    if(cap>1048576U)return -1;
     char *text=malloc(cap);if(!text)return -1;
     int fd=ms_control(cg,"cgroup.threads",O_RDONLY),rc=-1;
     if(fd<0)goto done;
@@ -1644,7 +1647,7 @@ static int ms_mask_subset(const uint32_t *wanted,const uint32_t *actual,uint32_t
     return any!=0;
 }
 static int ms_worker_affinity(int cg,uint32_t leader,unsigned expected,const uint32_t *wanted,int64_t deadline) {
-    if(!wanted||!ms_worker_before(deadline))return -1;
+    if(!expected||expected>65535U||!wanted||!ms_worker_before(deadline))return -1;
     unsigned slots=0;
     for(unsigned i=0;i<MS_CPU_WORDS;++i)slots+=(unsigned)__builtin_popcount(wanted[i]);
     if(slots!=expected)return -1;

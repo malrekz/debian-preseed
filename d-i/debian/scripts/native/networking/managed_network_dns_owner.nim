@@ -22,7 +22,7 @@ type
     dns:DnsCatalog
     role:DnsOwnerRole
     deadline:int64
-  DnsGraphOwner* = ref object
+  DnsGraphOwner* {.acyclic.} = ref object
     reservation*:ReservationId
     generation*:string
     dns:DnsCatalog

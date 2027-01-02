@@ -197,6 +197,8 @@ class NativeHardwareRegressions(unittest.TestCase):
                         self.assertEqual('/etc/systemd/system/nvidia-tuning-policy.service' in assets,
                                          'nvidia' in vendors)
                         self.assertEqual(len(result['links']), 2)
+                        self.assertIn('WatchdogSec=120s',
+                                      assets['/etc/systemd/system/hardware-tuning.service']['content'].splitlines())
                         batteries = [json.loads(a['content'])['custom/battery']
                                      for path, a in assets.items() if path.endswith('/waybar/modules/battery')]
                         self.assertEqual(len(batteries), 2 if family == 'desktop' else 0)

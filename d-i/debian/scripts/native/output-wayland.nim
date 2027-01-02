@@ -163,7 +163,9 @@ static void (*mode_listener[])(void)={
 static void ot_head_name(void *data,struct wl_proxy *proxy,const char *name) {
     struct ot_head *h=data;(void)proxy;
     if (!ot_name_valid(name) || h->name[0]) { h->client->invalid=1;return; }
-    strcpy(h->name,name);ot_dirty(h);
+    size_t n=strnlen(name,sizeof h->name);
+    if (n>=sizeof h->name) { h->client->invalid=1;return; }
+    memcpy(h->name,name,n+1);ot_dirty(h);
 }
 static void ot_head_description(void *data,struct wl_proxy *proxy,const char *description) {
     (void)data;(void)proxy;(void)description;
@@ -248,7 +250,9 @@ static void ot_output_scale(void *data,struct wl_proxy *proxy,int32_t scale) {
 static void ot_output_name(void *data,struct wl_proxy *proxy,const char *name) {
     struct ot_output *out=data;(void)proxy;
     if (!ot_name_valid(name) || out->name[0]) { out->client->power_invalid=1;return; }
-    strcpy(out->name,name);
+    size_t n=strnlen(name,sizeof out->name);
+    if (n>=sizeof out->name) { out->client->power_invalid=1;return; }
+    memcpy(out->name,name,n+1);
 }
 static void ot_output_description(void *data,struct wl_proxy *proxy,const char *description) {
     (void)data;(void)proxy;(void)description;
@@ -340,6 +344,7 @@ static struct ot_client *ot_open(void) {
     c->registry=wl_proxy_marshal_flags((struct wl_proxy *)c->display,1,
                                      &wl_registry_interface,1,0,NULL);
     if (!c->registry || wl_proxy_add_listener(c->registry,registry_listener,c)) {
+        if (c->registry) wl_proxy_destroy(c->registry);
         wl_display_disconnect(c->display);free(c);return NULL;
     }
     return c;
@@ -529,7 +534,9 @@ static int ot_view_head(struct ot_client *c,int i,struct ot_view *out) {
     struct ot_head *h=&c->heads[i];
     if (!h->proxy) return 0;
     if (!ot_name_valid(h->name) || !(h->fields&1)) return -1;
-    memset(out,0,sizeof *out);strcpy(out->name,h->name);
+    size_t nlen=strnlen(h->name,sizeof out->name);
+    if (nlen>=sizeof out->name) return -1;
+    memset(out,0,sizeof *out);memcpy(out->name,h->name,nlen+1);
     out->slot=i;out->enabled=h->enabled;out->current=-1;
     if (h->enabled) {
         if (h->fields!=15 || h->scale<=0 || h->scale>2048 ||
@@ -631,7 +638,7 @@ static int ot_selftest(void) {
     c->generation=1;
     struct ot_head *h=&c->heads[0];
     h->proxy=(struct wl_proxy *)(uintptr_t)1;h->enabled=1;h->fields=15;
-    h->scale=256;strcpy(h->name,"eDP-1");
+    h->scale=256;memcpy(h->name,"eDP-1",6);
     h->current=h->modes[0].proxy=(struct wl_proxy *)(uintptr_t)2;
     h->modes[0].width=1920;h->modes[0].height=1080;h->modes[0].mhz=60000;
     struct ot_desired row={0,1,0,0,0,0,256};
@@ -643,7 +650,7 @@ static int ot_selftest(void) {
     /* Synthetic power admission: no libwayland calls on fake proxies. */
     c->dirty=0;c->power_manager=(struct wl_proxy *)(uintptr_t)3;
     c->outputs[0].proxy=(struct wl_proxy *)(uintptr_t)4;
-    strcpy(c->outputs[0].name,"eDP-1");c->outputs[0].done=1;
+    memcpy(c->outputs[0].name,"eDP-1",6);c->outputs[0].done=1;
     int slots[OT_HEADS];
     bad|=ot_power_targets(c,slots)!=1 || slots[0]!=0;
     c->outputs[1]=c->outputs[0];

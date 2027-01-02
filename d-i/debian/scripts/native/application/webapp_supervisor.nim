@@ -73,8 +73,9 @@ static int ws_ensure_home_subdir(const char *home, const char *rel, uint32_t uid
         return -1;
     }
     char copy[512];
-    if (!rel || strlen(rel) >= sizeof copy) { close(cur); return -1; }
-    strcpy(copy, rel);
+    size_t rlen = rel ? strnlen(rel, sizeof copy) : sizeof copy;
+    if (!rel || rlen >= sizeof copy) { close(cur); return -1; }
+    memcpy(copy, rel, rlen + 1);
     char *save = NULL;
     for (char *part = strtok_r(copy, "/", &save); part; part = strtok_r(NULL, "/", &save)) {
         if (!*part || !strcmp(part, ".") || !strcmp(part, "..")) { close(cur); return -1; }
@@ -978,6 +979,9 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
           "decision": (if allowDecision == "allow": "allow" else: "deny"),
           "remember": rememberDecision and plan.profileMode == "persistent" and consentFeature != "http_auth",
         }
+        defer:
+          wipeJsonField(outFrame, "password")
+          wipeJsonField(outFrame, "username")
         if consentFeature == "http_auth" and allowDecision == "allow":
           outFrame["username"] = %authUser
           outFrame["password"] = %authPass
@@ -1012,7 +1016,9 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
       if errMsg.len > 0:
         discard sendControlFrame(pendingPeers[idx].fd, %*{"ok": false, "error": errMsg})
       discard posix.close(pendingPeers[idx].fd)
-      pendingPeers.delete(idx)
+      if idx != pendingPeers.high:
+        pendingPeers[idx] = move(pendingPeers[^1])
+      pendingPeers.setLen(pendingPeers.len - 1)
 
     proc handleRuntimeMsg(msg: JsonNode) =
       let op = msg.getOrDefault("op").getStr("")
@@ -1240,11 +1246,18 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
           (consentSock >= 3 or consentChild.pid > 1):
         var reply: JsonNode
         let st = recvControlFrame(consentSock, reply)
+        defer:
+          if st == 1:
+            wipeJsonField(reply, "password")
+            wipeJsonField(reply, "username")
         if st == 1 and reply.getOrDefault("nonce").getStr("") == consentNonce:
           let dec = reply.getOrDefault("decision").getStr("deny")
           let rem = reply.getOrDefault("remember").getBool(false)
-          let u = reply.getOrDefault("username").getStr("")
-          let p = reply.getOrDefault("password").getStr("")
+          var u = reply.getOrDefault("username").getStr("")
+          var p = reply.getOrDefault("password").getStr("")
+          defer:
+            wipeString(p)
+            wipeString(u)
           finishConsent((if dec == "allow": "allow" else: "deny"), rem, u, p)
         elif st < 0:
           finishConsent("deny", false)

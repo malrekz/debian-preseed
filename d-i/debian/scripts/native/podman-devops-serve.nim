@@ -18,6 +18,7 @@ const
 #include <fcntl.h>
 #include <pwd.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <stdint.h>
@@ -29,11 +30,20 @@ const
 #include <linux/openat2.h>
 #include <unistd.h>
 static int podman_api_account(void) {
-    char buf[65536]; struct passwd entry,*found=NULL;
+    char sbuf[16384]; struct passwd entry,*found=NULL;
     uid_t uid=geteuid();
     if(!uid||uid!=getuid()||getegid()!=getgid())return 0;
-    return !getpwuid_r(uid,&entry,buf,sizeof buf,&found)&&found&&
-        !strcmp(found->pw_name,"devops")&&found->pw_gid==getegid();
+    char *heap=NULL; char *buf=sbuf; size_t cap=sizeof sbuf;
+    int rc=getpwuid_r(uid,&entry,buf,cap,&found);
+    if(rc==ERANGE) {
+        cap=65536; heap=malloc(cap);
+        if(!heap)return 0;
+        buf=heap;
+        rc=getpwuid_r(uid,&entry,buf,cap,&found);
+    }
+    int ok=!rc&&found&&!strcmp(found->pw_name,"devops")&&found->pw_gid==getegid();
+    free(heap);
+    return ok;
 }
 static int podman_api_parent(const char *path) {
     struct open_how how={.flags=O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW,

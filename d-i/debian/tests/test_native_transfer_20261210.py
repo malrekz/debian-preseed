@@ -239,7 +239,8 @@ for _ in 0..<3:
     echo "eof"
 ''')
             binary = root / 'input-fixture'
-            subprocess.run(['nim','c','--cc:gcc','--mm:arc','--threads:off','-d:release',
+            subprocess.run(['nim','c','--cc:gcc','--mm:arc','--threads:off',
+                            '-d:release','-d:useMalloc','--passC:-D_FORTIFY_SOURCE=3',
                             '--checks:on','--overflowChecks:on','--boundChecks:on','--assertions:on',
                             '--skipUserCfg:on','--skipParentCfg:on','--skipProjCfg:on',
                             '--noNimblePath','--nimcache:' + str(root / 'cache'),
@@ -422,5 +423,23 @@ int main(void) {
                         self.assertEqual((root / 'extracted' / 'file').read_bytes(), b'data')
                     finally: os.close(fd)
                 finally: os.close(dest)
+
+    def test_transfer_c_hardening_and_download_policy_safety_contracts(self):
+        guard = (SRC / 'transfer_guard.c').read_text(encoding='utf-8')
+        self.assertNotIn('getpass(', guard)
+        self.assertIn('termios', guard)
+        self.assertIn('explicit_bzero(', guard)
+        self.assertIn('PR_SET_DUMPABLE', guard)
+        moz = (SRC / 'archive_mozlz4.c').read_text(encoding='utf-8')
+        self.assertIn('!path || !*path', moz)
+        self.assertIn('getgid()!=getegid()', moz)
+        policy = (SRC / 'download_policy.c').read_text(encoding='utf-8')
+        self.assertIn('#include <unistd.h>', policy)
+        self.assertIn('lua_atpanic(', policy)
+        self.assertIn('lua_checkstack(s,8)', policy)
+        alloc = policy.split('static void *policy_alloc(', 1)[1].split('\n}\n', 1)[0]
+        self.assertLess(alloc.index('if (!size)'), alloc.index('if (mem->aborted) return NULL;'))
+        self.assertLess(alloc.index('if (block && size<=capacity) return ptr;'),
+                        alloc.index('if (mem->aborted) return NULL;'))
 
 if __name__ == '__main__': unittest.main()

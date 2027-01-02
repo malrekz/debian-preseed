@@ -42,9 +42,11 @@ proc fail(kind:LocalTimeErrorKind) {.noreturn.} =
 proc close*(zone:var LocalZone) =
   if zone.handle != nil:lc_zone_close(zone.handle)
   zone.handle = nil
-proc `=destroy`(zone:var LocalZone) = zone.close()
-proc `=copy`(dest:var LocalZone; source:LocalZone)
-  {.error:"Local timezone handles are move-only".}
+proc `=destroy`*(zone: LocalZone) {.raises: [].} =
+  if zone.handle != nil: lc_zone_close(zone.handle)
+  `=destroy`(zone.name)
+proc `=copy`*(dest: var LocalZone; source: LocalZone)
+  {.error: "Local timezone handles are move-only".}
 
 proc openZone*(name:string):LocalZone =
   if not validZoneName(name):fail(badZone)

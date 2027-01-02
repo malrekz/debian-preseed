@@ -648,10 +648,10 @@ int main(void) {
             subprocess.run([
                 '/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                 '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                 '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                 '--assertions:on', '--parallelBuild:1',
-                '--passC:-fstack-protector-strong', '--passC:-fPIE',
+                '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                 '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                 '--nimcache:' + str(root / 'nimcache'), '--out:' + str(binary),
                 str(root / closure[-1]),
@@ -697,11 +697,11 @@ int main(void) {
             command = [
                 '/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                 '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                 '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                 '--assertions:on', '--parallelBuild:1',
                 '--passC:-I' + str(root / 'scripts/native/calendar'),
-                '--passC:-fstack-protector-strong', '--passC:-fPIE',
+                '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                 '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                 '--nimcache:' + str(root / 'nimcache'), '--out:' + str(root / 'calendar-ical-fixture'),
             ]
@@ -881,12 +881,12 @@ int main(void) {
                 subprocess.run([
                     '/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                     '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                    '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                    '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                     '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                     '--assertions:on', '--parallelBuild:1',
                     '--passC:-I' + str(root / 'scripts/native/labwc-appearance'),
                     '--passC:-I' + str(root / 'scripts/native/calendar'),
-                    '--passC:-fstack-protector-strong', '--passC:-fPIE',
+                    '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                     '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                     '--nimcache:' + str(root / ('nimcache-' + binary.name)),
                     '--out:' + str(binary),
@@ -946,11 +946,11 @@ int main(void) {
             command = [
                 '/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                 '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                 '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                 '--assertions:on', '--parallelBuild:1',
                 '--passC:-I' + str(root / 'scripts/native/calendar'),
-                '--passC:-fstack-protector-strong', '--passC:-fPIE',
+                '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                 '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                 '--nimcache:' + str(root / 'nimcache'), '--out:' + str(binary),
             ]
@@ -1010,11 +1010,11 @@ int main(void) {
             command = [
                 '/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                 '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                 '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                 '--assertions:on', '--parallelBuild:1',
                 '--passC:-I' + str(root / 'scripts/native/calendar'),
-                '--passC:-fstack-protector-strong', '--passC:-fPIE',
+                '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                 '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                 '--nimcache:' + str(root / 'nimcache'), '--out:' + str(binary),
             ]
@@ -1080,12 +1080,12 @@ int main(void) {
             command = [
                 '/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                 '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                 '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                 '--assertions:on', '--parallelBuild:1',
                 '--passC:-I' + str(root / 'scripts/native/calendar'),
                 '--passC:-I' + str(root / 'scripts/native/labwc-appearance'),
-                '--passC:-fstack-protector-strong', '--passC:-fPIE',
+                '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                 '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                 '--nimcache:' + str(root / 'nimcache'), '--out:' + str(binary),
             ]
@@ -1145,11 +1145,12 @@ int main(void) {
             binary = root / 'calendar-calix-fixture'
             command = ['/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                        '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                       '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                       '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                        '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                        '--assertions:on', '--parallelBuild:1',
                        '--passC:-I' + str(root / 'scripts/native/calendar'),
                        '--passC:-I' + str(root / 'scripts/native/labwc-appearance'),
+                       '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3',
                        '--nimcache:' + str(root / 'nimcache'), '--out:' + str(binary)]
             for query, prefix in (('--cflags', '--passC:'), ('--libs', '--passL:')):
                 flags = subprocess.check_output(['/usr/bin/pkg-config', query, 'glib-2.0', 'sqlite3'],
@@ -1229,12 +1230,12 @@ int main(void) {
             command = [
                 '/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                 '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                 '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                 '--assertions:on', '--parallelBuild:1',
                 '--passC:-I' + str(root / 'scripts/native/calendar'),
                 '--passC:-I' + str(root / 'scripts/native/labwc-appearance'),
-                '--passC:-fstack-protector-strong', '--passC:-fPIE',
+                '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                 '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                 '--nimcache:' + str(root / 'nimcache'), '--out:' + str(binary),
             ]
@@ -1287,11 +1288,11 @@ int main(void) {
             command = [
                 '/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                 '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                 '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                 '--assertions:on', '--parallelBuild:1',
                 '--passC:-I' + str(root / 'scripts/native/calendar'),
-                '--passC:-fstack-protector-strong', '--passC:-fPIE',
+                '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                 '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                 '--nimcache:' + str(root / 'nimcache'), '--out:' + str(binary),
             ]
@@ -1345,11 +1346,11 @@ int main(void) {
             command = [
                 '/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                 '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                 '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                 '--assertions:on', '--parallelBuild:1',
                 '--passC:-I' + str(root / native),
-                '--passC:-fstack-protector-strong', '--passC:-fPIE',
+                '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                 '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                 '--nimcache:' + str(root / 'nimcache'), '--out:' + str(binary),
             ]
@@ -1400,11 +1401,11 @@ int main(void) {
             command = [
                 '/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                 '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                 '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                 '--assertions:on', '--parallelBuild:1',
                 '--passC:-I' + str(root / 'scripts/native/calendar'),
-                '--passC:-fstack-protector-strong', '--passC:-fPIE',
+                '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                 '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                 '--nimcache:' + str(root / 'nimcache'), '--out:' + str(binary),
             ]
@@ -1466,12 +1467,12 @@ int main(void) {
             command = [
                 '/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                 '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                 '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                 '--assertions:on', '--parallelBuild:1',
                 '--passC:-I' + str(root / native),
                 '--passC:-I' + str(root / 'scripts/native/labwc-appearance'),
-                '--passC:-fstack-protector-strong', '--passC:-fPIE',
+                '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                 '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                 '--nimcache:' + str(root / 'nimcache'), '--out:' + str(binary),
             ]
@@ -1519,9 +1520,9 @@ int main(void) {
             binary = root / 'calendar-extension-worker'
             command = ['/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                        '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                       '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                       '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                        '--passC:-I' + str(root / 'scripts/native/calendar'),
-                       '--passC:-fstack-protector-strong', '--passC:-fPIE',
+                       '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                        '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                        '--nimcache:' + str(root / 'nimcache'), '--out:' + str(binary)]
             for query, prefix in (('--cflags', '--passC:'), ('--libs', '--passL:')):
@@ -1600,11 +1601,11 @@ int main(void) {
             command = [
                 '/usr/bin/nim', 'c', '--cc:gcc', '--skipUserCfg:on',
                 '--skipParentCfg:on', '--skipProjCfg:on', '--noNimblePath',
-                '--mm:arc', '--threads:off', '-d:release', '--opt:speed',
+                '--mm:arc', '--threads:off', '-d:release', '-d:useMalloc', '--opt:speed',
                 '--checks:on', '--overflowChecks:on', '--boundChecks:on',
                 '--assertions:on', '--parallelBuild:1',
                 '--passC:-I' + str(root / 'scripts/native/calendar'),
-                '--passC:-fstack-protector-strong', '--passC:-fPIE',
+                '--passC:-fstack-protector-strong', '--passC:-D_FORTIFY_SOURCE=3', '--passC:-fPIE',
                 '--passL:-pie', '--passL:-Wl,-z,relro,-z,now,-z,noexecstack',
                 '--nimcache:' + str(root / 'nimcache'), '--out:' + str(binary),
             ]
@@ -1619,6 +1620,30 @@ int main(void) {
             result = subprocess.run([str(binary)], cwd=root, env=env, stdin=subprocess.DEVNULL,
                                     capture_output=True, timeout=15, **identity)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_calendar_c_bridge_and_value_destroy_hardening_contracts(self):
+        cal_dir = SEED / 'scripts/native/calendar'
+        for leaf in ('calix_store.nim', 'credentials.nim', 'dav_transport.nim',
+                     'desktop_notify.nim', 'journal_store.nim', 'local_time.nim',
+                     'private_worker.nim', 'schedule_wake.nim', 'ui_endpoint.nim'):
+            text = (cal_dir / leaf).read_text(encoding='utf-8')
+            self.assertIn('proc `=destroy`*(', text, leaf)
+            self.assertNotRegex(text, r'proc\s+`=destroy`\*?\([^)\n]*:\s*var\b', leaf)
+        ical = (cal_dir / 'ical_adapter.c').read_text(encoding='utf-8')
+        self.assertNotIn('strcpy(', ical)
+        self.assertIn('bounded_copy(', ical)
+        dav_http = (cal_dir / 'dav_http.c').read_text(encoding='utf-8')
+        self.assertIn('dav_curl_global_acquire()', dav_http)
+        self.assertIn('dav_curl_global_release()', dav_http)
+        phone_http = (cal_dir / 'phone_http.c').read_text(encoding='utf-8')
+        for token in ('phone_curl_global_acquire()', 'CURL_SSLVERSION_TLSv1_2',
+                      'CURLOPT_REDIR_PROTOCOLS_STR', 'CURLOPT_UNRESTRICTED_AUTH',
+                      'CURLOPT_PATH_AS_IS', 'CURLOPT_HTTP_CONTENT_DECODING',
+                      'CURLOPT_MAXFILESIZE_LARGE', 'explicit_bzero(reply->body'):
+            self.assertIn(token, phone_http)
+        worker_c = (cal_dir / 'private_worker.c').read_text(encoding='utf-8')
+        read_step = worker_c.split('int lc_worker_read_step(', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('errno == EINTR) continue;', read_step)
 
 if __name__ == '__main__':
     unittest.main()

@@ -248,10 +248,12 @@ proc tryLock*(fd:cint; exclusive:bool):bool =
   status==1
 proc boundedLock*(fd:cint; exclusive:bool; timeout:int) =
   let deadline=clockMs()+int64(timeout)
+  var backoff=5'i64
   while not tryLock(fd,exclusive):
-    if clockMs()>=deadline:fail("coordination admission deadline")
     let remaining=deadline-clockMs()
-    if remaining>0:sleep(int(min(50'i64,remaining)))
+    if remaining<=0:fail("coordination admission deadline")
+    sleep(int(min(backoff,remaining)))
+    backoff=if backoff<10:10'i64 elif backoff<25:25'i64 else:50'i64
 proc waitExclusive*(fd:cint) =
   if lockRaw(fd,1,0)!=1:fail("lease wait failed")
 proc unlock*(fd:cint) =

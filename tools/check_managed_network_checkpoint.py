@@ -125,7 +125,7 @@ def _checks():
     assert 'retireDns6ProbeFlows' in bootstrap
     assert 'relatedErrors:uint32' in bpf
     assert 'value.relatedErrors=uint32(ord(candidate.firewall.relatedErrors and' in bpf
-    assert 'related_transport_error(skb,o,id,family,offset,local,packet_bytes,ingress)' in kernel
+    assert 'related_transport_error(skb,o,q,id,family,offset,local,packet_bytes,ingress)' in kernel
     assert 'skb->local_port!=bpf_ntohs(ports[0])' in kernel
     assert '!mn_transport_error_type(family,error[0],error[1])' in kernel
     assert '!quoted_socket_addresses(skb,family,proto,source,remote)' in kernel
@@ -538,6 +538,8 @@ def _checks():
     assert 'ord(segment)*16384+slot' in veth_tuning
     app_veth_unit = (SEED / 'hooks/target/etc/systemd/desktop/system/app-veth.service').read_text()
     assert 'StateDirectory=app-veth' in app_veth_unit
+    assert 'WatchdogSec=120s' in app_veth_unit.splitlines()
+    assert 'OOMPolicy=continue' in app_veth_unit.splitlines()
     assert 'BindsTo=systemd-resolved.service' in app_veth_unit.splitlines()
     assert any(line.startswith('After=') and 'systemd-resolved.service' in line.split('=', 1)[1].split()
                for line in app_veth_unit.splitlines())
@@ -671,10 +673,10 @@ def _checks():
     schema_firewall = (NET / 'managed_network_firewall.nim').read_text()
     assert 'ProxyRouteFacts' not in schema_firewall and 'ProxyRouteFacts' not in private_proxy
     acl = schema_firewall.split('proc compileProxyAcl*(',1)[1].split('proc ',1)[0]
-    assert 'for cell in projection.cells:' in acl
-    assert 'if cell.endpoint==epManagedDns:continue' in acl
+    assert 'for ci in 0 ..< projection.cells.len:' in acl
+    assert 'if projection.cells[ci].endpoint==epManagedDns:continue' in acl
     assert 'if channel notin channels:continue' in acl
-    assert 'result.egress.cells.add(cell)' in acl
+    assert 'result.egress.cells.add(cloneTupleCell(projection.cells[ci]))' in acl
     assert 'proxyEgressProjection(instance.acl)' in private_proxy
     proxy_config = (NET / 'managed_network_proxy.nim').read_text()
     assert 'fakeresolve\\nlogformat' in proxy_config
@@ -1512,6 +1514,25 @@ def _checks():
     assert 'mb_recovery_link_match(name,alias,index,birth_mac,birth_group,\n                q->index!=0,kind,found,info->ifi_flags)' in link_recovery
     assert 'mb_recovery_link_match_self_test()' in broker_source
     assert 'RTM_DELLINK' not in link_recovery and 'RTM_SETLINK' not in link_recovery
+    # Pass-5 hardening invariants: single-lookup BPF owner+cap, watchdog & flap recovery,
+    # leak-free LuaJIT heap key arenas, and Nim 2.4 ARC RAII destructors (never closing borrowed pins).
+    assert 'static __always_inline const struct mn_owner *owner_with_cap(' in kernel
+    assert '"WATCHDOG=1"' in broker and 'mb_watchdog_interval_ms' in broker
+    assert 'maybeNotifyWatchdog(watchdogMs, nextWatchdogAt)' in broker
+    assert 'var readyQueries:array[4,int]' in broker
+    assert 'candidate.transport.lifecycle.maxAttempts' in broker
+    assert 'PrivateRouterPinObj' in broker and 'if r.network.fd >= 3:' in broker
+    assert 'KEY_ARENA_LIMIT' in evaluator and 'e.source_keys' in evaluator and 'e.json_keys' in evaluator
+    assert 'lua_rawget(' in evaluator and 'lua_getfield(' not in evaluator and 'lua_atpanic(' in evaluator
+    alloc_body = evaluator.split('static void *bounded_allocator(', 1)[1].split('\n}\n', 1)[0]
+    assert alloc_body.index('if (!new_size)') < alloc_body.index('if (budget->aborted) return NULL;')
+    assert 'CredentialPairObj* = object' in proxy_config and 'secretReleaseRaw(' in proxy_config
+    assert 'PrivateProxyOwnerObj* = object' in private_proxy and 'probeReceiptCloseRaw(' in private_proxy
+    assert 'ActivationStoreObj* = object' in activation
+    resolved_destroy = resolved_source.split('proc `=destroy`*(o: ResolvedOwnerObj)', 1)[1].split('\nproc ', 1)[0]
+    assert 'o.host.fd' not in resolved_destroy
+    assert 'not o.prepared and not o.quarantined and not o.ownerInserted' in bpf
+    assert 'p.handle != nil and p.owners.len == 0' in bpf
 
 def main():
     path = Path(__file__)

@@ -134,5 +134,10 @@ proc receivePacket*(fd: cint; output: pointer; cap: csize_t; deadline: int64;
   receiveRaw(fd, output, cap, deadline,
              cancellationAddress(cancel), csize_t(cancel.len))
 
+proc receivePacket*(fd: cint; output: var openArray[byte]; deadline: int64;
+                    cancel: openArray[cint] = []): cint =
+  if output.len == 0: return -1
+  receivePacket(fd, addr output[0], csize_t(output.len), deadline, cancel)
+
 proc leaseLive*(fd: cint): cint =
   liveRaw(fd)

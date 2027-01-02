@@ -129,6 +129,7 @@ template check*(condition: bool; where, reason: string) =
 
 proc shape*(node: JsonNode; where: string; required, optional: openArray[string]) =
   check(node != nil and node.kind == JObject, where, "expected object")
+  check(node.len >= required.len and node.len <= required.len + optional.len, where, "invalid field count")
   for key in required:
     check(node.hasKey(key), where & "." & key, "missing field")
   if node.len > required.len:
@@ -137,11 +138,9 @@ proc shape*(node: JsonNode; where: string; required, optional: openArray[string]
 
 proc shape*(node: JsonNode; where: string; required: openArray[string]) =
   check(node != nil and node.kind == JObject, where, "expected object")
+  check(node.len == required.len, where, "invalid field count")
   for key in required:
     check(node.hasKey(key), where & "." & key, "missing field")
-  if node.len != required.len:
-    for key in node.keys:
-      check(key in required, where & "." & key, "unknown field")
 
 proc fieldInt(node: JsonNode; key, where: string; low, high: int64): int64 =
   check(node != nil and node.kind == JObject, where & "." & key, "expected integer")

@@ -237,7 +237,7 @@ type Capture = object
   pid: Pid
   status: cint
   output: array[2, cint]
-  frames: array[2, string]
+  frames: array[2, seq[byte]]
   sigfd, logfd: cint
   identifier: string
   stopping, drainUntil, killUntil, retryAt: int64
@@ -333,7 +333,14 @@ proc deliver(c: var Capture, stream: int, line: string) =
       c.emit(priority,prefix & text[offset..<offset+count])
     offset += count
 
-proc consume(c: var Capture, stream: int, data: openArray[char]) =
+proc sliceBytesToString(data: seq[byte], first, lastExclusive: int): string =
+  let count = lastExclusive - first
+  if count <= 0: return ""
+  result = newString(count)
+  for i in 0..<count:
+    result[i] = char(data[first + i])
+
+proc consume(c: var Capture, stream: int, data: openArray[byte]) =
   # Keep a bounded incomplete record; complete lines retain the reference
   # order. A continuous unterminated stream never grows with app lifetime.
   # Match the diagnostic reference's read-sized framing: a complete line
@@ -344,9 +351,13 @@ proc consume(c: var Capture, stream: int, data: openArray[char]) =
     copyMem(addr c.frames[stream][prevLen], unsafeAddr data[0], data.len)
   var start = 0
   while start < c.frames[stream].len:
-    let at = c.frames[stream].find('\n', start)
+    var at = -1
+    for i in start..<c.frames[stream].len:
+      if c.frames[stream][i] == byte('\n'):
+        at = i
+        break
     if at < 0: break
-    c.deliver(stream, c.frames[stream][start..<at])
+    c.deliver(stream, sliceBytesToString(c.frames[stream], start, at))
     start = at+1
   if start > 0:
     let rem = c.frames[stream].len - start
@@ -355,7 +366,7 @@ proc consume(c: var Capture, stream: int, data: openArray[char]) =
   when chat == 1:
     var cut = 0
     while c.frames[stream].len - cut > lineLimit:
-      c.deliver(stream, c.frames[stream][cut..<cut+lineLimit])
+      c.deliver(stream, sliceBytesToString(c.frames[stream], cut, cut+lineLimit))
       cut += lineLimit
     if cut > 0:
       let rem = c.frames[stream].len - cut
@@ -363,13 +374,13 @@ proc consume(c: var Capture, stream: int, data: openArray[char]) =
       c.frames[stream].setLen(rem)
   else:
     if c.frames[stream].len >= lineLimit:
-      c.deliver(stream,c.frames[stream])
+      c.deliver(stream, sliceBytesToString(c.frames[stream], 0, c.frames[stream].len))
       c.frames[stream].setLen(0)
 
 proc closeStream(c: var Capture, stream: int) =
   if c.output[stream] >= 0:
     if c.frames[stream].len > 0:
-      c.deliver(stream,c.frames[stream])
+      c.deliver(stream, sliceBytesToString(c.frames[stream], 0, c.frames[stream].len))
       c.frames[stream].setLen(0)
     discard posix.close(c.output[stream])
     c.output[stream] = -1
@@ -466,7 +477,7 @@ proc monitor(c: var Capture): int =
       if not c.controls() or not c.observe(): return failure
     for stream in 0..1:
       if c.output[stream] < 0 or (rc and cint(2 shl stream)) == 0: continue
-      var data: array[8192,char]
+      var data: array[8192, byte]
       let n = posix.read(c.output[stream],addr data[0],data.len)
       if n == 0: c.closeStream(stream)
       elif n > 0: c.consume(stream,data.toOpenArray(0,n-1))

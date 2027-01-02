@@ -145,8 +145,12 @@ proc close*(owner:var CalixDb) =
   if owner.db!=nil:
     discard sqlite3_close(owner.db)
     owner.db=nil
-proc `=destroy`(owner:var CalixDb)=owner.close()
-proc `=copy`(dest:var CalixDb; source:CalixDb) {.error:"Calix database ownership is move-only".}
+proc `=destroy`*(owner: CalixDb) {.raises: [].} =
+  if owner.db != nil:
+    discard sqlite3_close(owner.db)
+  `=destroy`(owner.path)
+  `=destroy`(owner.identity)
+proc `=copy`*(dest: var CalixDb; source: CalixDb) {.error: "Calix database ownership is move-only".}
 
 proc fileIdentity(path:string):string =
   var output:array[96,char]

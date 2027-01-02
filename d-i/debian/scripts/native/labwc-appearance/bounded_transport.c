@@ -12,8 +12,10 @@
 #include <pwd.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -121,7 +123,7 @@ static int reap(pid_t pid, int *status) {
     if (!got) return 0;
     return -errno;
 }
-static int terminate_and_reap(pid_t pid) {
+static int terminate_and_reap(pid_t pid, int *pidfd) {
     int done, status;
     int rc = exited(pid, &done);
     if (rc) return AP_TRANSPORT_UNKNOWN;
@@ -135,7 +137,16 @@ static int terminate_and_reap(pid_t pid) {
         if (rc < 0) return AP_TRANSPORT_UNKNOWN;
         int left = remaining(deadline);
         if (left <= 0) return AP_TRANSPORT_UNKNOWN;
-        (void)poll(NULL, 0, left < 20 ? left : 20);
+        if (pidfd && *pidfd >= 0) {
+            struct pollfd pf = {*pidfd, POLLIN, 0};
+            int prc = poll(&pf, 1, left);
+            if ((prc < 0 && errno != EINTR) ||
+                (prc > 0 && (pf.revents & (POLLERR | POLLNVAL)))) {
+                close_fd(pidfd);
+            }
+        } else {
+            (void)poll(NULL, 0, left < 20 ? left : 20);
+        }
     }
 }
 
@@ -161,7 +172,7 @@ int ap_capture_command(char *const argv[], char *const envp[],
     int64_t start = monotonic_ms();
     if (start < 0) return -EIO;
     int64_t deadline = start + timeout_ms;
-    int in[2] = {-1,-1}, stdout_pair[2] = {-1,-1}, stderr_pair[2] = {-1,-1};
+    int in[2] = {-1,-1}, stdout_pair[2] = {-1,-1}, stderr_pair[2] = {-1,-1}, pidfd = -1;
     int rc = make_pair(in, 1);
     if (!rc) rc = make_pair(stdout_pair, 0);
     if (!rc) rc = make_pair(stderr_pair, 0);
@@ -202,6 +213,7 @@ int ap_capture_command(char *const argv[], char *const envp[],
     posix_spawnattr_destroy(&attrs);
     posix_spawn_file_actions_destroy(&actions);
     if (error) { rc = -error; goto cleanup; }
+    pidfd = (int)syscall(SYS_pidfd_open, pid, 0U);
     close_fd(&in[1]);
     close_fd(&stdout_pair[1]);
     close_fd(&stderr_pair[1]);
@@ -227,7 +239,16 @@ int ap_capture_command(char *const argv[], char *const envp[],
                 rc = (*exit_status != 0 || sent == input_len) ? 0 : -EPIPE;
                 goto cleanup;
             }
-            (void)poll(NULL, 0, left < 20 ? left : 20);
+            if (pidfd >= 0) {
+                struct pollfd pf = {pidfd, POLLIN, 0};
+                int prc = poll(&pf, 1, left);
+                if ((prc < 0 && errno != EINTR) ||
+                    (prc > 0 && (pf.revents & (POLLERR | POLLNVAL)))) {
+                    close_fd(&pidfd);
+                }
+            } else {
+                (void)poll(NULL, 0, left < 20 ? left : 20);
+            }
             continue;
         }
         struct pollfd fds[3] = {
@@ -277,8 +298,9 @@ int ap_capture_command(char *const argv[], char *const envp[],
     close_fd(&in[0]);
     close_fd(&stdout_pair[0]);
     close_fd(&stderr_pair[0]);
-    if (terminate_and_reap(pid)) rc = AP_TRANSPORT_UNKNOWN;
+    if (terminate_and_reap(pid, &pidfd)) rc = AP_TRANSPORT_UNKNOWN;
 cleanup:
+    close_fd(&pidfd);
     close_fd(&in[0]); close_fd(&in[1]);
     close_fd(&stdout_pair[0]); close_fd(&stdout_pair[1]);
     close_fd(&stderr_pair[0]); close_fd(&stderr_pair[1]);
@@ -288,13 +310,27 @@ cleanup:
 int ap_account_home(uint32_t uid, char *home, size_t capacity) {
     if (!home || !capacity || uid == 0 || uid == UINT32_MAX) return -EINVAL;
     struct passwd entry, *found = NULL;
-    char scratch[65536];
-    int rc = getpwuid_r((uid_t)uid, &entry, scratch, sizeof scratch, &found);
-    if (rc) return -rc;
+    char sbuf[16384];
+    char *heap = NULL;
+    char *scratch = sbuf;
+    size_t cap = sizeof sbuf;
+    int rc = getpwuid_r((uid_t)uid, &entry, scratch, cap, &found);
+    if (rc == ERANGE) {
+        cap = 65536;
+        heap = malloc(cap);
+        if (!heap) return -ENOMEM;
+        scratch = heap;
+        rc = getpwuid_r((uid_t)uid, &entry, scratch, cap, &found);
+    }
+    int result = -EINVAL;
+    if (rc) { result = -rc; goto done; }
     if (!found || entry.pw_uid != (uid_t)uid || !entry.pw_dir || entry.pw_dir[0] != '/')
-        return -EINVAL;
+        goto done;
     size_t length = strlen(entry.pw_dir);
-    if (length >= capacity) return -ENAMETOOLONG;
+    if (length >= capacity) { result = -ENAMETOOLONG; goto done; }
     memcpy(home, entry.pw_dir, length + 1);
-    return 0;
+    result = 0;
+done:
+    free(heap);
+    return result;
 }

@@ -154,6 +154,11 @@ class ZramRedesignContractTests(unittest.TestCase):
         self.assertLess(stop.index('setupReset(ctx,zram)'),stop.index('setupClose(ctx,zram)'))
         self.assertIn('CLOCK_MONOTONIC',owner)
         self.assertIn('WNOWAIT',owner)
+        self.assertIn('inotify_init1',owner)
+        self.assertIn('signalfd(',owner)
+        self.assertIn('sigprocmask(',owner)
+        self.assertIn('zs_wait_interruptible',owner)
+        self.assertNotIn('nanosleep(',owner)
 
     def test_all_zram_domains_are_native_without_interpreter_dependency(self):
         policy=(ROOT/'hooks/target/etc/apparmor.d/common/system-wrappers.tmpl').read_text()
