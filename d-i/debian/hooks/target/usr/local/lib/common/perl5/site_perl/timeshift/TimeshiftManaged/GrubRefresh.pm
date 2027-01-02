@@ -542,6 +542,7 @@ sub _install_menu {
     my $output_dir = dirname($output);
     $self->_ensure_directory($output_dir, 0755);
     my ($fh, $temporary) = tempfile('.grub-btrfs.cfg.XXXXXX', DIR => $output_dir, UNLINK => 0);
+    my $changed = 0;
     my $ok = eval {
         binmode $fh or die "cannot set snapshot menu encoding: $!\n";
         my $bytes = encode('UTF-8', $menu, FB_CROAK);
@@ -561,6 +562,7 @@ sub _install_menu {
             or die "cannot open snapshot menu directory: $!\n";
         $directory->sync() or die "cannot synchronize snapshot menu directory: $!\n";
         close $directory or die "cannot close snapshot menu directory: $!\n";
+        $changed = 1;
         return 1;
     };
     my $error = $@;
@@ -569,7 +571,7 @@ sub _install_menu {
         unlink $temporary if -e $temporary;
         die $error;
     }
-    return;
+    return $changed;
 }
 
 sub run {
@@ -614,8 +616,7 @@ sub run {
 
         my @kernel_images = $self->_bootable_kernel_images();
         if (!@kernel_images) {
-            $self->_install_menu($self->_fallback_menu());
-            $refreshed = 1;
+            $refreshed = $self->_install_menu($self->_fallback_menu());
             return 0;
         }
 
@@ -656,8 +657,7 @@ sub run {
             $mounted = 1;
             my $snapshot_root = "$mount_root/$snapshot_dir_rel";
             if (!-d $snapshot_root || (realpath($snapshot_root) // q{}) ne $snapshot_root) {
-                $self->_install_menu($self->_fallback_menu());
-                $refreshed = 1;
+                $refreshed = $self->_install_menu($self->_fallback_menu());
                 return 0;
             }
             my $menu = $self->_render_snapshot_menu(
@@ -671,8 +671,7 @@ sub run {
                 snapshot_dir_rel => $snapshot_dir_rel,
                 snapshot_root    => $snapshot_root,
             );
-            $self->_install_menu($menu);
-            $refreshed = 1;
+            $refreshed = $self->_install_menu($menu);
             return 0;
         };
         my $error = $@;

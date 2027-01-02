@@ -565,7 +565,7 @@ proc superviseWebAppClient*(plan: WebAppPlan; sealedPlanFd: cint): int =
     signalFd = cancellationFd()
     if signalFd < 3 or planFd < 3: reject()
     let deadline = deadlineAfter(workloadClientHandoffTimeoutMs)
-    channel = connectWorkload(deadline, @[signalFd])
+    channel = connectWorkload(deadline, [signalFd])
     sendWorkloadUntil(channel, WorkloadFrame(operation: woWebAppQuery,
       webappId: plan.appId, webappInstance: plan.instance,
       webappProfile: plan.requestedProfile, webappOnline: plan.online),
@@ -889,7 +889,8 @@ proc superviseWebAppCore(plan: WebAppPlan; channel: cint; generation: string;
     if not maintenance:
       envPairsList.add(("WAYLAND_DISPLAY", plan.display))
     if gpuEffective == "opengl":
-      for k, v in gpuEnvironment(gpuSelection, gpuRoots.dev, gpuRoots.egl):
+      let vulkanIcd = resolveVulkanIcd(gpuRoots, systemOwner, gpuSelection.vendor)
+      for k, v in gpuEnvironment(gpuSelection, gpuRoots.dev, gpuRoots.egl, vulkanIcd = vulkanIcd):
         if not videoDec and k in ["LIBVA_DRIVER_NAME", "NVD_BACKEND"]: continue
         envPairsList.add((k, v.getStr()))
     else:

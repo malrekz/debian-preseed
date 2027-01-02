@@ -27015,6 +27015,7 @@
           "scripts/late/target-assets.sh",
           "scripts/late/templates.sh",
           "scripts/late/volatile-storage.sh",
+          "scripts/native/application/configured_scope.nim",
           "scripts/native/application/persistent_resources.nim",
           "scripts/native/application/sandbox_command.nim",
           "scripts/native/application/supervisor.nim",
@@ -30945,6 +30946,7 @@
           "hooks/target/usr/local/libexec/desktop/labwc-system-action.tmpl",
           "hooks/target/usr/local/libexec/desktop/labwc-system-menu-action",
           "hooks/target/usr/local/libexec/desktop/labwc-timeshift-gtk",
+          "hooks/target/usr/local/libexec/desktop/labwc-timeshift-gtk-root",
           "hooks/target/usr/local/libexec/desktop/labwc-tomat.tmpl",
           "hooks/target/usr/local/libexec/desktop/labwc-users-groups-menu",
           "hooks/target/usr/local/libexec/desktop/labwc-wallpaper-save",
@@ -110009,7 +110011,7 @@
     }
   ],
   "format": 2,
-  "source_fingerprint": "b128a967ffe6d1c78c72c52ede4721f8a4cb7c084b43a9b30cf6dd6c85ab885f",
+  "source_fingerprint": "de0aa6ae9ac86ae8367351c625351df58fd7cd6af806e6e9d691dcbaf7da49c8",
   "source_root": "d-i/debian",
   "token_grammar": "__[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*__ with exact closing delimiters",
   "version": "2026-11-17"

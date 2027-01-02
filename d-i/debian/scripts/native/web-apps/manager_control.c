@@ -311,6 +311,28 @@ int webapp_mgr_start_unit(int timeout_ms) {
 
     int budget_ms = timeout_ms > 0 ? timeout_ms : 8000;
     int64_t start_ms = mc_now_ms();
+    GVariant *sub_reply = g_dbus_connection_call_sync(
+        bus,
+        "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "Subscribe",
+        NULL,
+        NULL,
+        G_DBUS_CALL_FLAGS_NONE,
+        budget_ms,
+        NULL, &err);
+    if (sub_reply) {
+        g_variant_unref(sub_reply);
+    } else {
+        g_clear_error(&err);
+    }
+    int call_budget_ms = budget_ms;
+    if (start_ms >= 0) {
+        int64_t after_sub_ms = mc_now_ms();
+        int64_t rem = (after_sub_ms >= 0 && after_sub_ms >= start_ms) ? ((int64_t)budget_ms - (after_sub_ms - start_ms)) : 0;
+        call_budget_ms = rem > 1 ? (int)rem : 1;
+    }
     GVariant *reply = g_dbus_connection_call_sync(
         bus,
         "org.freedesktop.systemd1",
@@ -320,7 +342,7 @@ int webapp_mgr_start_unit(int timeout_ms) {
         g_variant_new("(ss)", "labwc-webapp-manager.service", "replace"),
         G_VARIANT_TYPE("(o)"),
         G_DBUS_CALL_FLAGS_NONE,
-        budget_ms,
+        call_budget_ms,
         NULL, &err);
 
     int rc = -1;

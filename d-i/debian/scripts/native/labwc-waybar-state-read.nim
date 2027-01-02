@@ -45,10 +45,9 @@ proc same(a, b: Stat): bool =
 
 proc readMarkerIdentity(dirfd: cint, name, button: string, uid: Uid,
                         identity: var Stat): bool =
-  let prefix = button & "-"
-  if name.len != prefix.len + 32 + 5 or not name.startsWith(prefix) or
-      not name.endsWith(".json"): return false
-  let id = name[prefix.len..<prefix.len+32]
+  if name.len != button.len + 38 or not name.startsWith(button) or
+      name[button.len] != '-' or not name.endsWith(".json"): return false
+  let id = name[button.len+1..<button.len+33]
   for ch in id:
     if ch notin {'0'..'9', 'a'..'f'}: return false
   let fd = openRelative(dirfd, name.cstring, O_RDONLY or O_CLOEXEC or O_NONBLOCK or noFollow)
@@ -135,8 +134,8 @@ proc active(runtime, button: string, uid: Uid): bool =
 
 proc renderStatus(runtime, button: string, uid: Uid) =
   let isActive = active(runtime, button, uid)
-  echo $(%*{"text": "", "class": (if isActive: "active" else: "idle"),
-           "tooltip": button & (if isActive: " action is open" else: " action")})
+  echo "{\"text\":\"\",\"class\":\"" & (if isActive: "active" else: "idle") &
+       "\",\"tooltip\":\"" & button & (if isActive: " action is open" else: " action") & "\"}"
 
 when defined(waybarStateWriter):
   {.emit: """

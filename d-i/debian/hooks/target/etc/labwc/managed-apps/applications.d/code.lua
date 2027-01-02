@@ -42,6 +42,7 @@ return {
       [".ssh/known_hosts"] = "ro",
       [".config/gtk-3.0"] = "ro",
       [".config/gtk-4.0"] = "ro",
+      [".config/l3afpad"] = "ro",
       ["Workspace"] = "rw",
       ["Documents"] = "rw",
       ["Downloads"] = "rw",

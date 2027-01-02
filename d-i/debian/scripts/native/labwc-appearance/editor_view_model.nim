@@ -11,6 +11,7 @@ type
     kind*: FieldKind
     grammars*: set[Grammar]
     baseline*, proof*, draft*: string
+    searchIndex*: string
     status*: ObservedKind
     dirty*, conflict*: bool
   EditorState* = object
@@ -101,6 +102,7 @@ proc loadRow(node: JsonNode): EditorField =
   if count < 1 or count > MaxMappings * 3: invalid("invalid editor observation count")
   result.proof = proofText(node["proof"])
   result.draft = result.baseline
+  result.searchIndex = (result.label & " " & result.category & " " & result.key).toLowerAscii()
 
 proc loadSnapshot*(state: var EditorState; node: JsonNode; generation: int) =
   checkEnvelope(node, generation, "snapshot")
@@ -173,9 +175,13 @@ proc visibleFields*(state: EditorState; component, query: string;
                     category = ""): seq[string] =
   let needle = query.strip().toLowerAscii()
   for key, field in state.fields.pairs:
-    if field.component == component and (category.len == 0 or field.category == category) and
-        (needle.len == 0 or needle in (field.label & " " & field.category & " " & key).toLowerAscii()):
-      result.add(key)
+    if field.component == component and (category.len == 0 or field.category == category):
+      if needle.len == 0:
+        result.add(key)
+      elif field.searchIndex.len > 0:
+        if needle in field.searchIndex: result.add(key)
+      elif needle in (field.label & " " & field.category & " " & key).toLowerAscii():
+        result.add(key)
 
 proc fieldDisplayLabel*(field: EditorField; category: string): string =
   ## Avoid duplicating the category prefix when showing all categories.

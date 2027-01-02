@@ -286,3 +286,32 @@ print encode_json({value => $value, accepted => $@ ? 0 : 1});
                      (flags, 'snapshots', '../snapshot', '@'),
                      ('quiet; unsafe', 'snapshots', snapshot, '@')):
             self.assertEqual(self.perl(code, *args)['accepted'], 0)
+
+    def test_logger_deduplicates_stderr_under_journal_stream_and_baseline_dgram_qlen(self):
+        code = r'''
+use strict;
+use warnings;
+use JSON::PP qw(encode_json);
+use TimeshiftManaged::Logger;
+my ($journal, $fail_send) = @ARGV;
+local $ENV{JOURNAL_STREAM} = $journal ne '' ? $journal : undef;
+delete $ENV{JOURNAL_STREAM} if $journal eq '';
+no warnings 'redefine';
+local *TimeshiftManaged::Logger::openlog = sub { 1 };
+local *TimeshiftManaged::Logger::syslog = sub { die "send failed\n" if $fail_send; 1 };
+local *TimeshiftManaged::Logger::closelog = sub { 1 };
+my $captured = '';
+open my $err, '>', \$captured or die $!;
+local *STDERR = $err;
+TimeshiftManaged::Logger->new(tag => 'fixture')->info('refreshed');
+close $err;
+print encode_json({stderr => $captured});
+'''
+        self.assertEqual(self.perl(code, '', 0), {'stderr': 'info: refreshed\n'})
+        self.assertEqual(self.perl(code, '8:12345', 0), {'stderr': ''})
+        self.assertEqual(self.perl(code, '8:12345', 1), {'stderr': 'info: refreshed\n'})
+        grub_pm = (LIB / 'timeshift/TimeshiftManaged/GrubRefresh.pm').read_text(encoding='utf-8')
+        self.assertIn('return $changed;', grub_pm)
+        self.assertIn('$refreshed = $self->_install_menu($menu);', grub_pm)
+        baseline = (Path(__file__).resolve().parents[1] / 'hooks/target/etc/sysctl.d/common/10-baseline.conf').read_text(encoding='utf-8')
+        self.assertIn('net.unix.max_dgram_qlen     = 4096', baseline)

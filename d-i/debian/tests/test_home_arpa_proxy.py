@@ -830,6 +830,16 @@ class HomeArpaProxyTests(unittest.TestCase):
         self.assertIn("IPAddressDeny=any", unit)
         self.assertIn("IPAddressAllow=localhost __INSTALLER_APP_VETH_IPV4_CIDR__", unit)
 
+    def test_rendered_caddyfile_uses_canonical_tab_indentation(self):
+        pin = "a" * 64
+        for rendered in (
+            self.namespace["render"](ROUTES.read_bytes()).decode(),
+            self.render({"search.home.arpa": "searxng-tls:" + pin, "podman.home.arpa": "managed-ui", "notes.home.arpa": 18001}),
+        ):
+            self.assertIn("\tadmin ", rendered)
+            for line in rendered.splitlines():
+                self.assertFalse(line.startswith(" "), f"unexpected space indent in Caddyfile line: {line!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

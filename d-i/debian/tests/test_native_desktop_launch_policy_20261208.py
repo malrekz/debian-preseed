@@ -48,6 +48,12 @@ class DesktopLaunchPolicyTests(unittest.TestCase):
         self.assertIn('"Same as hover", "Custom active colors"', native)
         self.assertIn('proc onAnimMode(', native)
         self.assertIn('setVisible(fieldNavigation, cbool(not desktop))', native)
+        self.assertIn('proc sanitizeDiagnostic(', native)
+        self.assertIn('desktopDirtyHint', native)
+        menu = (SEED / 'hooks/target/etc/skel-desktop/.config/labwc/menu.xml.tmpl').read_text()
+        self.assertIn('labwc-desktop-appearance --gtk"', menu)
+        vm = (SEED / 'scripts/native/labwc-appearance/editor_view_model.nim').read_text()
+        self.assertIn('searchIndex*: string', vm)
         assets = (SEED / 'scripts/desktop/components/target-assets.sh').read_text()
         self.assertIn('icons/hicolor/scalable/apps/org.labwc.DesktopAppearance.svg 0644', assets)
         self.assertTrue((SEED / 'hooks/target/usr/local/share/desktop/icons/hicolor/scalable/apps/org.labwc.DesktopAppearance.svg').is_file())
@@ -191,7 +197,7 @@ class DesktopLaunchPolicyTests(unittest.TestCase):
         client = (SEED / 'scripts/native/calendar/gtk_client.nim').read_text()
         self.assertNotIn('if routed.createRemote:resetSource(fruuxCalendar)', client)
         self.assertNotIn('if routed.createRemote:state.source=fruuxCalendar', client)
-        self.assertIn('if not state.manager:state.source=localCalendar', client)
+        self.assertIn('if not state.manager:state.source=if routed.scope==eventsView:calixCalendar else:localCalendar', client)
         switch = client.split('proc switchSource(', 1)[1].split('proc extensionDone(', 1)[0]
         self.assertIn('sourceSwitchAllowed(', switch)
         self.assertIn('let create=state.creating or state.createRemoteOnRefresh', switch)
@@ -270,6 +276,43 @@ class DesktopLaunchPolicyTests(unittest.TestCase):
         self.assertIn('__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-timeshift-gtk \\', validation)
         self.assertIn('__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/labwc-timeshift-gtk-root \\', validation)
         self.assertIn('__INSTALLER_PATH_DIR_USR_SHARE__/polkit-1/actions/org.labwc.timeshift-gtk.policy \\', validation)
+        self.assertIn('__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/timeshift:', root_helper)
+
+    def test_resolver_symlink_mounts_forky_vulkan_icds_and_code_apparmor(self):
+        resolver = (SEED / 'scripts/native/networking/resolver.nim').read_text()
+        self.assertIn('proc resolveHostResolverMountTarget*', resolver)
+        self.assertIn('proc classifyResolverLinkTarget*', resolver)
+        self.assertIn('if(n<=0||(size_t)n>=cap-1)return -1;', resolver)
+        sup = (SEED / 'scripts/native/application/supervisor.nim').read_text()
+        self.assertIn('proc directSandboxArguments*', sup)
+        self.assertIn('resolveHostResolverMountTarget()', sup)
+        self.assertIn('"--tmpfs", resolverDirectory', sup)
+        cfg = (SEED / 'scripts/native/application/configured_scope.nim').read_text()
+        self.assertIn('resolverTarget = resolverDestination', cfg)
+        self.assertIn('ownerAnchor & "/share/vulkan/icd.d/intel_icd.json"', cfg)
+        self.assertIn('ownerAnchor & "/share/vulkan/icd.d/radeon_icd.json"', cfg)
+        self.assertLess(cfg.index('result.add(temporaryBusMounts('), cfg.index('if resolverTarget != resolverDestination:'))
+        gpu = (SEED / 'scripts/native/hardware/gpu_selection.nim').read_text()
+        for manifest in ('"intel_icd.json"', '"intel_hasvk_icd.json"', '"radeon_icd.json"'):
+            self.assertIn(manifest, gpu)
+        payload_aa = (POLICY / 'abstractions/managed-app-payload').read_text()
+        self.assertIn('__INSTALLER_PATH_DIR_RUN__/systemd/resolve/{stub-resolv.conf,resolv.conf} r,', payload_aa)
+        wrappers = (POLICY / 'desktop-wrappers.tmpl').read_text()
+        cfg_sup = wrappers.split('profile labwc-configured-supervisor ', 1)[1].split('profile configured-dbus-proxy ', 1)[0]
+        self.assertIn('__INSTALLER_PATH_DIR_ETC__/resolv.conf r,', cfg_sup)
+        cfg_bwrap = wrappers.split('profile configured-bwrap ', 1)[1].split('\n  }', 1)[0]
+        self.assertIn('__INSTALLER_PATH_DIR_RUN__/systemd/resolve/{stub-resolv.conf,resolv.conf} r,', cfg_bwrap)
+        elec_aa = (POLICY / 'abstractions/electron-runtime').read_text()
+        self.assertIn('@{sys}/fs/cgroup/{,**/}cgroup.controllers r,', elec_aa)
+        code_aa = (POLICY / 'local/code').read_text()
+        self.assertIn('owner @{HOME}/.copilot/ rw,', code_aa)
+        self.assertIn('owner @{HOME}/.config/l3afpad/style.css r,', code_aa)
+        code_lua = (SEED / 'hooks/target/etc/labwc/managed-apps/applications.d/code.lua').read_text()
+        self.assertIn('[".config/l3afpad"] = "ro",', code_lua)
+        import json
+        policy_doc = json.loads((SEED / 'scripts/native/application/policy.json').read_text())
+        self.assertIn(['.config/l3afpad', 'homeOptionalRoDirectory'],
+                      policy_doc['applications']['code']['resources']['home_mounts'])
 
 
 if __name__ == '__main__':

@@ -100,9 +100,9 @@ def launch_environment() -> dict[str, str]:
     if (env.get('LABWC_SESSION_OWNER') != 'desktop' or
             env.get('XDG_SESSION_TYPE') != 'wayland' or not env.get('WAYLAND_DISPLAY')):
         raise ValueError('labwc-polkit-agent requires the managed desktop Wayland session')
-    for key in ('DISPLAY', 'XAUTHORITY', 'QSG_RHI_BACKEND', 'QMLSCENE_DEVICE'):
+    for key in ('DISPLAY', 'XAUTHORITY', 'DESKTOP_AUTOSTART_ID', 'QSG_RHI_BACKEND', 'QMLSCENE_DEVICE'):
         env.pop(key, None)
-    env.update(GDK_BACKEND='wayland', GTK_USE_PORTAL='0', DESKTOP_AUTOSTART_ID='labwc-polkit-agent')
+    env.update(GDK_BACKEND='wayland', GTK_USE_PORTAL='0')
     return env
 
 

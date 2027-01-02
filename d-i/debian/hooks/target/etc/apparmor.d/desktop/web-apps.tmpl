@@ -39,11 +39,11 @@ profile labwc-webapp-supervisor flags=(attach_disconnected, mediate_deleted) {
   __INSTALLER_PATH_DIR_SYS__/devices/**/{vendor,device,class,boot_vga,uevent} r,
   __INSTALLER_PATH_DIR_SYS__/class/drm/{,**} r,
   __INSTALLER_PATH_DIR_PROC__/@{pid}/fd/ r,
-  __INSTALLER_PATH_DIR_PROC__/@{pid}/attr/apparmor/current r,
+  __INSTALLER_PATH_DIR_PROC__/@{pid}/attr/{,apparmor/}current r,
   owner __INSTALLER_PATH_DIR_PROC__/@{pid}/attr/{,apparmor/}exec w,
   __INSTALLER_PATH_DIR_PROC__/@{pid}/cgroup r,
   __INSTALLER_PATH_DIR_PROC__/@{pid}/ns/net r,
-  __INSTALLER_PATH_DIR_PROC__/[0-9]*/{stat,status,cmdline,exe,ns/net,attr/apparmor/current} r,
+  __INSTALLER_PATH_DIR_PROC__/[0-9]*/{stat,status,cmdline,exe,ns/net,attr/{,apparmor/}current} r,
   __INSTALLER_PATH_DIR_PROC__/[0-9]*/ns/{mnt,user,ipc,uts} r,
   /{mnt,user,ipc,uts}:\[[0-9]*\] r,
   owner "/memfd:labwc-sandbox-args{, (deleted)}" rw,
@@ -563,8 +563,11 @@ profile labwc-webapp-manager __INSTALLER_PATH_DIR_USR_LOCAL_BIN__/labwc-webapp-m
     bus=session
     peer=(name=org.freedesktop.portal.Documents),
   # Under dbus-broker, receive peer=(name=...) matches the sender's unique bus
-  # name rather than its well-known name; scope portal signals by path,
+  # name rather than its well-known name; scope systemd/portal signals by path,
   # interface, member, and peer label.
+  dbus (receive) bus=session path=/org/freedesktop/systemd1
+    interface=org.freedesktop.systemd1.Manager member=JobRemoved
+    peer=(label=unconfined),
   dbus (receive) bus=session path=/org/freedesktop/portal/desktop
     interface=org.freedesktop.portal.Settings member=SettingChanged
     peer=(label=unconfined),

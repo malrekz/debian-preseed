@@ -6905,6 +6905,31 @@ configure_target_rootless_podman
         self.assertIn("while(rc && errno==EINTR);", dns_nim)
         self.assertIn("unsigned char wire[2 + 1232];", dns_nim)
 
+    def test_cgroup_bpf_avoids_modified_ctx_ptr_sink_in_ipv4_ipv6_helpers(self):
+        bpf_source = (SEED / "scripts/native/networking/managed_network_cgroup.bpf.c").read_text(encoding="utf-8")
+        ptl = bpf_source.split("static __always_inline int private_transparent_listener(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("__u32 l4=skb->local_ip4;", ptl)
+        self.assertIn("__u32 r4=skb->remote_ip4;", ptl)
+        self.assertIn("barrier_var(l4);", ptl)
+        self.assertIn("barrier_var(r4);", ptl)
+        self.assertIn("barrier_var(any);", ptl)
+        self.assertNotIn("return !skb->local_ip4&&!skb->remote_ip4;", ptl)
+        self.assertNotIn("skb->remote_ip6[3]==0;", ptl)
+        self.assertIn("#ifndef barrier_var", bpf_source)
+        for helper_name in (
+            "static __always_inline int private_proxy_loopback_packet(",
+            "static __always_inline int dns_listener_packet(",
+            "static __always_inline int listener_udp_socket_peer(",
+            "static __always_inline int listener_udp_packet_peer(",
+            "static __always_inline int quoted_socket_addresses(",
+            "static __always_inline int private_packet_allowed(",
+        ):
+            body = bpf_source.split(helper_name, 1)[1].split("\n}", 1)[0]
+            self.assertIn("barrier_var(", body, helper_name)
+        bind6 = bpf_source.split("int mn_bind6(", 1)[1].split("SEC(\"cgroup/sendmsg4\")", 1)[0]
+        self.assertEqual(bind6.count("ctx->user_ip6[0]"), 1)
+        self.assertEqual(bind6.count("ctx->user_ip6[3]"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

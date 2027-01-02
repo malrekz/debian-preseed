@@ -5,9 +5,11 @@ import std/[posix,strutils]
 import native_descriptors
 
 const
-  resolverDirectory = "__INSTALLER_PATH_DIR_RUN__/systemd/resolve"
+  resolverDirectory* = "__INSTALLER_PATH_DIR_RUN__/systemd/resolve"
   maxResolverBytes* = 65536
   resolverDestination* = "__INSTALLER_PATH_DIR_ETC__/resolv.conf"
+  resolverStubTarget* = resolverDirectory & "/stub-resolv.conf"
+  resolverDirectTarget* = resolverDirectory & "/resolv.conf"
   torNoDns* = "# Tor Browser transport uses relay IPs; host DNS is disabled.\n"
 
 type
@@ -119,6 +121,16 @@ static int named_sha256(const unsigned char *data,size_t size,char *out) {
     g_free(hex);
     return ok;
 }
+static int resolver_readlink_target(const char *path,char *out,size_t cap) {
+    struct stat st;
+    if(lstat(path,&st)!=0)return errno==ENOENT?0:-1;
+    if(S_ISREG(st.st_mode))return 0;
+    if(!S_ISLNK(st.st_mode)||cap<2)return -1;
+    ssize_t n=readlink(path,out,cap-1);
+    if(n<=0||(size_t)n>=cap-1)return -1;
+    out[n]='\0';
+    return (int)n;
+}
 static int named_random_identity(unsigned char *out,size_t cap) {
     if(cap!=32)return -1;
     size_t used=0;
@@ -138,6 +150,33 @@ proc resolverRaw(directory:cstring; output:pointer; cap:csize_t):cint
   {.importc:"configured_read_resolver",nodecl.}
 proc idnaRaw(name:cstring; output:pointer; cap:csize_t):cint
   {.importc:"configured_idna",nodecl.}
+proc resolverReadlinkRaw(path:cstring; output:pointer; cap:csize_t):cint
+  {.importc:"resolver_readlink_target",nodecl.}
+
+proc validResolverMountTarget*(target:string):bool =
+  target in [resolverDestination,resolverStubTarget,resolverDirectTarget]
+
+proc classifyResolverLinkTarget*(linkTarget:string):string =
+  case linkTarget
+  of "../run/systemd/resolve/stub-resolv.conf",resolverStubTarget:
+    resolverStubTarget
+  of "../run/systemd/resolve/resolv.conf",resolverDirectTarget:
+    resolverDirectTarget
+  else:
+    reject()
+
+proc resolveHostResolverMountTarget*(path=resolverDestination):string =
+  ## Return the concrete non-symlink mount destination for Bubblewrap on a
+  ## host-root bind (--bind / / or --dev-bind / /). Regular /etc/resolv.conf
+  ## mounts in place; systemd-resolved symlinks mount onto their fixed target
+  ## under /run/systemd/resolve/. Arbitrary symlink targets fail closed.
+  var buf:array[512,char]
+  let n=resolverReadlinkRaw(path.cstring,addr buf[0],csize_t(buf.len))
+  if n<0:reject()
+  if n==0:return resolverDestination
+  var linkTarget=newString(int(n))
+  copyMem(addr linkTarget[0],addr buf[0],int(n))
+  classifyResolverLinkTarget(linkTarget)
 
 proc resolverFromSnapshot*(raw,dns:string):string =
   if raw.len>maxResolverBytes or '\0' in raw:reject()

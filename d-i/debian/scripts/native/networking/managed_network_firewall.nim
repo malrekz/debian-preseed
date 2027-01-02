@@ -182,8 +182,22 @@ proc parseCidr(value, where: string; family: IpAddressFamily): Cidr =
 proc contains*(prefix: Cidr; address: IpAddress): bool =
   let ip = normalizeAddress(address)
   if prefix.address.family != ip.family: return false
-  for bit in 0..<prefix.bits:
-    if addressBit(prefix.address, bit) != addressBit(ip, bit): return false
+  let fullBytes = prefix.bits shr 3
+  let remBits = prefix.bits and 7
+  if ip.family == IpAddressFamily.IPv4:
+    for i in 0 ..< fullBytes:
+      if prefix.address.address_v4[i] != ip.address_v4[i]: return false
+    if remBits != 0:
+      let mask = uint8((0xff'u32 shl (8 - remBits)) and 0xff'u32)
+      if (prefix.address.address_v4[fullBytes] and mask) != (ip.address_v4[fullBytes] and mask):
+        return false
+  else:
+    for i in 0 ..< fullBytes:
+      if prefix.address.address_v6[i] != ip.address_v6[i]: return false
+    if remBits != 0:
+      let mask = uint8((0xff'u32 shl (8 - remBits)) and 0xff'u32)
+      if (prefix.address.address_v6[fullBytes] and mask) != (ip.address_v6[fullBytes] and mask):
+        return false
   true
 
 proc prefixSet(node: JsonNode; where: string): seq[Cidr] =
@@ -207,7 +221,7 @@ proc portSet(node: JsonNode; where: string): seq[int] =
     result.add(port)
   result.sort()
 
-proc zoneIndex(zones: seq[Zone]; name, where: string): int =
+proc zoneIndex(zones: openArray[Zone]; name, where: string): int =
   for i, zone in zones:
     if zone.name == name: return i
   reject(where, "unknown zone")
@@ -235,7 +249,7 @@ proc parseZones(node: JsonNode): seq[Zone] =
     result[1].kind == zmNamespaceLoopback and result[2].kind == zmHostAddresses and
     result[^1].kind == zmRemaining, "firewall.zones", "required structural classifier ordering")
 
-proc classify*(zones: seq[Zone]; facts: TupleFacts): int =
+proc classify*(zones: openArray[Zone]; facts: TupleFacts): int =
   if not facts.scopeVerified: return -1
   for i, zone in zones:
     case zone.kind
@@ -323,7 +337,7 @@ proc generalIcmpLastCode(family:IpAddressFamily; kind:int):int =
 proc validGeneralIcmpCode*(family:IpAddressFamily; kind,code:int):bool =
   code>=0 and code<=generalIcmpLastCode(family,kind)
 
-proc parseRule(node: JsonNode; where: string; zones: seq[Zone];
+proc parseRule(node: JsonNode; where: string; zones: openArray[Zone];
                addresses: Table[string, seq[Cidr]]; ports: Table[string, seq[int]];
                listeners: Table[string, PeerListener]): FirewallRule =
   shape(node, where, ["action", "direction", "zone", "protocol", "addresses"],
@@ -408,7 +422,7 @@ proc parseLocal(node: JsonNode; where: string): LocalDns =
   shape(node, where, ["local_domains"])
   if enumField(node, "local_domains", where, ["allow", "deny"]) == "allow": ldAllow else: ldDeny
 
-proc compose(node: JsonNode; where: string; globals: seq[string];
+proc compose(node: JsonNode; where: string; globals: openArray[string];
              ruleSets: Table[string, seq[FirewallRule]];
              defaultClient: ClientDns; defaultLocal: LocalDns; maximum: int): CompiledFirewall =
   shape(node, where, ["rule_sets"], ["client", "dns"])
@@ -417,7 +431,10 @@ proc compose(node: JsonNode; where: string; globals: seq[string];
   if node.hasKey("client"): result.encryptedDns = parseClient(node["client"], where & ".client")
   if node.hasKey("dns"): result.localDns = parseLocal(node["dns"], where & ".dns")
   var seen = initHashSet[string]()
-  let selected = globals & stringArray(node["rule_sets"], where & ".rule_sets", maximum)
+  let extra = stringArray(node["rule_sets"], where & ".rule_sets", maximum)
+  var selected = newSeqOfCap[string](globals.len + extra.len)
+  selected.add(globals)
+  selected.add(extra)
   for name in selected:
     check(name notin seen and ruleSets.hasKey(name), where, "duplicate or unknown rule set")
     seen.incl(name)
@@ -441,7 +458,7 @@ proc parseBpf(node: JsonNode): CgroupBpf =
 proc requested*(bpf: CgroupBpf; hook: BpfHook): bool =
   bpf.enabled and hook in bpf.hooks
 
-proc parseFlowtable(node: JsonNode; zones: seq[Zone]): FlowtablePolicy =
+proc parseFlowtable(node: JsonNode; zones: openArray[Zone]): FlowtablePolicy =
   const path = "firewall.flowtable"
   shape(node, path, ["enabled", "families", "protocols", "zones", "directions",
     "driver", "ingress_priority", "counters", "tcp", "udp", "conntrack", "security"])

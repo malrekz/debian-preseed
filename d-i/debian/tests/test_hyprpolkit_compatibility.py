@@ -119,6 +119,7 @@ class AgentGuardTests(unittest.TestCase):
                'WAYLAND_DISPLAY': 'wayland-1', 'XDG_RUNTIME_DIR': '/run/user/1000',
                'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1000/bus',
                'DISPLAY': ':0', 'XAUTHORITY': '/tmp/should-not-be-used',
+               'DESKTOP_AUTOSTART_ID': 'stale-autostart-id',
                'GDK_BACKEND': 'x11'}
         with mock.patch.dict(os.environ, env, clear=True), \
              mock.patch.object(self.m, 'check', return_value=('1.26.1-4', target)), \
@@ -130,9 +131,8 @@ class AgentGuardTests(unittest.TestCase):
         self.assertEqual(argv, [binary])
         self.assertEqual(launched['GDK_BACKEND'], 'wayland')
         self.assertEqual(launched['GTK_USE_PORTAL'], '0')
-        self.assertEqual(launched['DESKTOP_AUTOSTART_ID'], 'labwc-polkit-agent')
         self.assertEqual(launched['DBUS_SESSION_BUS_ADDRESS'], env['DBUS_SESSION_BUS_ADDRESS'])
-        for key in ('DISPLAY', 'XAUTHORITY', 'QSG_RHI_BACKEND', 'QMLSCENE_DEVICE'):
+        for key in ('DISPLAY', 'XAUTHORITY', 'DESKTOP_AUTOSTART_ID', 'QSG_RHI_BACKEND', 'QMLSCENE_DEVICE'):
             self.assertNotIn(key, launched)
         self.assertEqual(env['GDK_BACKEND'], 'x11')
 
@@ -176,9 +176,10 @@ class AgentWiringTests(unittest.TestCase):
                      'RestartPreventExitStatus=78', 'KillMode=control-group',
                      'StartLimitBurst=5', 'TimeoutStopSec=10s',
                      'Environment=GDK_BACKEND=wayland',
-                     'UnsetEnvironment=DISPLAY XAUTHORITY',
+                     'UnsetEnvironment=DISPLAY XAUTHORITY DESKTOP_AUTOSTART_ID',
                      'UMask=0077', 'LimitCORE=0', 'Slice=session.slice'):
             self.assertIn(line, session)
+        self.assertNotIn('Environment=DESKTOP_AUTOSTART_ID', session)
         self.assertNotIn('NoNewPrivileges=yes', session)
         self.assertNotIn('PrivateUsers=yes', session)
         desktop = DESKTOP.read_text()

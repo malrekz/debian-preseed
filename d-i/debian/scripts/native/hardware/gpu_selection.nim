@@ -224,9 +224,12 @@ proc resolveVulkanIcd*(roots: GpuRoots; owner: uint32; vendor: string): string =
   let dir = vulkanIcdRoot(roots)
   let candidates = case vendor
     of "nvidia": @[("nvidia_icd.json", "libGLX_nvidia.so")]
-    of "intel": @[("intel_icd.x86_64.json", "libvulkan_intel"),
+    of "intel": @[("intel_icd.json", "libvulkan_intel"),
+                  ("intel_icd.x86_64.json", "libvulkan_intel"),
+                  ("intel_hasvk_icd.json", "libvulkan_intel_hasvk"),
                   ("intel_hasvk_icd.x86_64.json", "libvulkan_intel_hasvk")]
-    of "amd": @[("radeon_icd.x86_64.json", "libvulkan_radeon")]
+    of "amd": @[("radeon_icd.json", "libvulkan_radeon"),
+                ("radeon_icd.x86_64.json", "libvulkan_radeon")]
     else: @[]
   for (manifest, expected) in candidates:
     let path = dir / manifest
@@ -431,14 +434,14 @@ proc gpuSelfTest*(): bool =
   let ivk = gpuEnvironment(intelVk, "/fixture/dev", "/fixture/egl",
     vulkan = true, vulkanIcd = "/fixture/vk/intel_icd.x86_64.json")
   let ipinned = gpuEnvironment(intelVk, "/fixture/dev", "/fixture/egl",
-    vulkan = false, vulkanIcd = "/fixture/vk/intel_icd.x86_64.json")
+    vulkan = false, vulkanIcd = "/fixture/vk/intel_icd.json")
   let nvk = gpuEnvironment(nvidia, "/fixture/dev", "/fixture/egl",
     vulkan = true, vulkanIcd = "/fixture/vk/nvidia_icd.json")
   if ivk["VK_DRIVER_FILES"].getStr() != "/fixture/vk/intel_icd.x86_64.json" or
       ivk["VK_ICD_FILENAMES"].getStr() != "/fixture/vk/intel_icd.x86_64.json" or
       ivk["MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"].getStr() != "1" or
       ivk["MESA_VK_DEVICE_SELECT"].getStr() != "8086:46a6" or
-      ipinned["VK_DRIVER_FILES"].getStr() != "/fixture/vk/intel_icd.x86_64.json" or
+      ipinned["VK_DRIVER_FILES"].getStr() != "/fixture/vk/intel_icd.json" or
       ipinned["MESA_VK_DEVICE_SELECT"].getStr() != "8086:46a6" or
       nvk["VK_DRIVER_FILES"].getStr() != "/fixture/vk/nvidia_icd.json" or
       nvk["__VK_LAYER_NV_optimus"].getStr() != "NVIDIA_only": return false

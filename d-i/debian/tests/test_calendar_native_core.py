@@ -183,7 +183,11 @@ class NativeCalendarCore(unittest.TestCase):
         sensitivity = view.split('static void link_channel_sensitivity(', 1)[1].split('static void link_channel_changed(', 1)[0]
         self.assertIn('gtk_widget_set_sensitive(v->link_desktop,local)', sensitivity)
         self.assertIn('gtk_widget_set_sensitive(v->link_phone,phone)', sensitivity)
-        self.assertIn('gtk_widget_set_sensitive(v->link_zone,local || phone)', sensitivity)
+        self.assertNotIn('gtk_widget_set_sensitive(v->link_zone,local || phone)', sensitivity)
+        self.assertIn('gtk_widget_set_sensitive(v->link_zone,TRUE)', sensitivity)
+        self.assertIn('v->remote_zone=gtk_entry_new()', view)
+        self.assertIn('lc_gtk_civil_to_utc(', view)
+        self.assertIn('lc_gtk_utc_to_civil(', view)
         load = view.split('void lc_gtk_link_load(', 1)[1].split('int lc_gtk_link_read(', 1)[0]
         self.assertIn('link_channel_sensitivity(v)', load)
 
@@ -215,7 +219,7 @@ class NativeCalendarCore(unittest.TestCase):
         self.assertNotIn('state.createRemoteOnRefresh=false', failure)
         self.assertIn('proc freshProjection():bool = state.model.lastReadStatus()==success', client)
         self.assertIn('if not freshProjection():return false', client)
-        self.assertIn('let canSave = canChange and (freshProjection() or (state.manager and state.creating))', client)
+        self.assertIn('let canSave=canChange and (fresh or (state.manager and state.creating))', client)
         self.assertIn('not freshProjection() and not (state.manager and state.creating)', client)
         self.assertIn('else:switchScope(routed.scope,routed.filter,manual=false)', client)
         navigation = client.split('proc switchScope(', 1)[1].split('proc resetSource(', 1)[0]

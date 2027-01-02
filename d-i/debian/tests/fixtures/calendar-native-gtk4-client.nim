@@ -45,7 +45,7 @@ doAssert not windowCloseAllowed(false,true,false,false,false)
 doAssert not windowCloseAllowed(false,false,true,true,false)
 doAssert not windowCloseAllowed(true,false,false,true,false)
 doAssert sourceSwitchAllowed(false,false,false,false,true,true,false)
-doAssert not sourceSwitchAllowed(false,false,false,false,true,true,true)
+doAssert sourceSwitchAllowed(false,false,false,false,true,true,true)
 doAssert not sourceSwitchAllowed(false,false,true,false,true,true,false)
 doAssert not sourceSwitchAllowed(false,false,false,false,true,false,false)
 doAssert not sourceSwitchAllowed(true,false,false,false,false,false,false)
@@ -81,6 +81,19 @@ doAssert dateOnlyRejected
 for invalid in ["2026-02-29","2026-12-06T09:30:00","2026/12/06","2026-12-06T25:00:00Z"]:
   var rejected=false
   try:discard parseRemoteDateInput(invalid)
+  except ValueError:rejected=true
+  doAssert rejected
+
+# Timezone-aware wall-clock scheduling converts strictly to UTC and fails closed on DST gaps/folds.
+doAssert parseScheduleInput("2026-01-15 10:30","Europe/Stockholm")=="20260115T093000Z"
+doAssert parseScheduleInput("2026-07-15 10:30","Europe/Stockholm")=="20260715T083000Z"
+doAssert parseScheduleInput("2026-01-15 10:30","America/New_York")=="20260115T153000Z"
+doAssert parseScheduleInput("2026-12-06","Europe/Stockholm")=="20261206"
+doAssert parseScheduleInput("2026-12-06T09:30:00Z","Europe/Stockholm")=="20261206T093000Z"
+for bad in [("2026-03-29 02:30","Europe/Stockholm"),("2026-10-25 02:30","Europe/Stockholm"),
+            ("2026-01-15 10:30","Not/AZone")]:
+  var rejected=false
+  try:discard parseScheduleInput(bad[0],bad[1])
   except ValueError:rejected=true
   doAssert rejected
 

@@ -94,3 +94,8 @@ let dupPrefix = EditorField(category: "Computer Management Menu",
 doAssert fieldDisplayLabel(dupPrefix, "") == "Computer Management Menu - Selected Match Text Color"
 doAssert fieldDisplayLabel(dupPrefix, "Computer Management Menu") == dupPrefix.label
 doAssert fieldDisplayLabel(animField, "") == "Menu Button - Menu Hover Animation"
+let indexed = EditorField(key: "INDEXED_FIELD", component: "TERMINAL", label: "Cursor",
+  category: "Caret", searchIndex: "cursor caret indexed_field", baseline: "112233",
+  draft: "112233", status: observedValue, kind: fkHex6, grammars: {gFoot}, proof: "proof-idx")
+state.fields[indexed.key] = indexed
+doAssert visibleFields(state, "TERMINAL", "caret") == @[indexed.key]

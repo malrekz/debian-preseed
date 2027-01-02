@@ -132,7 +132,7 @@ var
     categoryDrop, fieldDrop, presetDrop, valueEntry, picker, animRow, animSwitch,
     animStateLabel, animModeRow, animModeDrop, fieldStatus, resetField, discardField,
     keepConflict, previewButton, desktopTarget, desktopChoice, desktopApply, desktopReset,
-    statusLabel, refreshButton, saveButton, recoverButton, discardAllButton,
+    desktopDirtyHint, statusLabel, refreshButton, saveButton, recoverButton, discardAllButton,
     extensionButton, closeButton: pointer
   state: EditorState
   visibleKeys, categoryIds, componentIds, presetIds: seq[string]
@@ -217,6 +217,7 @@ proc updateControls(counts: tuple[dirty, blocked: int]) =
   setSensitive(controls, cbool(loaded and not busy))
   setSensitive(refreshButton, cbool(not busy))
   setSensitive(saveButton, cbool(ready and counts.dirty > 0 and counts.blocked == 0))
+  setVisible(recoverButton, cbool(loaded and state.recovery != "none"))
   setSensitive(recoverButton, cbool(recoveryReady(state, busy, mustRefresh)))
   setSensitive(discardAllButton, cbool(not busy and counts.dirty > 0))
   setSensitive(closeButton, cbool(not busy))
@@ -224,6 +225,7 @@ proc updateControls(counts: tuple[dirty, blocked: int]) =
     selection(presetDrop) >= 0))
   setSensitive(extensionButton, cbool(ready))
   let desktopIndex = selection(desktopChoice)
+  setVisible(desktopDirtyHint, cbool(counts.dirty > 0))
   setSensitive(desktopApply, cbool(ready and counts.dirty == 0 and
     desktopIndex >= 0 and desktopIndex < desktopIds.len))
   setSensitive(desktopReset, cbool(ready and counts.dirty == 0))
@@ -320,8 +322,12 @@ proc describeField(field: EditorField; previewable: bool) =
   if field.conflict: description &= "\nExternal change detected. Keep or discard this draft explicitly."
   elif not available(field): description &= "\nTarget unavailable: " & $field.status
   elif field.status == mixedValues: description &= "\nTargets have mixed values. Enter a replacement explicitly."
+  let valid = not field.dirty or validDraft(field, field.draft)
   if field.dirty and not validDraft(field, field.draft): description &= "\nInvalid native value."
-  elif field.kind == fkAnimation:
+  elif field.dirty and not field.conflict:
+    let savedText = if field.status == observedValue and field.baseline.len > 0: field.baseline else: "mixed"
+    description &= "\nUnsaved draft (saved: " & savedText & ")."
+  if field.kind == fkAnimation and valid:
     if animationHasCustomMode(field.grammars):
       if field.draft == "none":
         description &= "\nActive animation disabled (static active outline)."
@@ -333,7 +339,7 @@ proc describeField(field: EditorField; previewable: bool) =
       description &= "\nHover animation disabled (static normal hover)."
     elif validDraft(field, field.draft):
       description &= "\nHover animation enabled (4-color cycling outline)."
-  elif field.kind notin {fkAlpha, fkDecimal} and not previewable:
+  elif valid and field.kind notin {fkAlpha, fkDecimal} and not previewable:
     description &= "\nNative text is retained; no direct color preview."
   labelText(fieldStatus, description.cstring)
 
@@ -490,6 +496,29 @@ proc responseBytes(data: cstring; count: csize_t): string =
   result = newString(int(count))
   if count > 0: copyMem(addr result[0], cast[pointer](data), int(count))
 
+proc sanitizeDiagnostic(data: cstring; count: csize_t): string =
+  ## Extract one bounded, printable ASCII line from worker stderr so actionable
+  ## errors reach the status bar without admitting control sequences or noise.
+  if data == nil or count == 0: return ""
+  let limit = min(int(count), 512)
+  var raw = newStringOfCap(min(limit, 180))
+  let bytes = cast[ptr UncheckedArray[char]](data)
+  for i in 0 ..< limit:
+    let ch = bytes[i]
+    if ch == '\n' or ch == '\r': break
+    if ord(ch) in 32..126: raw.add(ch)
+    if raw.len >= 180: break
+  result = raw.strip()
+  if result.startsWith("Appearance: "): result = result[12 .. ^1].strip()
+
+proc draftSummary(counts: tuple[dirty, blocked: int]): string =
+  if counts.dirty == 0: return "No unsaved drafts."
+  let noun = if counts.dirty == 1: " unsaved draft" else: " unsaved drafts"
+  if counts.blocked > 0:
+    $counts.dirty & noun & " (" & $counts.blocked & " need attention)."
+  else:
+    $counts.dirty & noun & "."
+
 proc workerDone(transport, exitStatus: cint; output: cstring; outputLen: csize_t;
     diagnostics: cstring; diagnosticLen: csize_t; data: pointer) {.cdecl, raises: [].} =
   let heldApp=app
@@ -501,13 +530,18 @@ proc workerDone(transport, exitStatus: cint; output: cstring; outputLen: csize_t
   try:
     if transport != 0 or exitStatus != 0:
       if mutation or action == "snapshot": mustRefresh = true
-      status(if mutation:
-        "Operation not confirmed. Refresh and reconcile any recovery evidence before retrying."
-        elif action == "extension":
-          "Extension unavailable or rejected; existing drafts retained."
-        elif committedNotice != "":
-          committedNotice & " Snapshot refresh failed."
-        else: "Appearance worker could not read or preview the configuration.")
+      let detail = sanitizeDiagnostic(diagnostics, diagnosticLen)
+      if mutation:
+        status(if detail.len > 0: detail & " Refresh before retrying."
+               else: "Operation not confirmed. Refresh and reconcile any recovery evidence before retrying.")
+      elif action == "extension":
+        status(if detail.len > 0: "Extension: " & detail & " (existing drafts retained)."
+               else: "Extension unavailable or rejected; existing drafts retained.")
+      elif committedNotice != "":
+        status(committedNotice & " Snapshot refresh failed.")
+      else:
+        status(if detail.len > 0: "Worker error: " & detail
+               else: "Appearance worker could not read or preview the configuration.")
     else:
       let node = strictJson(responseBytes(output, outputLen), EditorLimits)
       checkEnvelope(node, wanted, action)
@@ -605,7 +639,7 @@ proc onValue(widget, data: pointer) {.cdecl, raises: [].} =
       else: previewable = validDraft(field, field.draft) and previewColor(field)
     describeField(field, previewable)
     let counts = draftCounts(state)
-    status($counts.dirty & " unsaved draft(s); " & $counts.blocked & " blocked.")
+    status(draftSummary(counts))
     updateControls(counts)
   except CatchableError:
     status("Value is not admitted; the existing draft has been retained.")
@@ -665,7 +699,7 @@ proc onAnimMode(widget, spec, data: pointer) {.cdecl, raises: [].} =
 proc onResetField(widget, data: pointer) {.cdecl, raises: [].} =
   try:
     let key = fieldKey()
-    if key != "" and fieldEditable(state.fields[key]):
+    if key != "" and state.fields.hasKey(key) and fieldEditable(state.fields[key]):
       editableSet(valueEntry, state.fields[key].defaultValue.cstring)
   except CatchableError: status("Field reset was not staged.")
 
@@ -977,8 +1011,15 @@ proc activate(application, data: pointer) {.cdecl, raises: [].} =
     setOptions(desktopTarget, ["Desktop theme", "Icon theme", "Pointer theme"])
     desktopChoice = makeDrop()
     appendSelector(desktopPanel, desktopChoice, "S_etting")
-    desktopApply = makeButton(desktopPanel, "Apply selected desktop choice", cast[GCallback](onDesktopApply))
-    desktopReset = makeButton(desktopPanel, "Reset desktop themes", cast[GCallback](onDesktopReset))
+    desktopDirtyHint = makeLabel("Save or discard pending field drafts before applying a desktop theme.")
+    cssClass(desktopDirtyHint, "dim-label")
+    setVisible(desktopDirtyHint, 0)
+    append(desktopPanel, desktopDirtyHint)
+    let desktopActions = boxNew(0, 8)
+    append(desktopPanel, desktopActions)
+    desktopApply = makeButton(desktopActions, "Apply selected desktop choice", cast[GCallback](onDesktopApply))
+    cssClass(desktopApply, "suggested-action")
+    desktopReset = makeButton(desktopActions, "Reset desktop themes", cast[GCallback](onDesktopReset))
     append(root, separatorNew(0))
     statusLabel = makeLabel("Loading appearance...")
     cssClass(statusLabel, "dim-label")
@@ -987,13 +1028,15 @@ proc activate(application, data: pointer) {.cdecl, raises: [].} =
     append(root, footer)
     refreshButton = makeButton(footer, "Refresh", cast[GCallback](onRefresh))
     recoverButton = makeButton(footer, "Recover transaction", cast[GCallback](onRecover))
+    setVisible(recoverButton, 0)
     extensionButton = makeButton(footer, "Stage Lua extension", cast[GCallback](onExtension))
-    let actions = boxNew(0, 8)
-    append(root, actions)
-    discardAllButton = makeButton(actions, "Discard all drafts", cast[GCallback](onDiscardAll))
-    saveButton = makeButton(actions, "Save and refresh", cast[GCallback](onSave))
+    let footerSpacer = boxNew(0, 0)
+    setExpand(footerSpacer, 1)
+    append(footer, footerSpacer)
+    discardAllButton = makeButton(footer, "Discard all drafts", cast[GCallback](onDiscardAll))
+    saveButton = makeButton(footer, "Save and refresh", cast[GCallback](onSave))
     cssClass(saveButton, "suggested-action")
-    closeButton = makeButton(actions, "Close", cast[GCallback](onClose))
+    closeButton = makeButton(footer, "Close", cast[GCallback](onClose))
     connect(componentDrop, "notify::selected", cast[GCallback](onComponent))
     connect(categoryDrop, "notify::selected", cast[GCallback](onCategory))
     connect(presetDrop, "notify::selected", cast[GCallback](onPreset))
@@ -1009,6 +1052,7 @@ proc activate(application, data: pointer) {.cdecl, raises: [].} =
     setVisible(fieldNavigation, 0)
     setVisible(fieldPanel, 0)
     setVisible(desktopPanel, 0)
+    updateControls()
     windowPresent(window)
     refresh()
   except CatchableError:

@@ -31,18 +31,24 @@ sub log {
     $message =~ s/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/?/g;
     $message = substr($message, 0, 2048);
 
-    print STDERR "$level: $message\n" if $level ne 'debug';
     # Logging is best effort. Preserve a caller's exception and close an
-    # opened syslog handle even if the actual delivery fails.
-    local $@;
-    my $opened = eval {
-        openlog($self->tag(), 'pid,nowait', LOG_DAEMON);
-        1;
-    };
-    if ($opened) {
-        eval { syslog($priority{$level}, '%s', $message); 1; };
-        eval { closelog(); 1; };
+    # opened syslog handle even if the actual delivery fails. When running
+    # under systemd (JOURNAL_STREAM set), avoid duplicating the same record
+    # via both STDERR capture and syslog once syslog delivery succeeds.
+    my $delivered = 0;
+    {
+        local $@;
+        my $opened = eval {
+            openlog($self->tag(), 'pid,nowait', LOG_DAEMON);
+            1;
+        };
+        if ($opened) {
+            $delivered = eval { syslog($priority{$level}, '%s', $message); 1; } ? 1 : 0;
+            eval { closelog(); 1; };
+        }
     }
+    print STDERR "$level: $message\n"
+        if $level ne 'debug' && (!defined($ENV{JOURNAL_STREAM}) || !$delivered);
     return;
 }
 

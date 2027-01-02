@@ -34,6 +34,11 @@ void lc_gtk_filter_options(void *view,const char *const *labels);
 void lc_gtk_local_filter(void *view,unsigned index,int visible);
 void lc_gtk_fields(void *view,const char *title,const char *description);
 void lc_gtk_focus_title(void *view);
+void lc_gtk_detail_view(void *view,int has_item,const char *title,
+                        const char *schedule,const char *location,
+                        const char *repeat_text,const char *reminders,
+                        const char *description,const char *empty_heading,
+                        const char *empty_body,int can_create,int show_retry);
 const char *lc_gtk_title(void *view);
 char *lc_gtk_description(void *view);
 void lc_gtk_free(char *value);
@@ -52,6 +57,10 @@ struct lc_gtk_link_fields {
 void lc_gtk_link_options(void *view,const char *const *desktop,const char *const *phone,const char *const *repeat,const char *const *urgency);
 void lc_gtk_link_load(void *view,const struct lc_gtk_link_fields *fields);
 int lc_gtk_local_zone(char *output,size_t capacity);
+int lc_gtk_valid_zone(const char *zone);
+int lc_gtk_civil_to_utc(const char *zone,int year,int month,int day,
+                        int hour,int minute,int second,char output[17]);
+int lc_gtk_utc_to_civil(const char *zone,const char *utc_compact,char output[20]);
 int lc_gtk_link_read(void *view,struct lc_gtk_link_fields *fields);
 void lc_gtk_link_mode(void *view,int editing,int editable,int available);
 void lc_gtk_bulk(void *view,int visible,int enabled);
@@ -67,10 +76,10 @@ void lc_gtk_form_mode(void *view,int mode,int editable,int create_allowed);
 void lc_gtk_form_load(void *view,const struct lc_gtk_form_fields *fields);
 int lc_gtk_form_read(void *view,struct lc_gtk_form_fields *fields);
 struct lc_gtk_remote_fields {
-    const char *location,*start,*finish,*due;
+    const char *location,*start,*finish,*due,*zone;
     unsigned collection,recurrence,duration;
 };
-void lc_gtk_remote_reset(void *view,const char *const *labels);
+void lc_gtk_remote_reset(void *view,const char *const *labels,const char *zone);
 void lc_gtk_remote_load(void *view,const struct lc_gtk_remote_fields *fields);
 void lc_gtk_remote_form_mode(void *view,int mode,int event,int editable,int create_allowed);
 int lc_gtk_remote_form_read(void *view,struct lc_gtk_remote_fields *fields);

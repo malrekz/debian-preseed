@@ -763,6 +763,39 @@ when not defined(configuredSupervisor):
     assertSessionOpen(account)
     result=sealBubblewrapInvocation(owner.plan.prefix,options & payload)
 
+  proc directSandboxArguments*(plan: SupervisorPlan; uid, gid: string;
+                               info, blocked, authorization, resolverFd: cint;
+                               resolverTarget = resolverDestination): seq[string] =
+    if uid == "0" or not validResolverMountTarget(resolverTarget): reject()
+    let descriptors = [info, blocked, authorization, resolverFd]
+    for i, fd in descriptors:
+      if fd < 3: reject()
+      for j in 0 ..< i:
+        if descriptors[j] == fd: reject()
+    result = @[
+      "--die-with-parent", "--new-session", "--unshare-user", "--unshare-pid",
+      "--unshare-ipc", "--unshare-uts"]
+    if not plan.hostNetwork:
+      result.add("--unshare-net")
+    result.add([
+      "--uid", uid, "--gid", gid, "--cap-drop", "ALL", "--clearenv",
+      "--dev-bind", "/", "/", "--proc", "__INSTALLER_PATH_DIR_PROC__"])
+    if resolverTarget == resolverDestination:
+      result.add(["--ro-bind-data", $resolverFd, resolverDestination])
+    else:
+      # Host /etc/resolv.conf is a symlink into /run/systemd/resolve/*.
+      # Cover /run/systemd/resolve with a private tmpfs so host upstream
+      # resolver files stay hidden and Bubblewrap mounts onto a regular file.
+      result.add(["--tmpfs", resolverDirectory,
+        "--ro-bind-data", $resolverFd, resolverTarget])
+    result.add(["--chdir", plan.chdir])
+    result.add(namedEnvironmentArguments(plan.environment))
+    result.add(["--info-fd", $info, "--block-fd", $blocked,
+      "--", gate, "--named-graceful", $authorization,
+      plan.app, plan.mode, plan.backend,
+      plan.networkId, networkFlag(plan)])
+    result.add(plan.payload)
+
   proc supervisorDiagPolicy(preferences: ApplicationPreferences; app: string): DiagnosticPolicy =
     if preferences.diagnostics.enabled != gateTrue: return
     DiagnosticPolicy(
@@ -1011,7 +1044,8 @@ proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
       resources=createResources(plan.configured,configuredBuses.systemEndpoint)
       invocation=sealBubblewrapInvocation(plan.prefix,configuredArguments(plan.configured,resources.files,$getuid(),$getgid(),
         info[1],blockPipe[0],authorization[0],dirExists("__INSTALLER_PATH_DIR_OPT__/xwayland"),
-        configuredBuses.sessionEndpoint,configuredBuses.systemEndpoint,configuredResolverPath))
+        configuredBuses.sessionEndpoint,configuredBuses.systemEndpoint,configuredResolverPath,
+        resolveHostResolverMountTarget()))
     else:
       let account=discoverDesktopAccount()
       assertSessionOpen(account)
@@ -1053,21 +1087,9 @@ proc superviseSandbox(plan: SupervisorPlan; parentFd, inputFd: cint;
         temporaryResolverFd=createSealedData(resolverContent,4096)
         setEnvField(owner.plan.environment, "DBUS_SESSION_BUS_ADDRESS",
           "unix:path=" & account.runtime & "/bus")
-        var directCommand = @[
-          "--die-with-parent", "--new-session", "--unshare-user", "--unshare-pid",
-          "--unshare-ipc", "--unshare-uts",
-          "--uid", $getuid(), "--gid", $getgid(), "--cap-drop", "ALL", "--clearenv",
-          "--dev-bind", "/", "/", "--proc", "__INSTALLER_PATH_DIR_PROC__",
-          "--ro-bind-data", $temporaryResolverFd, "__INSTALLER_PATH_DIR_ETC__/resolv.conf",
-          "--chdir", owner.plan.chdir]
-        if not owner.plan.hostNetwork:
-          directCommand.insert("--unshare-net", 6)
-        directCommand.add(namedEnvironmentArguments(owner.plan.environment))
-        directCommand.add(["--info-fd", $info[1], "--block-fd", $blockPipe[0],
-          "--", gate, "--named-graceful", $authorization[0],
-          owner.plan.app, owner.plan.mode, owner.plan.backend,
-          owner.plan.networkId, networkFlag(owner.plan)])
-        directCommand.add(owner.plan.payload)
+        let directCommand = directSandboxArguments(owner.plan, $getuid(), $getgid(),
+          info[1], blockPipe[0], authorization[0], temporaryResolverFd,
+          resolveHostResolverMountTarget())
         invocation=sealBubblewrapInvocation(plan.prefix, directCommand)
         recordGraphics(account,owner.plan,graphics,preferences)
       else:
@@ -1398,7 +1420,7 @@ else:
       signalFd=cancellationFd()
       if signalFd<3 or planFd<3:reject()
       let deadline=deadlineAfter(workloadClientHandoffTimeoutMs)
-      channel=connectWorkload(deadline,@[signalFd])
+      channel=connectWorkload(deadline,[signalFd])
       sendWorkloadUntil(channel,WorkloadFrame(operation:woQuery,identity:identity),[],deadline,[signalFd])
       let generation=awaitWorkload(channel,deadline,[signalFd])
       if generation.operation!=woGeneration or generation.identity!=identity:reject()
@@ -1527,6 +1549,18 @@ proc supervisorSelfTest*(): bool =
   let offline=profileFor(scopeManaged,"keepassxc")
   if chromium.id != "chromium" or offline.id != "keepassxc": return false
   when not defined(configuredSupervisor):
+    var directPlan = localOfflinePlan
+    directPlan.app = "agenda"
+    directPlan.backend = "direct"
+    let directRegular = directSandboxArguments(directPlan, "1000", "1000", 10, 11, 12, 13, resolverDestination)
+    let directSymlink = directSandboxArguments(directPlan, "1000", "1000", 10, 11, 12, 13, resolverStubTarget)
+    let regularIdx = directRegular.find("--ro-bind-data")
+    let symlinkIdx = directSymlink.find("--ro-bind-data")
+    if regularIdx < 0 or directRegular[regularIdx..regularIdx+2] != @["--ro-bind-data", "13", resolverDestination] or
+        symlinkIdx < 2 or directSymlink[symlinkIdx-2..symlinkIdx+2] !=
+          @["--tmpfs", resolverDirectory, "--ro-bind-data", "13", resolverStubTarget] or
+        "--unshare-net" notin directSymlink:
+      return false
     # Retired ordinary transport flags and app-local proxy prefixes cannot
     # select a different network path at either argument materializer.
     for retiredMode in ["online","offline","transparent"]:

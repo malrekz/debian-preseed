@@ -1012,6 +1012,19 @@ class WebAppContractRegression(unittest.TestCase):
         self.assertIn('lua_atpanic(', peval)
         self.assertIn('lua_checkstack(', peval)
 
+        # Web app supervisor attr/current read, Vulkan ICD pinning, and manager JobRemoved receive
+        wa_aa = (TARGET / 'etc/apparmor.d/desktop/web-apps.tmpl').read_text(encoding='utf-8')
+        wa_sup_aa = wa_aa.split('profile labwc-webapp-supervisor ', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('__INSTALLER_PATH_DIR_PROC__/@{pid}/attr/{,apparmor/}current r,', wa_sup_aa)
+        self.assertIn('attr/{,apparmor/}current} r,', wa_sup_aa)
+        wa_mgr_aa = wa_aa.split('profile labwc-webapp-manager ', 1)[1]
+        self.assertIn('dbus (receive) bus=session path=/org/freedesktop/systemd1\n'
+                      '    interface=org.freedesktop.systemd1.Manager member=JobRemoved\n'
+                      '    peer=(label=unconfined),', wa_mgr_aa)
+        self.assertIn('resolveVulkanIcd(gpuRoots, systemOwner, gpuSelection.vendor)', wsup)
+        ctrl_c = (WEBAPPS / 'manager_control.c').read_text(encoding='utf-8')
+        self.assertIn('"Subscribe"', ctrl_c)
+
 
 if __name__ == '__main__':
     unittest.main()

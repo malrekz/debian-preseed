@@ -14,9 +14,12 @@ proc windowCloseAllowed*(manager,active,fenced,dirty,confirming:bool):bool =
   not active and not fenced and (not manager or (not dirty and not confirming))
 
 proc sourceSwitchAllowed*(manager,active,fenced,confirming,editing,creating,dirty:bool):bool =
-  ## No source transition across a pending operation or entered form.
+  ## No source transition across a pending operation or existing-item edit.
+  ## Switching source while creating preserves only untrusted form text and
+  ## clears all authority tokens before discovering the new source.
+  discard dirty
   not manager and not active and not fenced and not confirming and
-    (not editing or (creating and not dirty))
+    (not editing or creating)
 
 proc route*(action:CalendarAction):WindowRoute =
   result.scope = if action in {eventCreate,eventManage}:eventsView
@@ -24,16 +27,15 @@ proc route*(action:CalendarAction):WindowRoute =
   case action
   of eventCreate,taskCreate:
     result.createRemote=true
-    result.notice = "Choose a writable calendar after discovery."
   of taskComplete:
-    result.notice = "Select a task, load its current details, then choose Complete task and confirm."
+    result.notice = "Select a task, then choose Complete and confirm."
   of taskDelete:
-    result.notice = "Select a task, load its current details, then choose Delete item and confirm."
+    result.notice = "Select a task, then choose Delete and confirm."
   of taskEdit:
-    result.notice = "Open a task, choose Edit, then save your changes."
+    result.notice = "Select a task, choose Edit, then save your changes."
   of taskDetails:
     result.readOnly = true
-    result.notice = "Open a task to inspect its current details. Switch views to manage items."
+    result.notice = "Select a task to view its details."
   else:discard
 
 proc route*(action:ManagerAction):WindowRoute =

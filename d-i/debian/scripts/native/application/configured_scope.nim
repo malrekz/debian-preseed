@@ -65,8 +65,11 @@ proc validForwardedName(name:string):bool =
 
 const validConfiguredVulkanIcds = [
   ownerAnchor & "/share/vulkan/icd.d/nvidia_icd.json",
+  ownerAnchor & "/share/vulkan/icd.d/intel_icd.json",
   ownerAnchor & "/share/vulkan/icd.d/intel_icd.x86_64.json",
+  ownerAnchor & "/share/vulkan/icd.d/intel_hasvk_icd.json",
   ownerAnchor & "/share/vulkan/icd.d/intel_hasvk_icd.x86_64.json",
+  ownerAnchor & "/share/vulkan/icd.d/radeon_icd.json",
   ownerAnchor & "/share/vulkan/icd.d/radeon_icd.x86_64.json",
 ]
 
@@ -232,7 +235,7 @@ proc admitConfigured*(plan: var ConfiguredPlan): ConfiguredAdmission =
   let deadline = deadlineAfter(workloadClientHandoffTimeoutMs)
   var broker = -1.cint
   try:
-    broker = connectWorkload(deadline, @[])
+    broker = connectWorkload(deadline, [])
   except BrokerUnavailableError:
     stderr.writeLine("managed sandbox native supervisor: broker unavailable; launching " &
       plan.desktopId & " in isolated offline sandbox")
@@ -357,8 +360,9 @@ proc commitConfiguredResolver*(path, content: string) =
 proc configuredArguments*(plan: ConfiguredPlan; files: array[2,cint]; uid, gid: string;
                           info, blocked, authorization: cint; maskXwayland: bool;
                           sessionEndpoint, systemEndpoint: string;
-                          resolverPath = ""): seq[string] =
-  if uid=="0": reject()
+                          resolverPath = "";
+                          resolverTarget = resolverDestination): seq[string] =
+  if uid=="0" or not validResolverMountTarget(resolverTarget): reject()
   let descriptors = [files[0],files[1],info,blocked,authorization]
   for i,fd in descriptors:
     if fd<3:reject()
@@ -367,18 +371,23 @@ proc configuredArguments*(plan: ConfiguredPlan; files: array[2,cint]; uid, gid: 
   result = @["--die-with-parent","--new-session","--unshare-user","--unshare-pid",
     (if plan.hostNetwork: "--share-net" else: "--unshare-net"),
     "--unshare-ipc","--unshare-uts","--uid",uid,"--gid",gid,
-    "--bind","/","/","--proc","__INSTALLER_PATH_DIR_PROC__","--tmpfs",tmpRoot]
-  if resolverPath.len > 0:
-    if not normalizedPath(resolverPath): reject()
-    result.add(["--ro-bind", resolverPath, "__INSTALLER_PATH_DIR_ETC__/resolv.conf"])
-  else:
-    result.add(["--ro-bind-data", $files[0], "__INSTALLER_PATH_DIR_ETC__/resolv.conf"])
-  result.add(["--chdir",plan.cwd,"--cap-drop","ALL","--clearenv"])
+    "--bind","/","/","--proc","__INSTALLER_PATH_DIR_PROC__","--tmpfs",tmpRoot,
+    "--chdir",plan.cwd,"--cap-drop","ALL","--clearenv"]
   if plan.runtime != "__INSTALLER_PATH_DIR_RUN_USER__/" & uid or
       not plan.wayland.startsWith(plan.runtime & "/wayland-") or
       not normalizedPath(plan.wayland) or
       not validRuntimeName(plan.wayland[plan.runtime.len+1..^1]): reject()
   result.add(temporaryBusMounts(plan.runtime, sessionEndpoint, systemEndpoint))
+  # Mount the resolver after temporaryBusMounts (--tmpfs /run) so symlinked
+  # /etc/resolv.conf targets under /run/systemd/resolve/ land inside the fresh
+  # private /run tmpfs instead of failing on Bubblewrap's symlink guard.
+  if resolverTarget != resolverDestination:
+    result.add(["--dir", "__INSTALLER_PATH_DIR_RUN__/systemd", "--dir", resolverDirectory])
+  if resolverPath.len > 0:
+    if not normalizedPath(resolverPath): reject()
+    result.add(["--ro-bind", resolverPath, resolverTarget])
+  else:
+    result.add(["--ro-bind-data", $files[0], resolverTarget])
   result.add(["--bind", plan.wayland, plan.wayland])
   if maskXwayland: result.add(["--tmpfs",xwaylandRoot])
   result.add(["--info-fd",$info,"--block-fd",$blocked,"--",gatePath,"--normal",$authorization,
@@ -422,6 +431,26 @@ proc configuredSelfTest*(): bool =
   if resolverIndex<0 or command[resolverIndex..resolverIndex+2]!=
       @["--ro-bind-data","20","__INSTALLER_PATH_DIR_ETC__/resolv.conf"] or
       executorIndex<0 or command[executorIndex+1]!="21":return false
+  let symlinkCmd=configuredArguments(plan,[20.cint,21.cint],"1000","1000",10,11,12,true,session,system,
+    resolverTarget=resolverStubTarget)
+  let runTmpfsIndex=symlinkCmd.find("__INSTALLER_PATH_DIR_RUN__")
+  let stubIndex=symlinkCmd.find(resolverStubTarget)
+  if runTmpfsIndex<0 or stubIndex<=runTmpfsIndex or
+      symlinkCmd[stubIndex-6..stubIndex]!=
+        @["--dir","__INSTALLER_PATH_DIR_RUN__/systemd","--dir",resolverDirectory,
+          "--ro-bind-data","20",resolverStubTarget]:return false
+  if classifyResolverLinkTarget("../run/systemd/resolve/stub-resolv.conf")!=resolverStubTarget or
+      classifyResolverLinkTarget(resolverDirectTarget)!=resolverDirectTarget:return false
+  for badLink in ["","../etc/shadow","/tmp/evil","stub-resolv.conf"]:
+    var rejected=false
+    try:discard classifyResolverLinkTarget(badLink)
+    except ValueError:rejected=true
+    if not rejected:return false
+  var badTargetRejected=false
+  try:discard configuredArguments(plan,[20.cint,21.cint],"1000","1000",10,11,12,true,session,system,
+    resolverTarget="/tmp/evil")
+  except ValueError:badTargetRejected=true
+  if not badTargetRejected:return false
   for bad in [[2.cint,21.cint],[20.cint,20.cint],[10.cint,21.cint],
               [20.cint,11.cint],[12.cint,21.cint]]:
     var rejected=false
@@ -462,6 +491,10 @@ proc configuredSelfTest*(): bool =
     "VK_ICD_FILENAMES=" & ownerAnchor & "/share/vulkan/icd.d/intel_icd.x86_64.json\0" &
     "__VK_LAYER_NV_optimus=NVIDIA_only\0"
   discard parseConfiguredRequest(request,"/home/fixture",vkEnv)
+  let vkForkyEnv = environment &
+    "VK_DRIVER_FILES=" & ownerAnchor & "/share/vulkan/icd.d/intel_icd.json\0" &
+    "VK_ICD_FILENAMES=" & ownerAnchor & "/share/vulkan/icd.d/intel_icd.json\0"
+  discard parseConfiguredRequest(request,"/home/fixture",vkForkyEnv)
   for app in ["podman","codex","discord","zoom","qbittorrent","chatgpt","../other"]:
     var altered=request
     altered[2]=app

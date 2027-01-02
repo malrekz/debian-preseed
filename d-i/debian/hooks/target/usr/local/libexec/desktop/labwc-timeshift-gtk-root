@@ -68,7 +68,7 @@ def main(argv: list[str]) -> int:
         return fatal(f"Timeshift Wayland preflight failed: {exc.strerror or exc}")
 
     env = {
-        "PATH": "__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin",
+        "PATH": "__INSTALLER_PATH_DIR_USR_LOCAL_LIBEXEC__/timeshift:__INSTALLER_PATH_DIR_USR__/sbin:__INSTALLER_PATH_DIR_USR__/bin:/sbin:/bin",
         "LC_ALL": "C.UTF-8",
         "LANG": "C.UTF-8",
         "HOME": "/root",

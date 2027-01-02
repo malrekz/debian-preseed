@@ -1244,6 +1244,10 @@
             "homeOptionalRoDirectory"
           ],
           [
+            ".config/l3afpad",
+            "homeOptionalRoDirectory"
+          ],
+          [
             "Workspace",
             "homeOptionalRwDirectory"
           ],

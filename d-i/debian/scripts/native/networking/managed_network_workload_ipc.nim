@@ -1050,7 +1050,7 @@ proc sendWorkloadUntil*(fd:cint; frame:WorkloadFrame; rights:openArray[cint];
     return
   reject("workload.ipc","request deadline")
 
-proc connectWorkload*(deadline:int64; cancel:seq[cint]):cint =
+proc connectWorkload*(deadline:int64; cancel:openArray[cint] = []):cint =
   result=connectBroker(policyAnchor.cstring,"__INSTALLER_PATH_DIR_RUN__",workloadDirectory.cstring,
     workloadSocket.cstring,deadline,cancel)
   if result<3 or rootPeerRaw(result)!=1:

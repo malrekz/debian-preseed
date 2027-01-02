@@ -155,6 +155,8 @@ include if exists <local/desktop-wrappers-nvidia>
 __INSTALLER_PATH_DIR_ETC__/{alternatives,ca-certificates,chromium,chromium.d,fonts,ld.so.conf.d,pki,ssl,xdg}/ r,
 __INSTALLER_PATH_DIR_ETC__/{group,hostname,hosts,ld.so.cache,ld.so.conf,localtime,machine-id,mime.types,nsswitch.conf,passwd,resolv.conf,timezone} r,
 __INSTALLER_PATH_DIR_ETC__/resolv.conf r,
+__INSTALLER_PATH_DIR_RUN__/systemd/resolve/ r,
+__INSTALLER_PATH_DIR_RUN__/systemd/resolve/{stub-resolv.conf,resolv.conf} r,
 __INSTALLER_PATH_DIR_RUN__/dbus/system_bus_socket rw,
 # The filtered system-bus endpoint requires driver registration.
 # This permits no service call or name ownership in the payload domain.

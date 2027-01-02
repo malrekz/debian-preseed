@@ -52,7 +52,7 @@ static void job_done(GObject *source, GAsyncResult *result, gpointer data) {
 int ap_editor_start(const char *worker, const char *input, size_t length,
                     int mutation, ap_editor_callback callback, void *data) {
     if (getuid() == 0 || getuid() != geteuid() || !worker || !input || !callback ||
-        worker[0] != '/' || strlen(worker) > 4096 ||
+        worker[0] != '/' || strnlen(worker, 4097) > 4096 ||
         !g_str_has_suffix(worker, "/labwc-appearance-editor-worker") ||
         !length || length > INPUT_LIMIT || (mutation != 0 && mutation != 1))
         return 0;
@@ -62,7 +62,7 @@ int ap_editor_start(const char *worker, const char *input, size_t length,
     job->input = g_try_malloc(length);
     job->output = g_try_malloc(OUTPUT_LIMIT);
     job->diagnostics = g_try_malloc(OUTPUT_LIMIT);
-    if (!job->input || !job->output || !job->diagnostics) {
+    if (!job->worker || !job->input || !job->output || !job->diagnostics) {
         free_job(job);
         return 0;
     }
